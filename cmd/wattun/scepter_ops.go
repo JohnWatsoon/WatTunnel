@@ -854,11 +854,22 @@ func (o *fileScepterOps) applyEdit(name string, patch wat.ScepterPatch, linkVeri
 // side may be on any of them; before, only NAME.yml changed and the half in use kept refusing the new ports.
 // Ports hot-reload, so no restart.
 func (o *fileScepterOps) siblingPorts(name, ports string) {
-	sib, _ := filepath.Glob(o.path(name+"-e-*", "yml"))
-	if _, err := os.Stat(o.path(name+"-r", "yml")); err == nil {
-		sib = append(sib, o.path(name+"-r", "yml"))
+	base := name // an edit of NAME-r (what a reverse pairing lists) reaches NAME and NAME-e-* too (4.0.12)
+	if p, ok := strings.CutSuffix(name, "-r"); ok {
+		if _, err := os.Stat(o.path(p, "yml")); err == nil {
+			base = p
+		}
+	}
+	sib, _ := filepath.Glob(o.path(base+"-e-*", "yml"))
+	for _, n := range []string{base, base + "-r"} {
+		if _, err := os.Stat(o.path(n, "yml")); err == nil {
+			sib = append(sib, o.path(n, "yml"))
+		}
 	}
 	for _, f := range sib {
+		if f == o.path(name, "yml") {
+			continue // the edit itself wrote it
+		}
 		old, err := os.ReadFile(f)
 		if err != nil {
 			continue

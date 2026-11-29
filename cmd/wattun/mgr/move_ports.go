@@ -145,8 +145,10 @@ var (
 )
 
 // KharejTwin is the name of Iran tunnel N's other side on Kharej. The two names often differ (the wizard's
-// defaults are "iran" and "kharej"). A 4.0.11+ Kharej says it in the hello; for an older one: the same name when
-// Kharej has it, else Kharej's only tunnel, else N. NAMES are Kharej's tunnels (fetched when nil).
+// defaults are "iran" and "kharej"). A 4.0.11+ Kharej names its tunnel in the hello; that name is checked against
+// Kharej's list for this pairing, which may hold the reverse half "NAME-r" instead (4.0.12). Without a hello
+// name: the same name when Kharej has it, else Kharej's only tunnel, else N. NAMES are Kharej's tunnels (fetched
+// when nil).
 func KharejTwin(n string, names []string) string {
 	twinMu.Lock()
 	t := twins[n]
@@ -160,20 +162,43 @@ func KharejTwin(n string, names []string) string {
 				t, _ = h["tunnel"].(string)
 			}
 		}
-		if t == "" && names == nil {
+		if names == nil {
 			doc, _ := scepterFetchDoc(cl)
 			for _, r := range doc.Tunnels {
 				names = append(names, r.Name)
 			}
 		}
 	}
-	if t != "" { // only Kharej's own word is kept: a guess is made again, after Kharej may have updated
+	if t = twinOf(n, t, names); t != "" {
 		twinMu.Lock()
 		twins[n] = t
 		twinMu.Unlock()
 		return t
 	}
 	return twinByList(n, names)
+}
+
+// twinOf matches Kharej's hello name HELLO to its listed tunnels: the name itself, else its reverse half, else
+// the one listed tunnel of that family. "" = no match (an empty list trusts the hello).
+func twinOf(n, hello string, names []string) string {
+	switch {
+	case hello == "":
+		return ""
+	case len(names) == 0 || slices.Contains(names, hello):
+		return hello
+	case slices.Contains(names, hello+"-r"):
+		return hello + "-r"
+	}
+	var fam []string
+	for _, x := range names {
+		if strings.HasPrefix(x, hello+"-") {
+			fam = append(fam, x)
+		}
+	}
+	if len(fam) == 1 {
+		return fam[0]
+	}
+	return ""
 }
 
 func twinByList(n string, names []string) string {

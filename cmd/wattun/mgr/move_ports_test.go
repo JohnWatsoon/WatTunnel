@@ -64,3 +64,17 @@ func TestTwinByList(t *testing.T) {
 		}
 	}
 }
+
+// Live 4.0.11: Kharej said "tunnel" in the hello but listed only "tunnel-r" for this pairing.
+func TestTwinOf(t *testing.T) {
+	for _, c := range []struct {
+		hello string
+		names []string
+		want  string
+	}{{"tunnel", []string{"tunnel-r"}, "tunnel-r"}, {"tunnel", []string{"tunnel", "rws1"}, "tunnel"}, {"tunnel", nil, "tunnel"},
+		{"gaming", []string{"rws1"}, ""}, {"", []string{"a"}, ""}} {
+		if got := twinOf("iran", c.hello, c.names); got != c.want {
+			t.Fatalf("%s %v: %q want %q", c.hello, c.names, got, c.want)
+		}
+	}
+}

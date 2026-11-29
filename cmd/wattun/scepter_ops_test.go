@@ -1942,10 +1942,20 @@ func TestSiblingPorts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	o.siblingPorts("k", "1000,2000")
-	for n, want := range map[string]bool{"k-r": true, "k-e-gre": true, "kk": false} {
+	if err := os.WriteFile(filepath.Join(dir, "k.yml"), []byte("mode: server\nports:\n  - 1000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o.siblingPorts("k-r", "1000,2000") // the reverse half is what a reverse pairing edits
+	for n, want := range map[string]bool{"k": true, "k-e-gre": true, "kk": false} {
 		b, _ := os.ReadFile(filepath.Join(dir, n+".yml"))
 		if strings.Contains(string(b), "2000") != want {
+			t.Fatalf("from k-r, %s: %q", n, b)
+		}
+	}
+	o.siblingPorts("k", "1000,3000")
+	for n, want := range map[string]bool{"k-r": true, "k-e-gre": true, "kk": false} {
+		b, _ := os.ReadFile(filepath.Join(dir, n+".yml"))
+		if strings.Contains(string(b), "3000") != want {
 			t.Fatalf("%s: %q", n, b)
 		}
 	}
