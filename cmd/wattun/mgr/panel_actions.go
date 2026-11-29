@@ -48,6 +48,11 @@ func KharejCall(via, cmd string, args map[string]any) (params map[string]any, re
 		if res.Code == scepterCodeStale && try == 0 {
 			continue
 		}
+		if _, self := res.Params["self"]; self { // Kharej never edits the unit this channel rides: use another one
+			if alt := otherVia(via); alt != "" {
+				return KharejCall(alt, cmd, args)
+			}
+		}
 		return res.Params, KharejRefusal(res.Code, res.Params), nil
 	}
 }
@@ -375,4 +380,19 @@ func GeoLookup(addr string) (lat, lon float64, cc, city string, err error) {
 		err = fmt.Errorf("%s gave no location for %s", u[:strings.Index(u[8:], "/")+8], ip)
 	}
 	return 0, 0, "", "", err
+}
+
+// otherVia is another running pairing to the same Kharej as VIA ("" none): a tunnel paired over its own unit
+// (rws1) cannot have that unit edited through its own channel, but through any other channel it can (4.1.1).
+func otherVia(via string) string {
+	host := PairHost(via)
+	if host == "" {
+		return ""
+	}
+	for _, n := range append(IranLinks(), ManagedTunnels()...) {
+		if n != via && Role(n) == "Iran" && (IsLink(n) || IsPaired(n)) && PairHost(n) == host && IsActive(Unit(n)) {
+			return n
+		}
+	}
+	return ""
 }

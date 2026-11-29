@@ -402,15 +402,15 @@ P.onDrawer=async(name,t)=>{
   const au=ir&&t.auto;
   // three everyday groups; the rarely used tools fold into More (owner: the drawer was too busy, 4.0.12)
   grp('Carrier',[ir&&row('Auto tune','Keep '+(t.carrier||'this carrier')+', find its fastest settings',()=>act('tunnels/'+enc(name)+'/tune',{title:'Auto tune '+name,confirm:'Measures '+(t.carrier||'this carrier')+' again with each sessions and connections setting and keeps the fastest. No other carrier is tested. The tunnel restarts once per try, so open connections drop for a few seconds each time.',ok:'Start'})),
-    au&&row('Change carrier','Pick from the last test, or test again',()=>changeCarrier(name,t))]);
+    au&&row('Change carrier','Pick from the last test, or test again',()=>changeCarrier(name,t)),
+    ir&&!au&&row('Test carriers','Kharej opens every carrier for a test; the best replaces '+(t.carrier||'this one'),()=>retest(name))]);
   if(/\+/.test(t.carrier||''))bondBlock(a,name);
   grp('Ports',[row('Ports','Public ports here and their targets on Kharej',()=>editPorts(name,t)),
     ir&&row('Move ports','Hand ports over to another Iran tunnel',()=>movePorts(name,t))]);
   grp('Tunnel',[row('Rename','Give it another name on this server',()=>act('tunnels/'+enc(name)+'/rename',{title:'Rename '+name,fields:[{k:'name',label:'New name',value:name}],confirm:'The tunnel restarts under the new name; open connections drop for a few seconds. Its Kharej side keeps its own name.',ok:'Rename'}).then(r=>{if(r)P.closeDrawer()})),
     row('Show token','The token Kharej made for this tunnel',()=>showToken(name)),
     row('Delete','Stop it and remove its config, key and token',()=>deleteTunnel(name,t),'bad')]);
-  grp('More',[ir&&!au&&row('Why no carrier test','Fixed-carrier tunnels cannot test others',()=>info('Re-test carriers',el('p','note',name+' was made with one fixed carrier ('+(t.carrier||'?')+'), so Kharej has no other carriers open for it to test. Make a new tunnel with the carrier set to auto, move the ports to it (Move ports), then delete '+name+'. Auto tune works on this tunnel as it is.'))),
-    ir&&!t.reverse&&pool&&tool('acmatrix','Find best anti-censorship','Try every fake-SNI, desync and ECH mix','Tests every fake-SNI, desync mode and ECH combination on this route and applies the fastest. Takes a few minutes; the tunnel restarts once at the end.'),
+  grp('More',[ir&&!t.reverse&&pool&&tool('acmatrix','Find best anti-censorship','Try every fake-SNI, desync and ECH mix','Tests every fake-SNI, desync mode and ECH combination on this route and applies the fastest. Takes a few minutes; the tunnel restarts once at the end.'),
     ir&&!t.reverse&&cdnc&&tool('cdntune','Tune Cloudflare path','Find the fastest edges for this domain','Finds the Cloudflare edges that serve this tunnel\'s domain, with ECH and TLS settings, and applies the best. Needs a domain on the tunnel.'),
     ir&&/\+/.test(t.carrier||'')&&tool('bondretest','Re-test bond legs','Try every leg again and add back what works','Tests every leg again plus the ones that failed before, and adds one that works again.'),
     row('Limit a port','Speed cap or monthly quota for one port',()=>limitPort(name)),

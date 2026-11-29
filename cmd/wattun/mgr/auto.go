@@ -2913,12 +2913,24 @@ func atTuneExtra(ch *atChoice, tune string) {
 
 // auto_test_cmd — re-run the test for an existing auto Iran tunnel, offer to switch.
 func autoTestCmd(name string) error {
-	if Role(name) != "Iran" || !fileExists(filepath.Join(P.Conf, name+".auto")) {
-		return fmt.Errorf("'%s' is not an auto Iran tunnel (it has no %s.auto). Create it with the token from an auto Kharej tunnel.", name, name)
+	if Role(name) != "Iran" {
+		return fmt.Errorf("'%s' is not an Iran tunnel: the carrier test runs on the Iran side.", name)
 	}
-	tok, err := readAutoTok(name)
-	if err != nil || tok.Auto == "" {
-		return fmt.Errorf("%s.auto is not a valid auto token.", filepath.Join(P.Conf, name+".auto"))
+	var tok Token
+	var ft *fixedTest
+	if fileExists(filepath.Join(P.Conf, name+".auto")) {
+		t, err := readAutoTok(name)
+		if err != nil || t.Auto == "" {
+			return fmt.Errorf("%s.auto is not a valid auto token.", filepath.Join(P.Conf, name+".auto"))
+		}
+		tok = t
+	} else { // a tunnel made with one carrier: Kharej opens every carrier for the test (4.1.1)
+		f, err := fixedTestOpen(name)
+		if err != nil {
+			return err
+		}
+		ft, tok = f, f.tok
+		defer ft.close()
 	}
 	atTunnel = name
 	atSkip = atSkipReverseKeys(name)
@@ -2935,7 +2947,9 @@ func autoTestCmd(name string) error {
 	}
 	atPreset = preset
 	defer autoTest(tok)()
-	atProbeLiveTunnel(name, 8)
+	if ft == nil { // a fixed tunnel's live carrier is not a row of the test tunnel's plan
+		atProbeLiveTunnel(name, 8)
+	}
 	rank := autoRefine(atRank(av, ar, ""))
 	atSaveResults(name)
 	if len(rank) == 0 {
@@ -2946,7 +2960,8 @@ func autoTestCmd(name string) error {
 		return fmt.Errorf("no carrier worked")
 	}
 	atTable(Stdout, av, ar, rank, atMB, atSecs)
-	if atStop && NonInteractive { // ended from the panel: the user picks from the partial table there, nothing switches here
+	if atStop && NonInteractive && ft == nil { // ended from the panel: the user picks from the partial table there, nothing switches here
+		// (a fixed tunnel goes on to the pick: its test tunnel on Kharej is removed when this run ends)
 		Hint("Test ended early: " + name + " keeps its carrier; pick one from the table.")
 		return nil
 	}
@@ -2970,6 +2985,9 @@ func autoTestCmd(name string) error {
 	}
 	tune, tuneKeys, _ := atTune(sel)
 	atTuneExtra(&ch, tune)
+	if ft != nil {
+		return ft.adopt(ch, tuneKeys)
+	}
 	return autoApply(name, ch, tuneKeys)
 }
 

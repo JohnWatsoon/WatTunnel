@@ -6165,8 +6165,14 @@ at_probe_live_tunnel() { # tunnel : measure the running reverse tunnel via its o
 }
 auto_test_cmd() { # name : re-run the test for an existing auto Iran tunnel and offer to switch
   local n=$1 cur i nolink=0
-  if [ "$(role "$n")" != Iran ] || [ ! -f "$CONF/$n.auto" ]; then
-    err "'$n' is not an auto Iran tunnel (it has no $n.auto). Create it with the token from an auto Kharej tunnel."; return 1
+  if [ "$(role "$n")" = Iran ] && [ ! -f "$CONF/$n.auto" ]; then
+    # 4.1.1: a fixed-carrier tunnel is tested too: the Go manager has Kharej open every carrier through the pairing
+    local a=(auto-test "$n"); [ "$NONINTERACTIVE" = 1 ] && a+=(--yes)
+    [ -n "$NI_TEST" ] && a+=(--test "$NI_TEST"); [ -n "${NI_PICK:-}" ] && a+=(--pick "$NI_PICK")
+    env -u WAT_BASH_MGR "$BIN" "${a[@]}"; return $?
+  fi
+  if [ "$(role "$n")" != Iran ]; then
+    err "'$n' is not an Iran tunnel: the carrier test runs on the Iran side."; return 1
   fi
   if ! { read_token "$(cat "$CONF/$n.auto")" && [ -n "$T_AUTO" ]; }; then err "$CONF/$n.auto is not a valid auto token."; return 1; fi
   AT_TUNNEL=$n

@@ -3742,16 +3742,29 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   measured with an 8 MB speed test each way, and a value is kept only when it is over 10 % faster. A reverse
   tunnel's `conns` is set on Kharej through the pairing. Each try restarts the tunnel. Before 4.0.11 Auto tune
   re-tested every carrier.
-- **Re-test carriers** shows only on tunnels made from an auto token (`NAME.auto`); a tunnel made with one fixed
-  carrier explains that Kharej has nothing else open for it. During a re-test the carrier the tunnel runs on is
+- **Re-test carriers works on every Iran tunnel** (4.1.1). An auto tunnel (`NAME.auto`) tests against its own
+  plan. A tunnel made with one fixed carrier (e.g. a hand-made reverse `ws`) is tested through its pairing:
+  Kharej makes a second, auto tunnel `TWIN-autoN` with the same ports (`tunnel.create` carrier `auto`, Kharej
+  3.6.1+) and the normal test runs against its plan; the live tunnel is untouched meanwhile. A pick moves the
+  tunnel onto it: the new key goes into `NAME.key` (a shared key file such as `/etc/icmpx/wat.key` is never
+  written), the variant is applied with a verified link, and on success `NAME.auto` is saved and the old Kharej
+  half is deleted. A dead link restores the old config and key and deletes the test tunnel; no pick deletes it
+  too. Afterwards the tunnel is an ordinary auto tunnel (Change carrier, later re-tests). An unpaired fixed
+  tunnel is refused with the reason: only the pairing can ask Kharej to open carriers. (4.0.11 hid the re-test on
+  these tunnels instead.)
+- **Edits of a self-paired tunnel go through another pairing** (4.1.1). Kharej never edits, restarts or deletes
+  the unit the pairing channel rides on, so a tunnel paired over its own unit (rws1) had every Kharej-side edit
+  (ports, settings, carrier) refused. When Kharej answers that refusal, Iran resends the call through another
+  running pairing to the same Kharej (a link or another paired tunnel); with none, the refusal stands.
+- During a re-test the carrier the tunnel runs on is
   measured through the running tunnel (4.0.11); before, a reverse tunnel's own carrier read "in use by this
   tunnel" as a failed row. A carrier whose speed test moves under 0.5 MB/s gives up after 2 s per MB (15 s at
   least, 4.0.11); a stalled carrier used to hold the test for over a minute.
 - **Tunnel drawer layout** (4.0.12). Under the quick bar (Restart or Start, Stop, Speed test, Diagnose) the
-  drawer has three groups: **Carrier** (Auto tune; Change carrier on auto tunnels), **Ports** (Ports, Move ports)
+  drawer has three groups: **Carrier** (Auto tune; Change carrier on auto tunnels, Test carriers on fixed-carrier ones), **Ports** (Ports, Move ports)
   and **Tunnel** (Rename, Show token, Delete). Re-test carriers is now the **Test again** button inside Change
   carrier, which also opens the test form directly when no test is saved yet. The rarely used tools fold into
-  **More**: why a fixed-carrier tunnel has no carrier test, Find best anti-censorship, Tune Cloudflare path,
+  **More**: Find best anti-censorship, Tune Cloudflare path,
   Re-test bond legs, Limit a port, Reset traffic and Forget pairing. Each port card has its own **Limit** button
   (with Reset quota when it has a quota). A tunnel row reads **Checking** until its first live numbers arrive,
   instead of Up.
