@@ -31,7 +31,9 @@ func TuneLive(name string) error {
 	}
 	twin := ""
 	if rev {
-		twin = KharejTwin(name, nil)
+		if twin = KharejTwin(name, nil); twin == "" {
+			return fmt.Errorf("could not tell which tunnel on Kharej is %s's other side", name)
+		}
 	}
 	set := func(k, v string) error {
 		if rev {

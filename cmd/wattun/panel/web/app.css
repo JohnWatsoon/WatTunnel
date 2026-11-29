@@ -487,6 +487,7 @@ dialog#dlg[open]::backdrop{background:rgba(10,10,11,.55);backdrop-filter:blur(12
 .pc-port{font:400 24px var(--mono);letter-spacing:-.03em}
 .pc-s{display:flex;gap:10px;flex-wrap:wrap;font-size:12.5px}
 .pcard .btn{align-self:flex-start}
+.pc-a{display:flex;gap:8px;flex-wrap:wrap}
 .agrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .agrp{background:var(--well);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:9px}
 .agrp .btn.sec{background:var(--card)}.agrp .btn.sec:hover{background:var(--hov)}
@@ -984,6 +985,10 @@ td.ta .btn{margin-left:4px;--h:30px}
 .tgl i{position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:var(--fg);transition:transform .35s var(--spring)}
 .tgl.on{background:var(--green)}.tgl.on i{transform:translateX(18px);background:#0a0a0b}
 .ogrp{background:var(--well);border-radius:14px;padding:4px 14px;margin-top:8px}
+.ofold>summary{cursor:pointer;list-style:none;padding-bottom:12px}
+.ofold>summary::-webkit-details-marker{display:none}
+.ofold>summary::after{content:' +';color:var(--dim)}
+.ofold[open]>summary::after{content:' -'}
 .og-t{font:500 12px var(--sans);color:var(--dim);padding:12px 0 4px}
 .orow{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:14px 0;border-top:1px solid var(--line)}
 .og-t+.orow{border-top:0}

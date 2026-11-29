@@ -479,6 +479,12 @@ func isAutoExt(name string) bool {
 	return err == nil
 }
 
+// autoExtParent is the parent a shaped helper's .autoext names ("" none). The file ends in a newline; bash
+// compared $(cat ...), which drops it, so the Go port must trim too (it did not before 4.0.12).
+func autoExtParent(u string) string {
+	return strings.TrimSpace(mustRead(filepath.Join(P.Conf, u+".autoext")))
+}
+
 // auto_ext_names — units whose .autoext names this parent (M1: NAME-e-* owned by a user
 // tunnel is not a child).
 func autoExtNames(parent string) []string {
@@ -486,7 +492,7 @@ func autoExtNames(parent string) []string {
 	ents, _ := filepath.Glob(filepath.Join(P.Conf, parent+"-e-*.yml"))
 	for _, f := range ents {
 		b := strings.TrimSuffix(filepath.Base(f), ".yml")
-		if mustRead(filepath.Join(P.Conf, b+".autoext")) == parent {
+		if autoExtParent(b) == parent {
 			out = append(out, b)
 		}
 	}
@@ -602,7 +608,7 @@ func autoExtWriteUnits(name, entries string, mapsBlock []string) error {
 		if _, err := os.Stat(p); err != nil {
 			continue
 		}
-		if mustRead(filepath.Join(P.Conf, u+".autoext")) != name {
+		if autoExtParent(u) != name {
 			return fmt.Errorf("Refusing to overwrite %s: it is not an extended listener of '%s'.", p, name)
 		}
 	}
@@ -990,7 +996,7 @@ func companionCreate(name, ip string, noStart bool) error {
 	r := name + "-r"
 	f := filepath.Join(P.Conf, r+".yml")
 	os.WriteFile(filepath.Join(P.Conf, name+".iranip"), []byte(ip+"\n"), 0o600)
-	if fileExists(f) && mustRead(filepath.Join(P.Conf, name+".iranip")) == ip &&
+	if fileExists(f) && strings.TrimSpace(mustRead(filepath.Join(P.Conf, name+".iranip"))) == ip &&
 		(Cfg(r, "peer-icmp") == ip || strings.Contains(mustRead(f), "Iran "+ip+")")) {
 		return nil
 	}
@@ -1430,7 +1436,7 @@ func autoNeedsReopen(n string) bool {
 			}
 			u := autoExtChild(n, exp)
 			if !fileExists(filepath.Join(P.Conf, u+".yml")) ||
-				mustRead(filepath.Join(P.Conf, u+".autoext")) != n {
+				autoExtParent(u) != n {
 				return true
 			}
 		}

@@ -54,8 +54,14 @@ func RenameTunnel(old, nw string) error {
 		}
 		f := filepath.Join(P.Conf, to(u)+".yml")
 		if b, err := os.ReadFile(f); err == nil { // key-file and other paths name the old files
-			oldP, newP := filepath.Join(P.Conf, u)+".", filepath.Join(P.Conf, to(u))+"."
-			_ = atomicWrite(f, []byte(strings.ReplaceAll(string(b), oldP, newP)), 0o600)
+			s := string(b)
+			for _, x := range []string{u, old} { // helpers (-r, -e-*) read the parent's key: both move
+				s = strings.ReplaceAll(s, filepath.Join(P.Conf, x)+".", filepath.Join(P.Conf, to(x))+".")
+			}
+			_ = atomicWrite(f, []byte(s), 0o600)
+		}
+		if ax := filepath.Join(P.Conf, to(u)+".autoext"); autoExtParent(to(u)) == old { // a shaped helper names its parent
+			_ = atomicWrite(ax, []byte(nw+"\n"), 0o600)
 		}
 	}
 	for _, u := range units {

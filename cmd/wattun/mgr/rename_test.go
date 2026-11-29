@@ -22,8 +22,13 @@ func TestRenameTunnel(t *testing.T) {
 	w("iran.key", "k\n")
 	w("iran.auto", "a\n")
 	w("iran.yml.totals.json", "{}")
-	w("iran-e-gre.yml", "mode: client\n")
-	w("iranx.yml", "mode: client\n") // another tunnel whose name starts the same: untouched
+	w("iran-e-gre.yml", "mode: server\nkey-file: "+filepath.Join(P.Conf, "iran.key")+"\n") // helpers use the parent's key
+	w("iran-e-gre.autoext", "iran\n")
+	w("iran-r.yml", "mode: server\nkey-file: "+filepath.Join(P.Conf, "iran.key")+"\n")
+	w("iranx.yml", "mode: client\n")                // another tunnel whose name starts the same: untouched
+	if got := autoExtNames("iran"); len(got) != 1 { // .autoext ends in a newline (the Go port missed it before 4.0.12)
+		t.Fatalf("autoExtNames = %v, want [iran-e-gre]", got)
+	}
 	if err := RenameTunnel("iran", "home"); err != nil {
 		t.Fatal(err)
 	}
@@ -40,6 +45,14 @@ func TestRenameTunnel(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(P.Conf, "home.yml"))
 	if !strings.Contains(string(b), filepath.Join(P.Conf, "home.key")) {
 		t.Fatalf("key-file not moved: %s", b)
+	}
+	for _, h := range []string{"home-e-gre.yml", "home-r.yml"} {
+		if b, _ := os.ReadFile(filepath.Join(P.Conf, h)); !strings.Contains(string(b), filepath.Join(P.Conf, "home.key")) {
+			t.Fatalf("%s still reads the old key: %s", h, b)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(P.Conf, "home-e-gre.autoext")); strings.TrimSpace(string(b)) != "home" {
+		t.Fatalf("autoext names %q, want home", b)
 	}
 	if RenameTunnel("home", "iranx") == nil || RenameTunnel("home", "bad name") == nil {
 		t.Fatal("taken or bad names must be refused")

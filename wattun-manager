@@ -9963,6 +9963,8 @@ tunnel_page() {
 # retest/matrix work runs only for Iran tunnels, so on a server it can only prune/widen. WAT_UNIT_DIR is a self-test
 # hook (write the unit files into a throwaway directory); production always uses /etc/systemd/system.
 unit_dir() { printf '%s' "${WAT_UNIT_DIR:-/etc/systemd/system}"; }
+# heal_running: enabled AND running; a stopped timer heals nothing, so it reads off and h starts it (4.0.12)
+heal_running() { systemctl is-enabled -q "$HEAL_UNIT.timer" 2>/dev/null && systemctl is-active -q "$HEAL_UNIT.timer" 2>/dev/null; }
 heal_enable() {
   local mgr=/usr/local/bin/wattun-manager ud
   ud=$(unit_dir); mkdir -p "$ud" 2>/dev/null
@@ -10487,7 +10489,7 @@ uninstall_all() {
 settings_menu() {
   local heal_on anim_on up_px sd pad psc
   while :; do
-    systemctl is-enabled -q "$HEAL_UNIT.timer" 2>/dev/null && heal_on="${GRN}on${RST} " || heal_on="${GRY}off${RST}"
+    heal_running && heal_on="${GRN}on${RST} " || heal_on="${GRY}off${RST}"
     [ "$(conf_get anim 1)" = 1 ] && anim_on="${GRN}on${RST} " || anim_on="${GRY}off${RST}"
     up_px=$(conf_get update-proxy '')
     sd=$(server_side)
@@ -10513,7 +10515,7 @@ settings_menu() {
     case "$KEY" in
       v|V) page "Roll back"; echo; run_flow rollback; pause ;;
       x|X) page "Uninstall"; if run_flow uninstall_all; then exit 0; fi; pause ;;
-      h|H) echo; if systemctl is-enabled -q "$HEAL_UNIT.timer" 2>/dev/null; then heal_disable; else heal_enable; fi; sleep 1 ;;
+      h|H) echo; if heal_running; then heal_disable; else heal_enable; fi; sleep 1 ;;
       r|R) echo; if confirm "Restart all tunnels? Open connections drop." n; then restart_all; sleep 1; fi ;;
       a|A) if [ "$(conf_get anim 1)" = 1 ]; then conf_set anim 0; ANIM=0; else conf_set anim 1; [ "$IS_TTY" = 1 ] && [ "${WAT_NO_ANIM:-0}" != 1 ] && ANIM=1; fi ;;
       b|B) boost_menu ;;

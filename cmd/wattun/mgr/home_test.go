@@ -38,9 +38,9 @@ func resetPairCache() {
 }
 
 func TestMainMenuItemsScepterPromoted(t *testing.T) {
-	homeTestHost(t) // no tunnels, side unset: the union menu keeps all 8 slots
+	homeTestHost(t) // no tunnels, side unset: the union menu keeps all 6 slots
 	items := mainMenuItems(3)
-	want := []string{"Tunnels", "New tunnel", "Kharej server", "Find a carrier", "Blackout kit", "Tools", "Settings", "Exit"}
+	want := []string{"Tunnels", "New tunnel", "Kharej server", "Tools", "Settings", "Exit"}
 	if len(items) != len(want) {
 		t.Fatalf("home menu has %d rows, want %d", len(items), len(want))
 	}

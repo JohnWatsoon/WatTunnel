@@ -347,6 +347,7 @@ function openLive(){
 function statusOf(t){
   const l=S.live[t.name];
   if(!t.active)return t.enabled?['p-down','Down']:['p-off','Stopped'];
+  if(!l)return ['p-off','Checking']; // no live numbers yet: never claim Up before the tunnel says so
   if(l&&l.metrics&&!l.alive)return ['p-down','No link'];
   if(l&&l.loss>=5)return ['p-slow','Lossy'];
   return ['p-up','Up'];

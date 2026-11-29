@@ -397,9 +397,7 @@ func mainMenuItems(n int) []Item {
 		{Label: "Tunnels", Desc: fmt.Sprintf("watch traffic, restart, edit or delete (%d)", n)},
 		{Label: "New tunnel", Desc: "set one up step by step, or paste a token"},
 		scepter,
-		{Label: "Find a carrier", Desc: "test which carriers pass on this route"},
-		{Label: "Blackout kit", Desc: "emergency bond and token for a shutdown"},
-		{Label: "Tools", Desc: "update, monitor, backup, firewall, kernel boost"},
+		{Label: "Tools", Desc: "update, monitor, find a carrier, blackout kit, backup, firewall"},
 		{Label: "Settings", Desc: "auto-heal, animations, boost, update proxy, role"},
 		{Label: "Exit", Off: true},
 	}
@@ -456,12 +454,12 @@ func MainMenu() int {
 		if serverSide() == "kharej" {
 			tkey = "pairing token"
 		}
-		i, k := Choose(head, items, &sel, []string{"↑↓", "move", "⏎", "open", "t", tkey, "1-8", "jump", "q", "quit"}, tick)
+		i, k := Choose(head, items, &sel, []string{"↑↓", "move", "⏎", "open", "t", tkey, "1-6", "jump", "q", "quit"}, tick)
 		switch k {
 		case "eof":
 			return 0
 		case "q", "Q":
-			i = 7
+			i = 5
 		case "n", "N":
 			i = 1
 		case "t", "T":
@@ -489,18 +487,14 @@ func MainMenu() int {
 			// ("scepter_menu") on Kharej or an unset role.
 			dispatch(scepterRoute())
 		case 3:
-			findCarrier()
-		case 4:
-			blackoutKit()
-		case 5:
 			if toolsMenu() == reloadRC {
 				return reloadRC
 			}
-		case 6:
+		case 4:
 			if settingsMenu() == 2 {
 				return 0 // uninstalled
 			}
-		case 7:
+		case 5:
 			CurShow()
 			ClearScreen()
 			return 0
@@ -1020,6 +1014,7 @@ func toolsMenu() int {
 			{Label: "Monitor", Desc: "speed test · live monitor · all tunnels"},
 			{Label: "Maintenance", Desc: "back up · restore · offline bundle"},
 			{Label: "Host security", Desc: "Iran firewall · kernel boost"},
+			{Label: "Route", Desc: "find a carrier · blackout kit"}, // off the home menu since 4.0.12: the home stays short
 		}
 		i, k := Choose(func(w io.Writer) { Title(w, "Tools", "grouped by what they touch") }, items, &sel, []string{"⏎", "open", "esc", "back"}, 0)
 		if k == "esc" || k == "q" || k == "eof" || k == "0" {
@@ -1104,6 +1099,11 @@ func toolsMenu() int {
 					boostMenu()
 					return 0
 				}},
+			})
+		case 4:
+			toolGroup("Tools · Route", []toolAction{
+				{"Find a carrier", "test which carriers pass on this route", func() int { findCarrier(); return 0 }},
+				{"Blackout kit", "emergency bond and token for a shutdown", func() int { blackoutKit(); return 0 }},
 			})
 		}
 		if rc == reloadRC {
@@ -1349,7 +1349,8 @@ func isStale(n string) bool {
 
 // ---- Settings ----
 
-func healOn() bool { return IsEnabled(P.Heal + ".timer") }
+// healOn needs the timer running too: an enabled timer someone stopped heals nothing, yet read "on" (Iran, 4.0.12).
+func healOn() bool { return IsEnabled(P.Heal+".timer") && IsActive(P.Heal+".timer") }
 
 func onOff(b bool) string {
 	if b {

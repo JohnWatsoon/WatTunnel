@@ -389,7 +389,7 @@ P.onDrawer=async(name,t)=>{
   // a quick bar for the everyday four, then one-column rows like Settings: icon, name, what it does
   const quick=el('div','ochips qbar');a.appendChild(quick);
   const qb=(label,fn,cls)=>{const b=el('button','och'+(cls?' '+cls:''),label);b.type='button';b.onclick=e=>P.busy(b,fn(e));quick.appendChild(b)};
-  const grp=(title,items)=>{items=items.filter(Boolean);if(!items.length)return;const g=el('div','ogrp');g.appendChild(el('div','og-t',title));items.forEach(x=>g.appendChild(x));a.appendChild(g)};
+  const grp=(title,items,fold)=>{items=items.filter(Boolean);if(!items.length)return;const g=el(fold?'details':'div','ogrp'+(fold?' ofold':''));g.appendChild(el(fold?'summary':'div','og-t',title));items.forEach(x=>g.appendChild(x));a.appendChild(g)};
   const row=(label,desc,fn,cls)=>{const b=el('button','btn arow'+(cls?' '+cls:''));b.type='button';b.append(el('span','ar-n',label),el('span','ar-d',desc),el('i','ar-c'));b.onclick=e=>P.busy(b,fn(e));return b};
   const u=act2=>()=>{const b=act2!=='stop'?boot(name,t,act2):null;
     return act('tunnels/'+enc(name)+'/'+act2,act2==='stop'?{confirm:'Stop '+name+'? Its users lose the connection.',title:'Stop '+name,danger:true}:{}).then(r=>{if(b)b(r);if(r){if(!b)toast(name+': '+act2+' done');P.loadOverview()}})};
@@ -400,22 +400,22 @@ P.onDrawer=async(name,t)=>{
   const tool=(op,label,desc,confirm)=>row(label,desc,()=>act('tunnels/'+enc(name)+'/tool',{body:{op},title:label,confirm,ok:'Start'}));
   const ir=t.role==='Iran';
   const au=ir&&t.auto;
+  // three everyday groups; the rarely used tools fold into More (owner: the drawer was too busy, 4.0.12)
   grp('Carrier',[ir&&row('Auto tune','Keep '+(t.carrier||'this carrier')+', find its fastest settings',()=>act('tunnels/'+enc(name)+'/tune',{title:'Auto tune '+name,confirm:'Measures '+(t.carrier||'this carrier')+' again with each sessions and connections setting and keeps the fastest. No other carrier is tested. The tunnel restarts once per try, so open connections drop for a few seconds each time.',ok:'Start'})),
-    au&&row('Re-test carriers','Pick a test preset, then choose from the results',()=>act('tunnels/'+enc(name)+'/retest',{confirm:'Tests every carrier again. The tunnel restarts if it switches; pick bond to join the best ones.',title:'Re-test carriers',fields:[TESTF],ok:'Start the test'})),
-    au&&row('Change carrier','Switch to a row of the last test, no new test',()=>changeCarrier(name)),
-    ir&&!au&&row('Re-test carriers','Needs a tunnel made with the auto carrier',()=>info('Re-test carriers',el('p','note',name+' was made with one fixed carrier ('+(t.carrier||'?')+'), so Kharej has no other carriers open for it to test. Make a new tunnel with the carrier set to auto, move the ports to it (Move ports), then delete '+name+'. Auto tune works on this tunnel as it is.'))),
+    au&&row('Change carrier','Pick from the last test, or test again',()=>changeCarrier(name,t))]);
+  if(/\+/.test(t.carrier||''))bondBlock(a,name);
+  grp('Ports',[row('Ports','Public ports here and their targets on Kharej',()=>editPorts(name,t)),
+    ir&&row('Move ports','Hand ports over to another Iran tunnel',()=>movePorts(name,t))]);
+  grp('Tunnel',[row('Rename','Give it another name on this server',()=>act('tunnels/'+enc(name)+'/rename',{title:'Rename '+name,fields:[{k:'name',label:'New name',value:name}],confirm:'The tunnel restarts under the new name; open connections drop for a few seconds. Its Kharej side keeps its own name.',ok:'Rename'}).then(r=>{if(r)P.closeDrawer()})),
+    row('Show token','The token Kharej made for this tunnel',()=>showToken(name)),
+    row('Delete','Stop it and remove its config, key and token',()=>deleteTunnel(name,t),'bad')]);
+  grp('More',[ir&&!au&&row('Why no carrier test','Fixed-carrier tunnels cannot test others',()=>info('Re-test carriers',el('p','note',name+' was made with one fixed carrier ('+(t.carrier||'?')+'), so Kharej has no other carriers open for it to test. Make a new tunnel with the carrier set to auto, move the ports to it (Move ports), then delete '+name+'. Auto tune works on this tunnel as it is.'))),
     ir&&!t.reverse&&pool&&tool('acmatrix','Find best anti-censorship','Try every fake-SNI, desync and ECH mix','Tests every fake-SNI, desync mode and ECH combination on this route and applies the fastest. Takes a few minutes; the tunnel restarts once at the end.'),
     ir&&!t.reverse&&cdnc&&tool('cdntune','Tune Cloudflare path','Find the fastest edges for this domain','Finds the Cloudflare edges that serve this tunnel\'s domain, with ECH and TLS settings, and applies the best. Needs a domain on the tunnel.'),
-    ir&&/\+/.test(t.carrier||'')&&tool('bondretest','Re-test bond legs','Try every leg again and add back what works','Tests every leg again plus the ones that failed before, and adds one that works again.')]);
-  if(/\+/.test(t.carrier||''))bondBlock(a,name);
-  grp('Ports and traffic',[row('Ports','Public ports here and their targets on Kharej',()=>editPorts(name,t)),
-    ir&&row('Move ports','Hand ports over to another Iran tunnel',()=>movePorts(name,t)),
+    ir&&/\+/.test(t.carrier||'')&&tool('bondretest','Re-test bond legs','Try every leg again and add back what works','Tests every leg again plus the ones that failed before, and adds one that works again.'),
     row('Limit a port','Speed cap or monthly quota for one port',()=>limitPort(name)),
-    tool('resettraffic','Reset traffic','Zero the lifetime counters','Zeroes the lifetime traffic counters of this tunnel. It restarts.')]);
-  grp('Pairing and removal',[row('Show token','The token Kharej made for this tunnel',()=>showToken(name)),
-    t.paired&&row('Forget pairing','Manage Kharej from its own console instead',()=>act('tunnels/'+enc(name)+'/pair-forget',{danger:true,title:'Forget the pairing of '+name,confirm:'Turns off the management channel of '+name+' (pairing: false) and restarts it. The tunnel keeps working; Kharej is then managed from its own console until you pair again.'}).then(r=>{if(r){toast('Pairing forgotten');P.loadOverview()}})),
-    row('Rename','Give it another name on this server',()=>act('tunnels/'+enc(name)+'/rename',{title:'Rename '+name,fields:[{k:'name',label:'New name',value:name}],confirm:'The tunnel restarts under the new name; open connections drop for a few seconds. Its Kharej side keeps its own name.',ok:'Rename'}).then(r=>{if(r)P.closeDrawer()})),
-    row('Delete','Stop it and remove its config, key and token',()=>deleteTunnel(name,t),'bad')]);
+    tool('resettraffic','Reset traffic','Zero the lifetime counters','Zeroes the lifetime traffic counters of this tunnel. It restarts.'),
+    t.paired&&row('Forget pairing','Manage Kharej from its own console instead',()=>act('tunnels/'+enc(name)+'/pair-forget',{danger:true,title:'Forget the pairing of '+name,confirm:'Turns off the management channel of '+name+' (pairing: false) and restarts it. The tunnel keeps working; Kharej is then managed from its own console until you pair again.'}).then(r=>{if(r){toast('Pairing forgotten');P.loadOverview()}}))],true);
   renderDrawerPorts(name,[]);settingsBlock(name,t);
   const r=await api('tunnels/'+enc(name)+'/ports').catch(()=>null);
   if(S.drawer===name&&r&&r.ok){PORTS[name]=r.j.ports;renderDrawerPorts(name,r.j.ports)}
@@ -435,13 +435,15 @@ async function bondBlock(a,name){
     row.appendChild(btn(p.muted?'Unmute':'Mute','sec sm',()=>act('tunnels/'+enc(name)+'/mute',{body:{path:p.name,mute:!p.muted}}).then(x=>{if(x)setTimeout(()=>P.openDrawer(name),2500)})));
     legs.appendChild(row)});
 }
-// Change carrier: the tunnel's last carrier test, as the job showed it, with the same picker; no new test (4.0.2)
+// Change carrier: the tunnel's last carrier test with the same picker, plus Test again (re-test merged in, 4.0.12)
+const retest=name=>act('tunnels/'+enc(name)+'/retest',{confirm:'Tests every carrier again. The tunnel restarts if it switches; pick bond to join the best ones.',title:'Test the carriers of '+name,fields:[TESTF],ok:'Start the test'});
 async function changeCarrier(name){
   const r=await api('tunnels/'+enc(name)+'/carriers').catch(()=>null);
-  if(!r||!r.ok||!r.j.rows.length){toast('No saved carrier test for '+name+' yet. Run Re-test carriers once; later switches use its results.',true);return}
+  if(!r||!r.ok||!r.j.rows.length)return retest(name); // nothing saved to pick from yet: the test is the only way
   const body=el('div');info('Change the carrier of '+name,body);
-  body.appendChild(el('p','note','From the test of '+when(r.j.at)+'. Tick one to switch, or several of one kind to bond them; nothing is tested again.'));
+  body.appendChild(el('p','note','From the test of '+when(r.j.at)+'. Tick one to switch, or several of one kind to bond them. Test again if the route changed since.'));
   carrierView(body,'')(['TUNNEL='+name,'ATPRESET='+(r.j.preset||'')].concat(r.j.rows.map(x=>'ATROW='+x),(r.j.use||[]).map(x=>'ATPICK='+x)),'done');
+  body.appendChild(btn('Test again','sec',()=>retest(name))); // the same dialog turns into the test form
 }
 // Settings: the console's Advanced page as presets. A click only marks a change; the bar at the bottom applies them
 // all with one restart (keys both ends must share go to Kharej first, on the server side).
@@ -517,7 +519,9 @@ function renderDrawerPorts(name,ports){
     const h=el('div','pc-h');h.append(el('span','pc-port n',p.port),el('span','lab',p.conns+' users'));c.appendChild(h);
     const s=el('div','pc-s');s.append(el('span',null,'↓ '+P.fmtBytes(p.down)),el('span',null,'↑ '+P.fmtBytes(p.up)),el('span','lab',P.fmtRate(p.rate_down)+' MB/s now'));c.appendChild(s);
     if(p.rate_limit)c.appendChild(el('div','lab','limited to '+(p.rate_limit*8/1e6).toFixed(0)+' Mbit/s'));
-    if(p.quota_limit>0){c.appendChild(quotaBar(p));c.appendChild(btn('Reset quota','sec',()=>act('tunnels/'+enc(name)+'/quota-reset',{body:{port:+p.port},confirm:'Usage of port '+p.port+' goes back to zero now.',title:'Reset the quota'}).then(r=>{if(r){toast('Quota reset');portsAt=0;P.openDrawer(name)}})))}
+    const pa=el('div','pc-a');pa.appendChild(btn('Limit','sec',()=>limitPort(name,p.port)));
+    if(p.quota_limit>0){c.appendChild(quotaBar(p));pa.appendChild(btn('Reset quota','sec',()=>act('tunnels/'+enc(name)+'/quota-reset',{body:{port:+p.port},confirm:'Usage of port '+p.port+' goes back to zero now.',title:'Reset the quota'}).then(r=>{if(r){toast('Quota reset');portsAt=0;P.openDrawer(name)}})))}
+    c.appendChild(pa);
     w.appendChild(c)});
   if(all.length>4)w.appendChild(btn(open?'Show the busiest 4':'Show all '+all.length+' ports','sec pmore',()=>{S.portsAll=open?null:name;renderDrawerPorts(name,ports)}));
 }
@@ -531,7 +535,7 @@ async function movePorts(name,t){
   const v=await ask('Move ports of '+name,{text:'Tick the ports to move. The other tunnel takes them over within seconds, no restart.',fields,ok:'Move'});if(!v)return;
   const ports=ps.filter((p,i)=>v['p'+i]);if(!ports.length){toast('Tick at least one port.',true);return}
   const r=await act('tunnels/'+enc(name)+'/move-ports',{body:{to:v.to,ports}});if(r){toast(r.note);P.loadOverview()}}
-async function limitPort(name){const v=await ask('Limit a port of '+name,{fields:[{k:'port',label:'Port',mode:'numeric'},{k:'rate',label:'Rate, for example 10mbit (empty = none)'},{k:'quota',label:'Quota, for example 50G (empty = none)'},{k:'period',label:'Quota resets every',options:[['month','month'],['week','week'],['day','day']]}],ok:'Save'});
+async function limitPort(name,port){const v=await ask('Limit a port of '+name,{fields:[{k:'port',label:'Port',mode:'numeric',value:port||''},{k:'rate',label:'Rate, for example 10mbit (empty = none)'},{k:'quota',label:'Quota, for example 50G (empty = none)'},{k:'period',label:'Quota resets every',options:[['month','month'],['week','week'],['day','day']]}],ok:'Save'});
   if(!v)return;if(await act('tunnels/'+enc(name)+'/limit',{method:'PUT',body:v})){toast('Saved. Limits apply within seconds.');portsAt=0}}
 async function showToken(name){const r=await act('tunnels/'+enc(name)+'/token',{title:'Show the token of '+name});if(!r)return;
   const b=el('div');b.appendChild(el('p','note','Anyone with this token can connect to the Kharej side. Paste it only into your own servers.'));b.appendChild(tokenBox(r.token,r.svg));info('Token of '+name,b)}

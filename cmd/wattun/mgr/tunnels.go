@@ -50,6 +50,7 @@ var (
 	p2TunnelUsingPublic = func(port, proto, exclude string) string { return "" } // bash tunnel_using_public
 	p2LocalAnswers      = func(port string) bool { return true }                 // bash </dev/tcp probe
 	p2WaitLink          = func(name string, secs int) bool { return false }      // bash wait_link
+	p2DataCheck         = func(name string) error { return nil }                 // 1 MB through the speed test
 	p2QuotaReset        = func(metrics, port string) error { return fmt.Errorf("no metrics") }
 	p2PublicIP          = func() string { return "" }                       // bash public_ip
 	p2FreeMetricsPort   = func() int { return 19750 }                       // bash free_metrics_port

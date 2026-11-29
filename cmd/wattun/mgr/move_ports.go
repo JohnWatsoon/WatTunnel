@@ -153,26 +153,30 @@ func KharejTwin(n string, names []string) string {
 	twinMu.Lock()
 	t := twins[n]
 	twinMu.Unlock()
-	if t != "" {
+	if t != "" && (names == nil || slices.Contains(names, t)) { // gone from the list: renamed or deleted on Kharej
 		return t
 	}
+	t = ""
+	own := names == nil
 	if cl, err := scepterDial(n); err == nil {
 		if r, err := cl.Call("scepter.hello", nil); err == nil && r.Code == scepterCodeOK {
 			if h, ok := r.Params["host"].(map[string]any); ok {
 				t, _ = h["tunnel"].(string)
 			}
 		}
-		if names == nil {
+		if own {
 			doc, _ := scepterFetchDoc(cl)
 			for _, r := range doc.Tunnels {
 				names = append(names, r.Name)
 			}
 		}
 	}
-	if t = twinOf(n, t, names); t != "" {
-		twinMu.Lock()
-		twins[n] = t
-		twinMu.Unlock()
+	if t = twinOf(t, names, IsReverse(n)); t != "" {
+		if own || !IsReverse(n) { // a caller's list may hide the -r halves, which only a reverse tunnel needs
+			twinMu.Lock()
+			twins[n] = t
+			twinMu.Unlock()
+		}
 		return t
 	}
 	return twinByList(n, names)
@@ -180,10 +184,12 @@ func KharejTwin(n string, names []string) string {
 
 // twinOf matches Kharej's hello name HELLO to its listed tunnels: the name itself, else its reverse half, else
 // the one listed tunnel of that family. "" = no match (an empty list trusts the hello).
-func twinOf(n, hello string, names []string) string {
+func twinOf(hello string, names []string, rev bool) string {
 	switch {
 	case hello == "":
 		return ""
+	case rev && slices.Contains(names, hello+"-r"): // a reverse tunnel's Kharej side is the dialer, NAME-r
+		return hello + "-r"
 	case len(names) == 0 || slices.Contains(names, hello):
 		return hello
 	case slices.Contains(names, hello+"-r"):

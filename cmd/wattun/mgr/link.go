@@ -364,8 +364,22 @@ func addKharejCmd() bool {
 		}
 		tok = ReplyV
 	}
+	test := NI.Test
+	if test == "" && !NonInteractive { // the installer's first test: let the owner pick it (field report 2026-11-29)
+		sel := 0
+		items := []Item{
+			{Label: "Normal", Desc: "the standard carriers, " + atEstNormal},
+			{Label: "Fast", Desc: "anti-censor fast: rst/synrst on 3 SNIs, " + atEstFast},
+			{Label: "Anti-censor", Desc: "the full anti-censor grid, " + atEstAnti},
+		}
+		i, k := Choose(func(w io.Writer) { Title(w, "Carrier test", "which test finds the link to Kharej") }, items, &sel, []string{"⏎", "pick", "esc", "cancel"}, 0)
+		if k == "esc" || k == "q" || k == "eof" || i < 0 {
+			return false
+		}
+		test = []string{"normal", "fast", "anti"}[i]
+	}
 	Hint("Testing which carriers reach Kharej and making the link (a few minutes at most) ...")
-	name, err := AddKharej(tok, NI.Test)
+	name, err := AddKharej(tok, test)
 	if name == "" {
 		Err(err.Error())
 		return false

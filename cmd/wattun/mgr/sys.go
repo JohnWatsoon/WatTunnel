@@ -45,6 +45,7 @@ func wireSystem() {
 		return err == nil
 	}
 	p2WaitLink = waitLink
+	p2DataCheck = dataCheck
 	p2PublicIP, envPublicIP = publicIP, publicIP
 	p2FreeMetricsPort, envFreeMetricsPort = freeMetricsPort, freeMetricsPort
 	p2DefaultListen = func(c string) string {
@@ -369,6 +370,25 @@ func linkStats(n string) map[string]any {
 		return nil
 	}
 	return m
+}
+
+// dataCheck moves 1 MB down the live tunnel through its built-in speed test (target port 0): alive only
+// means keepalives pass, and a filter can let those through while it cuts every longer flow.
+func dataCheck(n string) error {
+	m := Cfg(n, "metrics")
+	if Role(n) != "Iran" || m == "" {
+		return nil // nothing to measure with; the alive check stands
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	r, err := fetchSpeedtestCtx(ctx, m, "down", 1)
+	if err != nil {
+		return err
+	}
+	if !r.OK {
+		return fmt.Errorf("%s", orStr(r.Error, "the speed test failed"))
+	}
+	return nil
 }
 
 // waitLink waits up to secs for the tunnel to report alive (45 s minimum for a

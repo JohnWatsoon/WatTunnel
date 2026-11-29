@@ -1148,7 +1148,11 @@ func wizardIranWith(tok, name string) bool {
 	linkok := true
 	fmt.Fprintln(Stdout)
 	if p2WaitLink(name, 25) {
-		Ok("Connected")
+		if err := p2DataCheck(name); err != nil { // alive is only keepalives; a filter can pass those and cut data
+			Warn("The link answers, but data did not pass yet (" + err.Error() + "). Check it with Diagnose; a censor may cut longer flows.")
+		} else {
+			Ok("Connected: data passes")
+		}
 	} else {
 		linkok = false
 		Err("Not connected yet — running doctor")

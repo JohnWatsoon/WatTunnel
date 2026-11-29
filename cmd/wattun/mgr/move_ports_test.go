@@ -73,8 +73,15 @@ func TestTwinOf(t *testing.T) {
 		want  string
 	}{{"tunnel", []string{"tunnel-r"}, "tunnel-r"}, {"tunnel", []string{"tunnel", "rws1"}, "tunnel"}, {"tunnel", nil, "tunnel"},
 		{"gaming", []string{"rws1"}, ""}, {"", []string{"a"}, ""}} {
-		if got := twinOf("iran", c.hello, c.names); got != c.want {
+		if got := twinOf(c.hello, c.names, false); got != c.want {
 			t.Fatalf("%s %v: %q want %q", c.hello, c.names, got, c.want)
 		}
+	}
+	// a reverse tunnel edits the dialer: NAME-r when Kharej lists both halves
+	if got := twinOf("tunnel", []string{"tunnel", "tunnel-r"}, true); got != "tunnel-r" {
+		t.Fatalf("reverse: %q want tunnel-r", got)
+	}
+	if got := twinOf("tunnel", []string{"tunnel", "tunnel-r"}, false); got != "tunnel" {
+		t.Fatalf("forward: %q want tunnel", got)
 	}
 }

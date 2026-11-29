@@ -2445,6 +2445,14 @@ by the Go manager never paired. 3.6.1 makes the pairing a thing of its own:
   non-interactively with one map `RANDOM:1` bound to 127.0.0.1, stores the token as the link's key and token
   file, sets `latch-port: 20443` (learned later), restarts it and waits up to 45 s for the first scepter
   answer. Adding a Kharej that already has a link here replaces that link. Prints `LINK=` and `KHAREJ=`.
+  Run on a terminal without `--test` (the installer's Iran step), it asks for the test first: Normal, Fast or
+  Anti-censor (4.0.12; before, the installer always ran `fast` with no choice). Without a terminal the default
+  stays `fast`.
+- **"Connected" means data passes** (4.0.12). After a new Iran tunnel reports `alive` (a recent authenticated
+  packet, which keepalives alone can give), the wizard moves 1 MB down through the built-in speed test (target
+  port 0, 30 s at most). Only then does it print `Connected: data passes`; otherwise it warns that the link
+  answers but data did not pass, so a filter that lets keepalives through and cuts longer flows no longer reads
+  as connected. The check only changes the message: nothing is deleted or rolled back on it.
 - **The link answers for the whole server.** A paired unit answers `state.get`, `tunnels.list`, `tunnel.stats`,
   `tunnel.logs` and `history` for itself only. A link unit (`pair`, or its `pair-r` companion) answers for
   every visible tunnel in its config dir instead: helpers and links left out, state from `systemctl is-active`,
@@ -3739,6 +3747,14 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   measured through the running tunnel (4.0.11); before, a reverse tunnel's own carrier read "in use by this
   tunnel" as a failed row. A carrier whose speed test moves under 0.5 MB/s gives up after 2 s per MB (15 s at
   least, 4.0.11); a stalled carrier used to hold the test for over a minute.
+- **Tunnel drawer layout** (4.0.12). Under the quick bar (Restart or Start, Stop, Speed test, Diagnose) the
+  drawer has three groups: **Carrier** (Auto tune; Change carrier on auto tunnels), **Ports** (Ports, Move ports)
+  and **Tunnel** (Rename, Show token, Delete). Re-test carriers is now the **Test again** button inside Change
+  carrier, which also opens the test form directly when no test is saved yet. The rarely used tools fold into
+  **More**: why a fixed-carrier tunnel has no carrier test, Find best anti-censorship, Tune Cloudflare path,
+  Re-test bond legs, Limit a port, Reset traffic and Forget pairing. Each port card has its own **Limit** button
+  (with Reset quota when it has a quota). A tunnel row reads **Checking** until its first live numbers arrive,
+  instead of Up.
 - **Rename** (4.0.11, `wattun rename OLD NEW`): stops the tunnel and its helper units, moves every file named
   after them (config, key, token, auto plan, counters), fixes the paths inside the configs and starts them under
   the new name. The other server keeps its own name.
