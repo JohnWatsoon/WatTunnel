@@ -134,9 +134,17 @@ func (s *Server) kharejDelete(c *call, host, name string) error {
 }
 
 // kharejWith is the one Kharej that has a tunnel called NAME ("" = none, or more than one): the Kharej half of a
-// tunnel here that is not paired, which the panel made with the same name on both sides.
+// tunnel here that is not paired, which the panel made with the same name on both sides, or one a Kharej named as
+// a local tunnel's twin.
 func (s *Server) kharejWith(name string) string {
 	host := ""
+	for _, k := range s.kharejSnap() {
+		for _, t := range k.Twins {
+			if t == name {
+				return k.Host
+			}
+		}
+	}
 	for _, k := range s.kharejSnap() {
 		for _, t := range k.Tunnels {
 			if t.Name == name {

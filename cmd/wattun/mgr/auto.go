@@ -2278,7 +2278,17 @@ func atProbe(i, waitSecs int) {
 		return
 	}
 	if atSkip != "" && strings.Contains(" "+atSkip+" ", " "+avKey(av[i])+" ") {
-		ar[i].Why = "in use by this tunnel"
+		// a probe cannot listen where the running tunnel listens: measure the running tunnel itself (4.0.11; the
+		// row used to read failed, so a test over a connected tunnel showed its own carrier as broken)
+		if _, mp := SplitHP(Cfg(atTunnel, "metrics")); isDigits(mp) {
+			if s, err := statsOf(atTunnel); err == nil && get(s, "alive") == "true" {
+				atMeasure(i, atoi(mp))
+				if ar[i].OK {
+					return
+				}
+			}
+		}
+		ar[i] = result{Why: "in use by this tunnel"}
 		return
 	}
 	args := []string{"-mode", "client", "-carrier", av[i].Car, "-peer", av[i].Peer}
@@ -3220,7 +3230,7 @@ func atProbeLiveTunnel(n string, mb int) {
 			}
 		}
 	}
-	if idx < 0 {
+	if idx < 0 || ar[idx].OK { // measured already in its own turn (atProbe)
 		return
 	}
 	save := atMB

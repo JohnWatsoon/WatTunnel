@@ -51,3 +51,16 @@ func yamlOf(n string) string {
 	}
 	return strings.Join(out, ",")
 }
+
+// The Kharej side is often named differently ("iran" here, "kharej" there): the old lookup by the same name failed.
+func TestTwinByList(t *testing.T) {
+	for _, c := range []struct {
+		n     string
+		names []string
+		want  string
+	}{{"iran", []string{"kharej"}, "kharej"}, {"rws1", []string{"kharej", "rws1"}, "rws1"}, {"x", []string{"a", "b"}, "x"}, {"x", nil, "x"}} {
+		if got := twinByList(c.n, c.names); got != c.want {
+			t.Fatalf("%s %v: %s want %s", c.n, c.names, got, c.want)
+		}
+	}
+}

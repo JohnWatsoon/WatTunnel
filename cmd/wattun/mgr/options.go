@@ -268,7 +268,7 @@ func ApplySettings(n string, set map[string]string) error {
 		if !IsPaired(n) {
 			return fmt.Errorf("this setting must match on Kharej, and %s is not paired: change it on Kharej's console first, then here", n)
 		}
-		_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": n, "set": remote, "drop": rdrop})
+		_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": KharejTwin(n, nil), "set": remote, "drop": rdrop})
 		if err != nil {
 			return fmt.Errorf("Kharej did not answer, nothing changed: %v", err)
 		}
@@ -303,7 +303,7 @@ func ACPreset(n, p string) (argv []string, err error) {
 		if v, ok := acKharejName[p]; ok {
 			kp = v
 		}
-		_, refused, err := KharejCall(n, "preset.apply", map[string]any{"name": n, "preset": kp})
+		_, refused, err := KharejCall(n, "preset.apply", map[string]any{"name": KharejTwin(n, nil), "preset": kp})
 		if err == nil && refused != "" {
 			err = fmt.Errorf("Kharej refused: %s", refused)
 		}

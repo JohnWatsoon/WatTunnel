@@ -362,6 +362,32 @@ func (s *Server) apiRetest(c *call) {
 	s.jobReply(c, "carrier re-test", t.Name, id, err)
 }
 
+// apiRename renames a tunnel on this server (its Kharej side keeps its own name).
+func (s *Server) apiRename(c *call) {
+	var in struct{ Name string }
+	if c.json(&in) != nil || !nameRe.MatchString(in.Name) {
+		c.fail(http.StatusBadRequest, "Name: letters, digits, - and _, up to 32.")
+		return
+	}
+	if _, ok := s.tunnel(c.arg[0]); !ok {
+		c.fail(http.StatusNotFound, "no such tunnel")
+		return
+	}
+	id, err := s.jobs.run("rename", "Rename "+c.arg[0]+" to "+in.Name, c.sess.User, s.be.ManagerArgv("rename", c.arg[0], in.Name))
+	s.jobReply(c, "rename", c.arg[0]+" -> "+in.Name, id, err)
+}
+
+// apiTune is Auto tune: the tunnel's own carrier re-measured with each sessions/conns value, the fastest kept.
+func (s *Server) apiTune(c *call) {
+	t, ok := s.tunnel(c.arg[0])
+	if !ok || t.Role != "Iran" {
+		c.fail(http.StatusBadRequest, "Auto tune runs on Iran tunnels.")
+		return
+	}
+	id, err := s.jobs.run("tune", "Auto tune "+t.Name, c.sess.User, s.be.ManagerArgv("tune-live", t.Name, "--yes"))
+	s.jobReply(c, "auto tune", t.Name, id, err)
+}
+
 var (
 	testPresets = map[string]bool{"": true, "normal": true, "fast": true, "anti": true, "reverse": true, "extended": true}
 	picks       = map[string]bool{"": true, "best": true, "bond": true}

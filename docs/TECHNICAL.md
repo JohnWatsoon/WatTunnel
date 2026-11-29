@@ -547,6 +547,8 @@ wattun cdn-tune NAME   # re-tune a Cloudflare tunnel
 wattun auto-ip NAME IP # tell an auto tunnel Iran's IP (on Kharej)
 wattun bond-retest NAME        # bonded Iran tunnel: re-test its legs and add one that works again
 wattun move-ports FROM TO "8443:443,53/udp" # move port mappings between Iran tunnels (4.0.3)
+wattun rename OLD NEW          # rename a tunnel on this server; its other side keeps its own name (4.0.11)
+wattun tune-live NAME          # Auto tune: keep the carrier, try each sessions/conns value on the live tunnel, keep the fastest (4.0.11)
 wattun auto-use NAME "tcp :443"            # switch an auto Iran tunnel to a tested variant by its result label, no re-test
 wattun auto-use NAME "tcp :443,udp :51820" # several labels of one kind (direct or reverse) = a bond
 wattun bond-mode NAME balanced|active-backup|replicate  # bonded tunnel: set bond-mode and restart
@@ -2632,7 +2634,7 @@ outcomes-only for replay.
 
 | Command | Args | Capability | Notes |
 |---|---|---|---|
-| `scepter.hello` | — | tunnel | versions, caps, state_seq (the pairing hello); since 3.6.1 also `host`: load1, cpus, mem_pct, disk_pct, uptime_s, which the Iran panel draws on the Kharej card (an older cockpit ignores the key) |
+| `scepter.hello` | — | tunnel | versions, caps, state_seq (the pairing hello); since 3.6.1 also `host`: load1, cpus, mem_pct, disk_pct, uptime_s, which the Iran panel draws on the Kharej card (an older cockpit ignores the key); 4.0.1 adds `host.ip`, and 4.0.11 `host.tunnel`, the name of the Kharej tunnel this channel runs in (a companion `-e-SHAPE` or `-r` half reports its parent). Iran uses it to find its tunnel's other side, which often has another name (the wizard names them `iran` and `kharej`); with an older Kharej it falls back to the same name, then to Kharej's only tunnel |
 | `scepter.ping` | — | tunnel | keepalive |
 | `state.get` | — | tunnel | the state document |
 | `tunnels.list` | — | tunnel | the tunnels array |
@@ -3722,6 +3724,24 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   unpaired one too when exactly one Kharej has a tunnel of the same name (the panel makes both halves under one
   name). Before, deleting an unpaired tunnel here kept its Kharej half, and a new tunnel of that name was then
   refused as "already used on Kharej".
+- **Ports** (4.0.11): adding a port here also adds its target port to the Kharej side's allowlist (paired
+  tunnels), as Move ports always did; before, Kharej refused the new port. On Kharej, a port edit of an auto
+  tunnel also reaches its `-r` and `-e-SHAPE` halves (hot reload, no restart): the Iran side may run on any of
+  them. Move ports and the other Kharej-side edits find the Kharej tunnel by `host.tunnel` (see `scepter.hello`),
+  not by this tunnel's name; before, a pair named `iran`/`kharej` failed with "Kharej has no tunnel iran".
+- **Auto tune** (4.0.11) keeps the carrier and runs `wattun tune-live NAME`: the carrier's tuning values
+  (`sessions`, `conns`, the same lists the carrier test tunes with) are tried one by one on the live tunnel,
+  measured with an 8 MB speed test each way, and a value is kept only when it is over 10 % faster. A reverse
+  tunnel's `conns` is set on Kharej through the pairing. Each try restarts the tunnel. Before 4.0.11 Auto tune
+  re-tested every carrier.
+- **Re-test carriers** shows only on tunnels made from an auto token (`NAME.auto`); a tunnel made with one fixed
+  carrier explains that Kharej has nothing else open for it. During a re-test the carrier the tunnel runs on is
+  measured through the running tunnel (4.0.11); before, a reverse tunnel's own carrier read "in use by this
+  tunnel" as a failed row. A carrier whose speed test moves under 0.5 MB/s gives up after 2 s per MB (15 s at
+  least, 4.0.11); a stalled carrier used to hold the test for over a minute.
+- **Rename** (4.0.11, `wattun rename OLD NEW`): stops the tunnel and its helper units, moves every file named
+  after them (config, key, token, auto plan, counters), fixes the paths inside the configs and starts them under
+  the new name. The other server keeps its own name.
 - **New tunnel on Kharej and here** undoes itself when it fails after Kharej made its half (4.0.10): this side is
   deleted if it was written, and the tunnel is deleted on Kharej, so the same name can be tried again.
 - **Update here** runs `wattun update` as a job and restarts the panel; the page waits and reconnects.

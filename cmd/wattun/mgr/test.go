@@ -6,6 +6,7 @@
 package mgr
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -160,7 +161,15 @@ type speedtestResult struct {
 var httpClient = &http.Client{Timeout: 200 * time.Second}
 
 func fetchSpeedtest(metricsAddr, dir string, mb int) (*speedtestResult, error) {
-	resp, err := httpClient.Get(speedtestURL(metricsAddr, dir, mb))
+	return fetchSpeedtestCtx(context.Background(), metricsAddr, dir, mb)
+}
+
+func fetchSpeedtestCtx(ctx context.Context, metricsAddr, dir string, mb int) (*speedtestResult, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, speedtestURL(metricsAddr, dir, mb), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

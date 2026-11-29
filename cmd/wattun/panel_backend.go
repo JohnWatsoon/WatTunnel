@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -142,6 +143,23 @@ func hostRes(h *panel.Host) {
 	h.DiskPct = diskUsedPct("/")
 }
 
+// engineTunnel is the tunnel this engine process runs (its -config name; a companion -e-SHAPE or a -r half is
+// reported as its parent), sent in the hello so Iran learns its twin's name on Kharej (4.0.11).
+var engineTunnel string
+
+func tunnelOfConfig(path string) string {
+	n := strings.TrimSuffix(filepath.Base(path), ".yml")
+	if i := strings.Index(n, "-e-"); i > 0 {
+		return n[:i]
+	}
+	if p, ok := strings.CutSuffix(n, "-r"); ok {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(path), p+".yml")); err == nil {
+			return p
+		}
+	}
+	return n
+}
+
 // Kharej's answer to scepter.hello carries these, so the Iran panel can draw its gauges (3.6.1; an older Kharej
 // leaves them out and the card shows none)
 func init() {
@@ -150,7 +168,7 @@ func init() {
 		hostRes(&h)
 		// ip (4.0.1): an Iran tunnel with no peer address (reverse, auto-linked) learns which server this is from it
 		return map[string]any{"load1": h.Load1, "cpus": h.CPUs, "mem_pct": h.MemPct, "disk_pct": h.DiskPct, "uptime_s": h.Uptime,
-			"ip": mgr.OwnPublicIP()}
+			"ip": mgr.OwnPublicIP(), "tunnel": engineTunnel}
 	}
 }
 
@@ -192,6 +210,7 @@ func (mgrBackend) Tunnels() []panel.Tunnel {
 		t := panel.Tunnel{
 			Name: n, Role: mgr.Role(n), Carrier: mgr.Cfg(n, "carrier"), Reverse: mgr.IsReverse(n),
 			Active: u.Active, Enabled: u.Enabled, Paired: mgr.IsPaired(n), Uptime: u.Uptime, Restarts: u.Restarts,
+			Auto: fileExists(filepath.Join(mgr.P.Conf, n+".auto")),
 		}
 		if t.Role == "Iran" {
 			t.Peer = mgr.Cfg(n, "peer")
@@ -312,6 +331,18 @@ func (mgrBackend) Kharej() []panel.Kharej {
 				continue
 			}
 			k.Online, k.Err, k.Seen = true, "", time.Now().Unix()
+			names := []string{}
+			for _, t := range k.Tunnels {
+				names = append(names, t.Name)
+			}
+			k.Twins = map[string]string{}
+			for _, v := range k.Via {
+				if st[mgr.Unit(v)].Active {
+					kharejMu.Lock()
+					k.Twins[v] = mgr.KharejTwin(v, names)
+					kharejMu.Unlock()
+				}
+			}
 			break
 		}
 		if !k.Online && k.Err == "" {
@@ -546,3 +577,5 @@ func (mgrBackend) PairRotate(via []string) error {
 }
 func (mgrBackend) PairForget(name string) error  { return mgr.PairForget(name) }
 func (mgrBackend) PanelFirewall(open, close int) { mgr.PanelFirewall(open, close) }
+
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }

@@ -56,7 +56,7 @@ func Run(args []string) int {
 		cmd = args[0]
 	}
 	switch cmd {
-	case "kharej", "iran", "cdn-tune", "auto-test", "auto-use", "bond-mode", "delete", "uninstall", "matrix", "auto-retest", "bond-retest", "auto-prune",
+	case "kharej", "iran", "cdn-tune", "auto-test", "auto-use", "tune-live", "bond-mode", "delete", "uninstall", "matrix", "auto-retest", "bond-retest", "auto-prune",
 		"pair-token", "add-kharej", "remove-kharej":
 		for _, a := range args {
 			if a == "--yes" {
@@ -189,6 +189,15 @@ func runCommand(cmd string, args []string) int {
 			return 1
 		}
 		return runFlow("delete_tunnel", pos(args, 0))
+	case "rename":
+		if len(args) < 3 || !NeedTunnel(args[1]) {
+			Err("usage: rename OLD NEW")
+			return 1
+		}
+		if dispatch("mgr_lock") != 0 {
+			return 1
+		}
+		return errRC(RenameTunnel(args[1], args[2]))
 	case "uninstall":
 		return runFlow("uninstall_all")
 	case "panel":
@@ -305,6 +314,14 @@ func runCommand(cmd string, args []string) int {
 			return 0
 		}
 		return dispatch("auto_test_cmd", posNI(args, 0))
+	case "tune-live":
+		if !NeedTunnel(posNI(args, 0)) {
+			return 1
+		}
+		if dispatch("mgr_lock") != 0 {
+			return 0
+		}
+		return dispatch("tune_live", posNI(args, 0))
 	case "auto-use":
 		if !NeedTunnel(posNI(args, 0)) {
 			return 1

@@ -220,6 +220,7 @@ func main() {
 	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
 	known := func(k string) bool { return k != "config" && k != "version" && flag.Lookup(k) != nil }
 	if *cfgPath != "" {
+		engineTunnel = tunnelOfConfig(*cfgPath)
 		b, err := os.ReadFile(*cfgPath)
 		if err != nil {
 			log.Fatal(err)

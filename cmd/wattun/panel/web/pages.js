@@ -399,9 +399,11 @@ P.onDrawer=async(name,t)=>{
   const cdnc=/^(ws|wss|h2|h2c|grpc)$/.test(t.carrier||''),pool=/^(tcp|tls|ws|wss|h2|h2c|grpc)(\+(tcp|tls|ws|wss|h2|h2c|grpc))*$/.test(t.carrier||'');
   const tool=(op,label,desc,confirm)=>row(label,desc,()=>act('tunnels/'+enc(name)+'/tool',{body:{op},title:label,confirm,ok:'Start'}));
   const ir=t.role==='Iran';
-  grp('Carrier',[ir&&row('Auto tune','Test every carrier, keep the fastest, tune it',()=>act('tunnels/'+enc(name)+'/retest',{body:{test:'normal',pick:'best'},title:'Auto tune '+name,confirm:'Tests every carrier of this auto tunnel, takes the fastest, tunes it and switches to it. A few minutes; the tunnel restarts once if it switches.',ok:'Start'})),
-    ir&&row('Re-test carriers','Pick a test preset, then choose from the results',()=>act('tunnels/'+enc(name)+'/retest',{confirm:'Tests every carrier again (auto tunnels). The tunnel restarts if it switches; pick bond to join the best ones.',title:'Re-test carriers',fields:[TESTF],ok:'Start the test'})),
-    ir&&row('Change carrier','Switch to a row of the last test, no new test',()=>changeCarrier(name)),
+  const au=ir&&t.auto;
+  grp('Carrier',[ir&&row('Auto tune','Keep '+(t.carrier||'this carrier')+', find its fastest settings',()=>act('tunnels/'+enc(name)+'/tune',{title:'Auto tune '+name,confirm:'Measures '+(t.carrier||'this carrier')+' again with each sessions and connections setting and keeps the fastest. No other carrier is tested. The tunnel restarts once per try, so open connections drop for a few seconds each time.',ok:'Start'})),
+    au&&row('Re-test carriers','Pick a test preset, then choose from the results',()=>act('tunnels/'+enc(name)+'/retest',{confirm:'Tests every carrier again. The tunnel restarts if it switches; pick bond to join the best ones.',title:'Re-test carriers',fields:[TESTF],ok:'Start the test'})),
+    au&&row('Change carrier','Switch to a row of the last test, no new test',()=>changeCarrier(name)),
+    ir&&!au&&row('Re-test carriers','Needs a tunnel made with the auto carrier',()=>info('Re-test carriers',el('p','note',name+' was made with one fixed carrier ('+(t.carrier||'?')+'), so Kharej has no other carriers open for it to test. Make a new tunnel with the carrier set to auto, move the ports to it (Move ports), then delete '+name+'. Auto tune works on this tunnel as it is.'))),
     ir&&!t.reverse&&pool&&tool('acmatrix','Find best anti-censorship','Try every fake-SNI, desync and ECH mix','Tests every fake-SNI, desync mode and ECH combination on this route and applies the fastest. Takes a few minutes; the tunnel restarts once at the end.'),
     ir&&!t.reverse&&cdnc&&tool('cdntune','Tune Cloudflare path','Find the fastest edges for this domain','Finds the Cloudflare edges that serve this tunnel\'s domain, with ECH and TLS settings, and applies the best. Needs a domain on the tunnel.'),
     ir&&/\+/.test(t.carrier||'')&&tool('bondretest','Re-test bond legs','Try every leg again and add back what works','Tests every leg again plus the ones that failed before, and adds one that works again.')]);
@@ -412,6 +414,7 @@ P.onDrawer=async(name,t)=>{
     tool('resettraffic','Reset traffic','Zero the lifetime counters','Zeroes the lifetime traffic counters of this tunnel. It restarts.')]);
   grp('Pairing and removal',[row('Show token','The token Kharej made for this tunnel',()=>showToken(name)),
     t.paired&&row('Forget pairing','Manage Kharej from its own console instead',()=>act('tunnels/'+enc(name)+'/pair-forget',{danger:true,title:'Forget the pairing of '+name,confirm:'Turns off the management channel of '+name+' (pairing: false) and restarts it. The tunnel keeps working; Kharej is then managed from its own console until you pair again.'}).then(r=>{if(r){toast('Pairing forgotten');P.loadOverview()}})),
+    row('Rename','Give it another name on this server',()=>act('tunnels/'+enc(name)+'/rename',{title:'Rename '+name,fields:[{k:'name',label:'New name',value:name}],confirm:'The tunnel restarts under the new name; open connections drop for a few seconds. Its Kharej side keeps its own name.',ok:'Rename'}).then(r=>{if(r)P.closeDrawer()})),
     row('Delete','Stop it and remove its config, key and token',()=>deleteTunnel(name,t),'bad')]);
   renderDrawerPorts(name,[]);settingsBlock(name,t);
   const r=await api('tunnels/'+enc(name)+'/ports').catch(()=>null);
@@ -535,7 +538,7 @@ async function showToken(name){const r=await act('tunnels/'+enc(name)+'/token',{
 async function deleteTunnel(name,t){
   // paired: its Kharej; not paired: the one Kharej that has a tunnel of the same name (the panel makes both halves so)
   const same=S.ov.kharej.filter(x=>(x.tunnels||[]).some(r=>r.name===name));
-  const k=S.ov.kharej.find(x=>x.via.includes(name))||(same.length===1?same[0]:null);const twin=k&&(k.tunnels||[]).find(x=>x.name===name);
+  const k=S.ov.kharej.find(x=>x.via.includes(name))||(same.length===1?same[0]:null);const tn=(k&&k.twins&&k.twins[name])||name;const twin=k&&(k.tunnels||[]).find(x=>x.name===tn);
   const fields=[];if(twin)fields.push({k:'alsoK',label:'Also delete '+twin.name+' on '+k.host,check:true,value:true});
   const v=await ask('Delete '+name,{full:true,danger:true,ok:'Delete',fields,text:'Stops '+name+' and deletes its config, key and token on this server.'+(k&&!twin?' Its Kharej side stays (no tunnel of the same name there).':'')});
   if(!v)return;const body={password:v.password,code:v.code};if(v.alsoK)body.kharej=twin.name;

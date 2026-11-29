@@ -166,6 +166,11 @@ func SetPorts(name string, specs []string) error {
 	if len(maps) == 0 {
 		return fmt.Errorf("a tunnel needs at least one port")
 	}
+	if Role(name) == "Iran" && IsPaired(name) { // a new target port must be allowed on Kharej too, or Kharej refuses it
+		if err := allowOnKharej(name, maps); err != nil {
+			return err
+		}
+	}
 	return WritePorts(name, maps)
 }
 

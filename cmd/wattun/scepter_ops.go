@@ -843,8 +843,32 @@ func (o *fileScepterOps) applyEdit(name string, patch wat.ScepterPatch, linkVeri
 			p["listen"] = port // what the Iran side must dial after its own restart (TECHNICAL.md contract)
 		}
 	}
+	if patch.Ports != "" {
+		o.siblingPorts(name, patch.Ports)
+	}
 	o.logf("scepter ops: edited tunnel %s (%d key(s), ports %q)", name, len(patch.Set), patch.Ports)
 	return p, wat.CodeOK
+}
+
+// siblingPorts gives an auto tunnel's other halves (NAME-r, NAME-e-SHAPE) the same port list (4.0.11). The Iran
+// side may be on any of them; before, only NAME.yml changed and the half in use kept refusing the new ports.
+// Ports hot-reload, so no restart.
+func (o *fileScepterOps) siblingPorts(name, ports string) {
+	sib, _ := filepath.Glob(o.path(name+"-e-*", "yml"))
+	if _, err := os.Stat(o.path(name+"-r", "yml")); err == nil {
+		sib = append(sib, o.path(name+"-r", "yml"))
+	}
+	for _, f := range sib {
+		old, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		if t, err := scepterPatchYML(string(old), wat.ScepterPatch{Ports: ports}); err == nil {
+			if err := o.writeAtomic(f, t); err != nil {
+				o.logf("scepter ops: ports of %s: %v", f, err)
+			}
+		}
+	}
 }
 
 // listenPort picks the carrier's own bind port out of a scepterBinds map (the metrics entry is not it).

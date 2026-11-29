@@ -2,8 +2,10 @@ package mgr
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // MovePorts moves the port mappings SPECS (as YmlMaps lists them) from Iran tunnel FROM to Iran tunnel TO (4.0.3).
@@ -65,20 +67,25 @@ func MovePorts(from, to string, specs []string) error {
 
 // allowOnKharej makes sure Kharej's side of tunnel N allows the target ports of MAPS.
 func allowOnKharej(n string, maps []string) error {
-	cur, paired := "", IsPaired(n)
+	cur, paired, twin := "", IsPaired(n), n
 	if paired {
 		doc, err := scepterFetchDocOr(n)
 		if err != nil {
 			return fmt.Errorf("cannot reach Kharej for %s: %v", n, err)
 		}
+		names := []string{}
+		for _, r := range doc.Tunnels {
+			names = append(names, r.Name)
+		}
+		twin = KharejTwin(n, names)
 		found := false
 		for _, r := range doc.Tunnels {
-			if r.Name == n {
+			if r.Name == twin {
 				cur, found = r.Ports, true
 			}
 		}
 		if !found {
-			return fmt.Errorf("Kharej has no tunnel %s", n)
+			return fmt.Errorf("could not tell which tunnel on Kharej is %s's other side", n)
 		}
 	} else if tok, err := ReadToken(TokenOf(n)); err == nil {
 		cur = tok.Ports
@@ -95,7 +102,7 @@ func allowOnKharej(n string, maps []string) error {
 	if !paired {
 		return fmt.Errorf("Kharej's side of %s does not allow port %s; add it there first (Kharej console: the tunnel's ports)", n, strings.Join(add, ", "))
 	}
-	_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": n, "ports": strings.Join(append([]string{cur}, add...), ",")})
+	_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin, "ports": strings.Join(append([]string{cur}, add...), ",")})
 	if err != nil {
 		return err
 	}
@@ -130,4 +137,51 @@ func allowHas(list, t string) bool {
 		}
 	}
 	return false
+}
+
+var (
+	twinMu sync.Mutex
+	twins  = map[string]string{}
+)
+
+// KharejTwin is the name of Iran tunnel N's other side on Kharej. The two names often differ (the wizard's
+// defaults are "iran" and "kharej"). A 4.0.11+ Kharej says it in the hello; for an older one: the same name when
+// Kharej has it, else Kharej's only tunnel, else N. NAMES are Kharej's tunnels (fetched when nil).
+func KharejTwin(n string, names []string) string {
+	twinMu.Lock()
+	t := twins[n]
+	twinMu.Unlock()
+	if t != "" {
+		return t
+	}
+	if cl, err := scepterDial(n); err == nil {
+		if r, err := cl.Call("scepter.hello", nil); err == nil && r.Code == scepterCodeOK {
+			if h, ok := r.Params["host"].(map[string]any); ok {
+				t, _ = h["tunnel"].(string)
+			}
+		}
+		if t == "" && names == nil {
+			doc, _ := scepterFetchDoc(cl)
+			for _, r := range doc.Tunnels {
+				names = append(names, r.Name)
+			}
+		}
+	}
+	if t != "" { // only Kharej's own word is kept: a guess is made again, after Kharej may have updated
+		twinMu.Lock()
+		twins[n] = t
+		twinMu.Unlock()
+		return t
+	}
+	return twinByList(n, names)
+}
+
+func twinByList(n string, names []string) string {
+	if slices.Contains(names, n) {
+		return n
+	}
+	if len(names) == 1 {
+		return names[0]
+	}
+	return n
 }

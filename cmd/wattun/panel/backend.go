@@ -112,6 +112,7 @@ type Tunnel struct {
 	Active  bool     `json:"active"`
 	Enabled bool     `json:"enabled"` // starts at boot: down while enabled is an outage, stopped by hand is not
 	Paired  bool     `json:"paired"`
+	Auto    bool     `json:"auto"` // made from an auto token (NAME.auto): the carrier re-test works on it
 	Peer    string   `json:"peer,omitempty"`
 	Ports   []string `json:"ports"`
 	Uptime  string   `json:"uptime,omitempty"`
@@ -135,16 +136,17 @@ type Counters struct {
 }
 
 type Kharej struct {
-	Host    string         `json:"host"`
-	Via     []string       `json:"via"`            // local tunnels paired with it, the pairing link first
-	Link    string         `json:"link,omitempty"` // the pairing link to it (Add Kharej); "" = paired by an older tunnel
-	Online  bool           `json:"online"`
-	Version string         `json:"version,omitempty"`
-	Caps    string         `json:"caps,omitempty"`
-	Tunnels []RemoteTunnel `json:"tunnels"`
-	Err     string         `json:"error,omitempty"`
-	Seen    int64          `json:"seen,omitempty"` // unix seconds of the last good answer
-	Res     *Host          `json:"res,omitempty"`  // its load, memory, disk, uptime (Kharej 3.6.1+)
+	Host    string            `json:"host"`
+	Via     []string          `json:"via"`            // local tunnels paired with it, the pairing link first
+	Link    string            `json:"link,omitempty"` // the pairing link to it (Add Kharej); "" = paired by an older tunnel
+	Online  bool              `json:"online"`
+	Version string            `json:"version,omitempty"`
+	Caps    string            `json:"caps,omitempty"`
+	Tunnels []RemoteTunnel    `json:"tunnels"`
+	Twins   map[string]string `json:"twins,omitempty"` // local tunnel -> its other side's name on this Kharej (4.0.11)
+	Err     string            `json:"error,omitempty"`
+	Seen    int64             `json:"seen,omitempty"` // unix seconds of the last good answer
+	Res     *Host             `json:"res,omitempty"`  // its load, memory, disk, uptime (Kharej 3.6.1+)
 }
 
 type RemoteTunnel struct {

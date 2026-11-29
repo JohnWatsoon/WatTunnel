@@ -1933,3 +1933,20 @@ func TestScepterCapIgnoresAutoHelpers(t *testing.T) {
 		t.Fatalf("tunnel cap: %v", p)
 	}
 }
+
+// An auto tunnel's -r and -e-SHAPE halves get the new port list too: the Iran side may be on any of them.
+func TestSiblingPorts(t *testing.T) {
+	o, _, dir := testOps2(t)
+	for _, n := range []string{"k-r", "k-e-gre", "kk"} {
+		if err := os.WriteFile(filepath.Join(dir, n+".yml"), []byte("mode: server\nports:\n  - 1000\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o.siblingPorts("k", "1000,2000")
+	for n, want := range map[string]bool{"k-r": true, "k-e-gre": true, "kk": false} {
+		b, _ := os.ReadFile(filepath.Join(dir, n+".yml"))
+		if strings.Contains(string(b), "2000") != want {
+			t.Fatalf("%s: %q", n, b)
+		}
+	}
+}

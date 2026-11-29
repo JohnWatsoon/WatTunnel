@@ -6,6 +6,7 @@ package mgr
 // inert defaults so they never touch the host.
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
@@ -489,7 +490,12 @@ func spawnClient(args []string, logFile string) (clientProc, error) {
 
 // speedtestLive runs one direction of the built-in speed test on a probe client.
 func speedtestLive(mp int, dir string) (bool, float64) {
-	r, err := fetchSpeedtest(fmt.Sprintf("127.0.0.1:%d", mp), dir, atMB)
+	// a carrier test gives up at 0.5 MB/s (2 s per MB, 15 s at least): a carrier the path stalls used to hold the
+	// test for over a minute on that one row, which read as a frozen test (4.0.11). The engine stops the transfer
+	// when the request goes away.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(max(15, 2*atMB))*time.Second)
+	defer cancel()
+	r, err := fetchSpeedtestCtx(ctx, fmt.Sprintf("127.0.0.1:%d", mp), dir, atMB)
 	if err != nil || !r.OK {
 		return false, 0
 	}
