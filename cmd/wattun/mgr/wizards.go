@@ -762,6 +762,7 @@ func wizardIranWith(tok, name string) bool {
 		Ok("auto token · " + peer0 + " · allows " + orStr(t.Ports, "any port"))
 		ch, err := autoIranFront(t)
 		if err != nil {
+			Warn(err.Error()) // it returned silently before 4.1.2: the screen just stopped
 			return false
 		}
 		// at_to_t: the chosen variant replaces the token's fields; the choice was
