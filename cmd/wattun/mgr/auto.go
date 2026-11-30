@@ -2438,7 +2438,12 @@ func atNone() {
 
 // at_preset_ask — normal | fast | anti | reverse | CDN domain. Non-interactive path takes NI_TEST.
 // Time estimates per preset (one table, see atEst* above): rows x ~20 s, rounded to a range.
-func atPresetAsk(nonInteractive bool, niTest string) (string, error) {
+// tok is the token under test: the box reads its address and plan, and [d] writes the domain back into it. Before
+// 4.1.2 the box ran before autoTest loaded the token, so it showed no address, refused [x] on every token, and
+// lost a domain typed under [d].
+func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error) {
+	avTok, atAddr = *tok, hostOf(tok.Peer)
+	defer func() { tok.SNI = avTok.SNI }()
 	if nonInteractive {
 		if niTest != "" {
 			return niTest, nil
@@ -2462,7 +2467,9 @@ func atPresetAsk(nonInteractive bool, niTest string) (string, error) {
 			keyLabel("r")+"      Reverse only          "+GRY+"just the r= plan carriers "+atEstReverse+RST,
 			keyLabel("d")+"      Cloudflare domain     "+GRY+domLbl+RST,
 			keyLabel("q")+"      Cancel")
+		fmt.Fprintf(Stdout, "  %s?%s Choice %s[Enter]%s %s›%s ", CYN, RST, GRY, RST, GRY, RST) // bash's prompt: a bare cursor read as a hang
 		k, _, _ := KeyRead(0)
+		fmt.Fprintln(Stdout)
 		switch k {
 		case "enter":
 			return "normal", nil
@@ -2498,7 +2505,7 @@ func autoIranFront(tok Token) (atChoice, error) {
 	if tok.Auto == "" {
 		return c, fmt.Errorf("This auto token has no test plan. Make a new token on Kharej (wattun 2.1.0 or newer).")
 	}
-	preset, err := atPresetAsk(NonInteractive, NI.Test)
+	preset, err := atPresetAsk(NonInteractive, NI.Test, &tok)
 	if err != nil {
 		return c, fmt.Errorf("Cancelled.")
 	}
@@ -2940,7 +2947,7 @@ func autoTestCmd(name string) error {
 	if NonInteractive { // the panel and scripts: which tunnel the result rows belong to
 		fmt.Fprintf(Stdout, "TUNNEL=%s\n", name)
 	}
-	preset, perr := atPresetAsk(NonInteractive, NI.Test)
+	preset, perr := atPresetAsk(NonInteractive, NI.Test, &tok)
 	if perr != nil {
 		Warn("Cancelled.")
 		return nil

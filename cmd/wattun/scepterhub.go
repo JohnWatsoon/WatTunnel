@@ -39,7 +39,8 @@ type scepterHub struct {
 	mu    sync.Mutex
 	dial  func() (*wat.ScepterClient, error)
 	c     *wat.ScepterClient
-	up    bool // last known channel state, for one log line per change
+	up    bool      // last known channel state, for one log line per change
+	lost  time.Time // when the last client was aborted: Kharej drops sid 0 for a short while after (wat.ScepterTomb)
 	logf  func(string, ...any)
 	onNew func(*wat.ScepterClient) // a fresh client (after the hello): the claim store hooks in here
 }
@@ -48,10 +49,14 @@ func (h *scepterHub) callRaw(cmd string, args map[string]any, id string, w io.Wr
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.c == nil {
+		if w := wat.ScepterTomb - time.Since(h.lost); w > 0 {
+			time.Sleep(w) // a hello inside the window is dropped and costs the full 30 s hello timeout
+		}
 		c, err := h.dial()
 		if err != nil {
 			if c != nil {
 				c.Abort()
+				h.lost = time.Now()
 			}
 			h.mark(false, err)
 			return wat.CodeInternal, err
@@ -64,7 +69,7 @@ func (h *scepterHub) callRaw(cmd string, args map[string]any, id string, w io.Wr
 	code, err := h.c.CallRaw(cmd, args, id, w)
 	if err != nil {
 		h.c.Abort()
-		h.c = nil
+		h.c, h.lost = nil, time.Now()
 		h.mark(false, err)
 		return code, err
 	}

@@ -10123,6 +10123,15 @@ heal() { # restart Iran tunnels whose link is down or breaches SLA 3 checks in a
   # synced every pass, so a new auto tunnel still gets its reverse fallback within a minute of Iran connecting.
   if [ ! -f "$RUN/heal.slow" ] || [ -n "$(find "$RUN/heal.slow" -mmin +4 2>/dev/null)" ]; then slow=1; touch "$RUN/heal.slow"; fi
   [ "$slow" = 1 ] && auto_migrate_all 0
+  # 4.1.2: a deleted or rolled-back auto tunnel left its shaped helpers running with no parent
+  local ax u par
+  for ax in "$CONF"/*-e-*.autoext; do
+    [ -f "$ax" ] || continue
+    u=$(basename "$ax" .autoext); par=$(head -n1 "$ax" | tr -d '[:space:]')
+    [ -n "$par" ] && [ ! -f "$CONF/$par.yml" ] || continue
+    logger -t wattun-heal "removing $u: its auto tunnel $par is gone" 2>/dev/null || true
+    auto_drop_unit "$u"
+  done
   for n in $(tunnels); do
     [ "$(role "$n")" = Kharej ] && is_auto_kharej "$n" || continue
     if [ "$slow" = 1 ] || { [ ! -f "$CONF/$n-r.yml" ] && [ -n "$(find "$CONF/$n.yml" -mmin -10 2>/dev/null)" ]; }; then

@@ -885,6 +885,11 @@ func heal() {
 		_ = os.Chtimes(stamp, time.Now(), time.Now())
 		autoMigrateAll(false)
 	}
+	for _, u := range orphanHelpers() { // 4.1.2: a deleted or rolled-back auto tunnel left its helpers running
+		envLogger("wattun-heal", "removing "+u+": its auto tunnel "+autoExtParent(u)+" is gone")
+		_ = Systemctl("disable", "--now", Unit(u))
+		autoDropUnit(u)
+	}
 	for _, n := range ManagedTunnels() {
 		if Role(n) == "Kharej" && IsAutoKharej(n) {
 			if yml, err := os.Stat(filepath.Join(P.Conf, n+".yml")); slow ||
@@ -894,6 +899,19 @@ func heal() {
 			healAutoHelpers(n)
 		}
 	}
+}
+
+// orphanHelpers are shaped helpers (NAME-e-SHAPE) whose .autoext names a parent with no config any more.
+func orphanHelpers() []string {
+	var out []string
+	ms, _ := filepath.Glob(filepath.Join(P.Conf, "*-e-*.autoext"))
+	for _, m := range ms {
+		u := strings.TrimSuffix(filepath.Base(m), ".autoext")
+		if p := autoExtParent(u); p != "" && !fileExists(filepath.Join(P.Conf, p+".yml")) {
+			out = append(out, u)
+		}
+	}
+	return out
 }
 
 // healPanel restarts the web panel only when it is on (panel.conf exists) and its unit failed (plan D4): it never

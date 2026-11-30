@@ -2573,6 +2573,12 @@ long after a reset.
 (comma list; the cockpit can neither set nor clear it). The answer is code `13` (`port_denied`,
 `{port, why}`). `backup.export` needs the `full` capability (it carries every key).
 
+**Auto create tells Kharej this server's IP (4.1.2).** With `carrier: auto`, Iran adds `params.iranip` (its public
+IP) to `tunnel.create`, and Kharej runs `auto-ip NAME IP` once the tunnel is made, so the reverse companion
+`NAME-r` dials Iran from the start. Before, Kharej learned the IP only from the first direct link, so a "Reverse
+only" test, or any test on a path where direct carriers are blocked, failed every reverse row ("no link in 32 s").
+Needs Kharej 4.1.2; an older Kharej ignores the key (run `wattun auto-ip NAME IRAN_IP` on it by hand).
+
 **Remote create writes both sides.** `tunnel.create` answers `listen_port` (the one carrier port Kharej
 bound; absent for icmp and bonds) and `allow`. The cockpit builds the Iran token from the pair's Kharej host
 and those fields, runs the Iran wizard with it and starts the unit; the token is printed only on request.
@@ -2877,6 +2883,17 @@ engine's writer REOPENS the file per record (the console rewrites it with tmp + 
 descriptor would keep appending to the replaced inode and silently lose lines) and rotates at the journal's
 1 MB threshold by renaming the live file to `.pairing.audit.1` — one generation preserved on disk for the
 owner (the old content is evidence, it is never rewritten away); `audit.tail` reads the live file only.
+
+### The channel comes back after a drop (4.1.2)
+
+Every pairing channel reuses stream id 0. A closed stream id is tombstoned for 2 minutes so late frames cannot
+reopen it, and before 4.1.2 that applied to sid 0 too: Kharej dropped the redial's hello, the client timed out
+after 30 s and reset, and that reset renewed the tombstone. The unit's 30 s keep-alive kept it renewed forever,
+so the channel stayed down until a unit restarted. Every panel action toward Kharej failed with
+`cannot reach Kharej for NAME: scepter-call: scepter: hello rejected (code 7)`. Since 4.1.2 sid 0 is tombstoned
+for 3 s only (`wat.ScepterTomb`), a reset of an absent sid 0 does not renew it, and the client hub waits out
+those 3 s before redialing. The fix is in Kharej's engine: both ends need 4.1.2. On an older Kharej, restarting
+the Iran unit (`systemctl restart wattun@NAME`) opens a new session and brings the channel back.
 
 ### The one-shot client action: `wattun -scepter-call`
 
@@ -3814,6 +3831,12 @@ instead of overwriting the other one.
 
 `wattun-manager heal` (and the Go manager's heal) restarts the panel unit when `panel.conf` exists and the unit is
 in the failed state.
+
+On Kharej it also removes orphaned shaped helpers (4.1.2): a `NAME-e-SHAPE` unit whose `.autoext` names a parent
+that has no `NAME.yml` any more is stopped, disabled and deleted (`removing NAME-e-SHAPE: its auto tunnel NAME is
+gone` in the journal). Before 4.1.2 `tunnel.delete` left an auto tunnel's helpers running, so a panel create that
+was rolled back left up to 15 of them behind. Since 4.1.2 `tunnel.delete` also stops and moves aside `NAME-r` and
+the helpers whose `.autoext` names NAME.
 
 ## Handover, drain and rollback
 

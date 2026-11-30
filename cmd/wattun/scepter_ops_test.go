@@ -1960,3 +1960,27 @@ func TestSiblingPorts(t *testing.T) {
 		}
 	}
 }
+
+// Deleting an auto tunnel takes its hidden units with it (4.1.2): a rolled-back panel create left 15 shaped
+// helpers running on Kharej with no parent.
+func TestFileScepterOpsDeleteTakesHelpers(t *testing.T) {
+	o, fu, conf := testOps2(t)
+	w := func(n, s string) { os.WriteFile(filepath.Join(conf, n), []byte(s), 0o600) }
+	w("b.yml", "mode: server\n")
+	w("b-r.yml", "mode: server\n")
+	w("b-e-gre.yml", "mode: server\n")
+	w("b-e-gre.autoext", "b\n")
+	w("b-e-x-e-gre.yml", "mode: server\n") // a tunnel named b-e-x has its own helper: not b's
+	w("b-e-x-e-gre.autoext", "b-e-x\n")
+	if _, code := o.Delete("b"); code != wat.CodeOK {
+		t.Fatalf("delete: %d", code)
+	}
+	for _, h := range []string{"b-r", "b-e-gre"} {
+		if o.exists(h) || !fu.did(h+":stop") {
+			t.Fatalf("%s still live after its parent was deleted", h)
+		}
+	}
+	if !o.exists("b-e-x-e-gre") {
+		t.Fatal("another tunnel's helper was deleted")
+	}
+}

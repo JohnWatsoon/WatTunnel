@@ -521,8 +521,20 @@ func (mgrBackend) Ports(name string) []panel.PortUse {
 		return nil
 	}
 	f := func(v any) float64 { x, _ := v.(float64); return x }
+	cur := map[string]bool{}           // the engine keeps counters of ports removed while it runs: show only configured ones
+	client := mgr.Role(name) == "Iran" // a client counts its listen port, a server the target it dials
+	for _, s := range mgr.YmlMaps(name) {
+		if client {
+			cur[mgr.SpecL(s)] = true
+		} else {
+			cur[mgr.SpecT(s)] = true
+		}
+	}
 	var out []panel.PortUse
 	for port, p := range m {
+		if !cur[port] {
+			continue
+		}
 		u := panel.PortUse{Port: port, Up: f(p["bytes_up_total"]), Down: f(p["bytes_down_total"]), RateUp: f(p["rate_bps_up"]),
 			RateDown: f(p["rate_bps_down"]), Conns: f(p["conns_active"]), RateLimit: f(p["rate_limit_bps"]),
 			QuotaLimit: f(p["quota_limit"]), QuotaUsed: f(p["quota_used"]), ResetsAt: int64(f(p["quota_resets_at"]))}

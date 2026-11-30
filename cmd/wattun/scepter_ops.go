@@ -266,6 +266,19 @@ func (o *fileScepterOps) createAuto(name, ports, cdn string) (map[string]any, in
 	return map[string]any{"name": name, "carrier": "auto", "allow": ports, "token": tok}, wat.CodeOK
 }
 
+// autoIP runs the manager's auto-ip for NAME: Kharej's hidden NAME-r reverse companion, dialing Iran at IP.
+func (o *fileScepterOps) autoIP(name, ip string) {
+	bin, err := os.Executable()
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "auto-ip", name, ip)
+	cmd.Env = append(os.Environ(), "WAT_CONF="+o.conf, "NONINTERACTIVE=1", "NO_COLOR=1")
+	_ = cmd.Run() // best effort: heal still learns the IP from the first direct link
+}
+
 func (o *fileScepterOps) Create(spec wat.ScepterTunnelSpec) (map[string]any, int) {
 	name := spec.Name
 	if name == "" {
@@ -286,7 +299,13 @@ func (o *fileScepterOps) Create(spec wat.ScepterTunnelSpec) (map[string]any, int
 		return p, code
 	}
 	if spec.Carrier == "auto" {
-		return o.createAuto(name, spec.Ports, spec.Params["sni"])
+		p, code := o.createAuto(name, spec.Ports, spec.Params["sni"])
+		if ip := net.ParseIP(strings.Trim(spec.Params["iranip"], "[]")); code == wat.CodeOK && ip != nil {
+			// 4.1.2: Iran sends its IP, so the reverse companion dials it now instead of after a direct link
+			// (a reverse-only test never made one, and every reverse row failed)
+			o.autoIP(name, ip.String())
+		}
+		return p, code
 	}
 	if code, p := o.checkCarrier(spec.Carrier); code != wat.CodeOK {
 		return p, code
@@ -1597,6 +1616,27 @@ func (o *fileScepterOps) Delete(name string) (map[string]any, int) {
 			return map[string]any{"detail": err.Error(), "rolled_back": true}, wat.CodeInternal
 		}
 		moved = append(moved, src)
+	}
+	// an auto tunnel's hidden units go with it (4.1.2): its reverse companion NAME-r and the shaped helpers whose
+	// .autoext names it kept running on the parent's key after the parent was gone
+	helpers := []string{name + "-r"}
+	exts, _ := filepath.Glob(filepath.Join(o.conf, name+"-e-*.autoext"))
+	for _, x := range exts {
+		if b, err := os.ReadFile(x); err == nil && strings.TrimSpace(string(b)) == name {
+			helpers = append(helpers, strings.TrimSuffix(filepath.Base(x), ".autoext"))
+		}
+	}
+	for _, h := range helpers {
+		if !o.exists(h) {
+			continue
+		}
+		_ = o.unit(h, "stop")
+		o.disableUnit(h)
+		for _, ext := range []string{"autoext", "iranip", "yml"} {
+			if src := o.path(h, ext); fileExists(src) {
+				_ = os.Rename(src, src+".bak")
+			}
+		}
 	}
 	o.logf("scepter ops: deleted tunnel %s (files kept as .bak)", name)
 	return map[string]any{"name": name, "stopped": true, "backup": o.path(name, "yml") + ".bak"}, wat.CodeOK

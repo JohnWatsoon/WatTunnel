@@ -211,6 +211,14 @@ func KharejCreate(via, name, carrier, ports, domain string) (string, error) {
 	if domain != "" && carrier == "auto" { // 4.0.3: Kharej opens wss/grpc on Cloudflare ports; an older Kharej ignores it
 		params = map[string]string{"sni": domain}
 	}
+	if carrier == "auto" { // 4.1.2: Kharej starts the reverse side toward this IP at once; older ones ignore it
+		if ip := PublicIPCached(); ip != "" {
+			if params == nil {
+				params = map[string]string{}
+			}
+			params["iranip"] = ip
+		}
+	}
 	if rc, ok := strings.CutPrefix(carrier, "reverse-"); ok {
 		ip := PublicIPCached()
 		if !IsRpool(rc) || ip == "" {

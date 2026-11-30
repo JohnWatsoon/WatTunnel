@@ -58,3 +58,19 @@ func TestRenameTunnel(t *testing.T) {
 		t.Fatal("taken or bad names must be refused")
 	}
 }
+
+// A helper whose auto tunnel is gone is an orphan for heal to remove (4.1.2); one with a live parent is not.
+func TestOrphanHelpers(t *testing.T) {
+	oldP := P
+	defer func() { P = oldP }()
+	P.Conf = t.TempDir()
+	w := func(n, s string) { os.WriteFile(filepath.Join(P.Conf, n), []byte(s), 0o600) }
+	w("live.yml", "mode: server\n")
+	w("live-e-gre.yml", "mode: server\n")
+	w("live-e-gre.autoext", "live\n")
+	w("gone-e-gre.yml", "mode: server\n")
+	w("gone-e-gre.autoext", "gone\n")
+	if got := orphanHelpers(); len(got) != 1 || got[0] != "gone-e-gre" {
+		t.Fatalf("orphanHelpers = %v, want [gone-e-gre]", got)
+	}
+}

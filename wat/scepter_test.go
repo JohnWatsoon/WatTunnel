@@ -3696,3 +3696,22 @@ func TestScepterCallWaitAutoCreate(t *testing.T) {
 		t.Fatalf("list waits %v", w)
 	}
 }
+
+// A dropped management channel comes back (field 2026-11-29): sid 0 is reused by every DialScepter, so the
+// server's 2-minute tombstone for closed ids must not swallow the redial. Before 4.1.2 each failed retry's
+// RST refreshed the tombstone, and with the 30 s keep-alive the channel stayed down until a restart.
+func TestScepterRedialAfterAbort(t *testing.T) {
+	c, _ := newScepterPair(t, CapFull, "", &fakeSource{})
+	cli := c.st.s
+	for i := 0; i < 3; i++ {
+		c.Abort()
+		time.Sleep(ScepterTomb + 50*time.Millisecond)
+		var err error
+		if c, err = DialScepter(cli); err != nil {
+			t.Fatalf("redial %d: %v", i, err)
+		}
+		if _, code := c.Call("state.get", nil); code != CodeOK {
+			t.Fatalf("redial %d: state.get code %d", i, code)
+		}
+	}
+}

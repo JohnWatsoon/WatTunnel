@@ -802,6 +802,10 @@ func (s *Session) OpenStream() (*Stream, error) {
 	return s.newStream(id), nil
 }
 
+// ScepterTomb is how long a closed sid-0 stream drops late frames. Every other id is never reused, so its 2-minute
+// tombstone costs nothing; sid 0 is reopened by each DialScepter, and the long tombstone swallowed the redial (4.1.2).
+const ScepterTomb = 3 * time.Second
+
 // OpenScepter opens the reserved management stream at sid 0 (3.5.0, Scepter phase A). It is an ordinary reliable
 // Stream — no new frame type — and only a session built with Config.Pairing may open it, so a mixed-version pair
 // (the old end has no pairing material) exchanges zero scepter traffic and keeps today's behavior byte-identical.
@@ -2065,7 +2069,7 @@ func (s *Session) parse(b []byte, now time.Time, src net.Addr) (eliciting bool) 
 			eliciting = true
 			if st := s.streams[sid]; st != nil {
 				s.killStream(st, ErrReset)
-			} else {
+			} else if sid != 0 { // sid 0 is reused by every DialScepter: a retry's RST must not extend its tombstone
 				s.tomb[sid] = now
 			}
 		case frBoot:
@@ -2197,7 +2201,7 @@ func (s *Session) onStream(sid, off uint64, data []byte, fin bool) {
 		if !s.cfg.Server || len(s.streams) >= maxStreams {
 			return
 		}
-		if _, gone := s.tomb[sid]; gone {
+		if t, gone := s.tomb[sid]; gone && (sid != 0 || s.now.Sub(t) < ScepterTomb) {
 			return
 		}
 		st = s.newStream(sid)
