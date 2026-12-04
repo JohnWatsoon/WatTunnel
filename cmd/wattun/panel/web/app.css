@@ -1235,3 +1235,18 @@ dialog#dlg.nt{width:min(720px,calc(100vw - 32px))}
 @media (min-width:1181px) and (max-width:1480px){.ovg>.c-kh .khgrid{grid-template-columns:minmax(0,1fr)}}
 .ovg .tw td:nth-child(9){white-space:normal;min-width:120px}
 @media (min-width:1181px){.ovg table{min-width:0}}
+/* sidebar (desktop): the same surface as the cards; the current page is white text with a short white bar, the
+   rest stay grey, group labels quiet */
+@media (min-width:1181px){
+  .side{border-radius:22px;padding:16px 12px 12px 4px;background:linear-gradient(180deg,rgba(var(--hi),.028),rgba(var(--hi),0) 120px),var(--card);box-shadow:inset 0 0 0 1px rgba(var(--hi),.055),inset 0 1px 0 rgba(var(--hi),.05)}
+  .nav-ind{opacity:0!important}
+  .nav button{height:36px;padding:0 10px 0 16px;border-radius:0;color:var(--dim)}
+  .nav button:before{display:none}
+  .nav button:hover,.nav button[aria-current]{color:var(--fg)}
+  .nav button[aria-current]:after{content:"";position:absolute;left:0;top:9px;bottom:9px;width:2px;border-radius:2px;background:var(--fg)}
+  .sb-g{font:500 10.5px var(--mono);text-transform:uppercase;letter-spacing:.08em;padding:22px 16px 6px}
+  .sb-brand{padding-left:16px}
+  .sb-upd{background:var(--well);margin-left:8px}
+  .sb-host,.sb-row{margin-left:6px}
+  .sb-row{border-top-color:rgba(var(--hi),.07)}
+}
