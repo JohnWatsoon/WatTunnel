@@ -616,7 +616,7 @@ func JoinHP(host, port string) string {
 // IsPool: the pool carriers (tcp-family).
 func IsPool(c string) bool {
 	switch c {
-	case "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc":
+	case "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "tcp-rev", "tls-rev", "ws-rev", "wss-rev", "h2-rev", "h2c-rev", "grpc-rev":
 		return true
 	}
 	return false
@@ -708,7 +708,8 @@ func CarrierOK(c string) bool {
 		c = c[:strings.LastIndex(c, ":")]
 	}
 	switch c {
-	case "icmp", "udp", "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre", "ipip", "ptcp", "spray":
+	case "icmp", "udp", "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre", "ipip", "ptcp", "spray",
+		"tcp-rev", "tls-rev", "ws-rev", "wss-rev", "h2-rev", "h2c-rev", "grpc-rev": // -rev: one reverse leg in a bond (4.1.2)
 		return true
 	}
 	return shapedRaw[c] || shapedUDP[c]

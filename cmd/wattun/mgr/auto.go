@@ -119,6 +119,8 @@ func carrierOkHere(c string) bool { return binVerOK(carrierMinVer(c)) }
 // carrier_min_ver: which engine version first accepts this carrier.
 func carrierMinVer(c string) string {
 	switch {
+	case strings.Contains(c, "-rev"):
+		return "4.1.2"
 	case strings.HasSuffix(c, ":up") || strings.HasSuffix(c, ":down"):
 		return "3.3.9"
 	case c == "ptcp" || c == "spray":

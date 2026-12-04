@@ -51,7 +51,19 @@ func nameSet(names []string) map[string]bool {
 // names come from wat, not a copy, so a shape the engine ships cannot stay rejected here (audit L6/F15).
 var carrierNames = append(append([]string{
 	"icmp", "udp", "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre", "ipip", "ptcp", "spray",
+	"tcp-rev", "tls-rev", "ws-rev", "wss-rev", "h2-rev", "h2c-rev", "grpc-rev",
 }, wat.RawShapedCarrierNames()...), wat.UDPShapedCarrierNames()...)
+
+// revLeg splits a reverse pool leg (4.1.2, issue #9): "tls-rev" is the tls carrier with this one leg's dial
+// direction swapped, as -reverse swaps it for the whole tunnel, so direct and reverse legs can share one bond
+// ("tls+tls-rev"). It has its own -peer-tls-rev / -listen-tls-rev (the client listens, the server dials the
+// client). Both ends need 4.1.2: an older end exits 2 on the unknown carrier name.
+func revLeg(n string) (base string, rev bool) {
+	if b, ok := strings.CutSuffix(n, "-rev"); ok && poolCarriers[b] {
+		return b, true
+	}
+	return n, false
+}
 
 // hopCarrier: the 3.4.3 raw-socket carriers that hop their 5-tuple (ptcp, spray). Linux + root, single carrier
 // only, and unlike the raw IP tier they do take -listen (a TCP port, a UDP port range). They were left out of
@@ -441,6 +453,7 @@ func main() {
 	bases := make([]string, len(names))
 	seen := map[string]bool{}
 	anyPool := false
+	anyRev := *reverse // the whole tunnel or at least one -rev leg dials from the server
 	for i, n := range names {
 		base, _ := wat.LegDirection(n)
 		if !validCarrier[base] || seen[base] {
@@ -449,7 +462,9 @@ func main() {
 		}
 		seen[base] = true
 		bases[i] = base
-		anyPool = anyPool || poolCarriers[base]
+		rb, r := revLeg(base)
+		anyPool = anyPool || poolCarriers[rb]
+		anyRev = anyRev || r
 	}
 	if reason := wat.ValidateBondLegs(names); reason != "" {
 		fmt.Fprintf(os.Stderr, "-carrier %q: %s\n", *carrier, reason)
@@ -496,7 +511,8 @@ func main() {
 		}
 		httpLis := false
 		for _, n := range bases {
-			httpLis = httpLis || httpCarrier[n] && server != *reverse
+			b, r := revLeg(n)
+			httpLis = httpLis || httpCarrier[b] && server != (*reverse || r)
 		}
 		if !httpLis {
 			log.Printf("warning: -decoy is ignored: this side does not listen with a ws|wss|h2|h2c|grpc carrier")
@@ -539,8 +555,8 @@ func main() {
 		case len(names) > 1 || rawIPCarrier[names[0]] || shapedUDPCarrier[names[0]]:
 			fmt.Fprintf(os.Stderr, "-sessions > 1 works with one udp|tcp|tls|ws|wss|h2|h2c|grpc carrier, not %q\n", *carrier)
 			os.Exit(2)
-		case *reverse:
-			fmt.Fprintln(os.Stderr, "-sessions > 1 does not work with -reverse (the server dials one pool)")
+		case anyRev:
+			fmt.Fprintln(os.Stderr, "-sessions > 1 does not work with -reverse or a -rev carrier (the server dials one pool)")
 			os.Exit(2)
 		}
 	}
@@ -552,8 +568,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "-max-conns must be 1..1000000, got %d\n", *maxConns)
 		os.Exit(2)
 	}
-	publicConns.max, publicConns.maxPer = *maxConns, min(maxPublicPerIP, *maxConns)  // set before any listener starts
-	if *reverse && *fakeSNI != "" && (*fakeMode == "sum" || *fakeMode == "seqsum") { // 3.0.0
+	publicConns.max, publicConns.maxPer = *maxConns, min(maxPublicPerIP, *maxConns) // set before any listener starts
+	if anyRev && *fakeSNI != "" && (*fakeMode == "sum" || *fakeMode == "seqsum") {  // 3.0.0; -rev legs 4.1.2
 		fmt.Fprintf(os.Stderr, "-fake-mode %s does not work with -reverse: checksum markers need a middlebox that drops the damaged segment; on an open reverse path the peer can take it and the tunnel dies. Use rst or synrst.\n", *fakeMode)
 		os.Exit(2)
 	}
@@ -577,8 +593,8 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		if *reverse {
-			log.Printf("warning: -allow-clients is ignored with -reverse: the server dials the client, so a session's source address is not the client's")
+		if anyRev {
+			log.Printf("warning: -allow-clients is ignored with -reverse or a -rev carrier: the server dials the client, so a session's source address is not the client's")
 		} else if cdn := allowClientsCDN(bases, *sni); cdn != "" {
 			// M11 (3.3.0): with a CDN/proxy carrier the source the server sees is the edge's address, so a list would
 			// reject every real client. That is a guaranteed lock-out, not a warning: refuse it at startup.
@@ -688,9 +704,11 @@ func main() {
 	}
 	var tlsPools []*wat.TCPPoolClient // dialing pool clients, for the tls_fp / ech stats
 	// build opens one carrier; the single-carrier case is exactly the old code path.
-	build := func(carrier string) (pio wat.PacketIO, raw wat.RawIO) {
-		peer, listen := pick(peerBy, *peer, carrier), pick(listenBy, *udpListen, carrier)
-		src := pick(srcIPBy, *srcIP, carrier)
+	build := func(leg string) (pio wat.PacketIO, raw wat.RawIO) {
+		peer, listen := pick(peerBy, *peer, leg), pick(listenBy, *udpListen, leg)
+		src := pick(srcIPBy, *srcIP, leg)
+		carrier, rev := revLeg(leg) // a -rev leg is its pool carrier with the dial direction swapped (4.1.2)
+		rev = rev || *reverse
 		var srcNetIP net.IP
 		if src != "" {
 			srcNetIP = net.ParseIP(src)
@@ -701,7 +719,7 @@ func main() {
 		if (rawIPCarrier[carrier] || carrier == "udp" || shapedUDPCarrier[carrier]) && strings.Contains(peer, ",") {
 			log.Fatalf("%s carrier: -peer takes exactly one address, got %q (several comma separated addresses work with tcp|tls|ws|wss|h2|h2c|grpc)", carrier, peer)
 		}
-		lis := server != (*reverse && poolCarriers[carrier]) // which side listens: the server, or the client when -reverse
+		lis := server != (rev && poolCarriers[carrier]) // which side listens: the server, or the client when -reverse
 		var ps *wat.TCPPoolServer
 		var pc *wat.TCPPoolClient
 		var err error
@@ -709,8 +727,8 @@ func main() {
 		case "icmp":
 			var ic *wat.ICMPIO
 			if srcNetIP != nil {
-				ic, err = wat.NewICMPIOSource(server, *reverse, peer, srcNetIP.String(), k, *icmpType)
-			} else if !*reverse {
+				ic, err = wat.NewICMPIOSource(server, rev, peer, srcNetIP.String(), k, *icmpType)
+			} else if !rev {
 				ic, err = wat.NewICMPIOType(server, peer, k, *icmpType)
 			} else if ic, err = wat.NewICMPIOReverse(server, true, peer, k, *icmpType); err == nil && server {
 				if peer == "" {
@@ -723,7 +741,7 @@ func main() {
 			}
 			pio, raw = ic, ic
 		case "gre", "ipip":
-			if *reverse {
+			if rev {
 				log.Fatalf("%s carrier: -reverse is not supported (use icmp, udp or a pool carrier)", carrier)
 			}
 			r, err := wat.NewRawIPIO(carrier == "gre", server, peer, src, k)
@@ -736,7 +754,7 @@ func main() {
 			// port and handshake every -ptcp-hop packets. Linux + root, IPv4, both ends 3.4.3. Not reverse: the
 			// field run (2026-11-14) showed Kharej->Iran cuts nothing, so the reverse direction gains nothing
 			// over a plain tcp carrier. Not field-measured as a carrier yet; only the probe shape is.
-			if *reverse {
+			if rev {
 				log.Fatalf("ptcp carrier: -reverse is not supported (the exit server->the entry server direction is unfiltered; use tcp there)")
 			}
 			if server {
@@ -771,7 +789,7 @@ func main() {
 			// default base 41000 = 41000-41999) and the client's -peer host[:port|lo-hi] must derive the same
 			// range. Not reverse: the downlink's rotation rides the client's hops. Not field-measured as a
 			// carrier yet; only the rotation is.
-			if *reverse {
+			if rev {
 				log.Fatalf("spray carrier: -reverse is not supported (the downlink's rotation rides the client's hops; the field run measured no cut on the exit server->the entry server, use udp there)")
 			}
 			if server {
@@ -794,7 +812,7 @@ func main() {
 		case "sit", "6to4", "xfrm-ipsec", "etherip", "l2tpv3":
 			// F19 phase 1 (3.3.0): raw-tier shaped carriers. wattun-internal wire shapes between two 3.3.0 peers
 			// (both ends need the same carrier name), not real 6in4/IPsec/EtherIP/L2TPv3; raw sockets are Linux+root.
-			if *reverse {
+			if rev {
 				log.Fatalf("%s carrier: -reverse is not supported (use icmp, udp or a pool carrier)", carrier)
 			}
 			if !server && peer == "" {
@@ -807,9 +825,9 @@ func main() {
 			pio, raw = r, r
 			log.Printf("%s carrier: wattun-internal F19 shape between two 3.3.0 wattun peers, not real %s", carrier, carrierRealName[carrier])
 		case "udp":
-			if *reverse && server { // 3.0.0: the server punches towards the client, which never sends first
+			if rev && server { // 3.0.0: the server punches towards the client, which never sends first
 				raw, err = wat.NewUDPReverseServer(listen, peer, k)
-			} else if *reverse {
+			} else if rev {
 				pio, err = wat.NewUDPReverseListener(listen, k)
 			} else if server {
 				raw, err = wat.NewUDPServer(listen)
@@ -838,7 +856,7 @@ func main() {
 			// F19 phase 2 (3.3.0): the udp carrier with a fixed per-protocol header in front of every datagram and the
 			// protocol's conventional port by default. wattun-internal shapes between two 3.3.0 peers (same name), not
 			// real VXLAN/Geneve/GUE/FOu/DNSCrypt/NTP/OpenVPN/SRTP.
-			if *reverse {
+			if rev {
 				log.Fatalf("%s carrier: -reverse is not supported (use udp or icmp for reverse)", carrier)
 			}
 			shapePort := wat.UDPShapePort(carrier)
@@ -987,7 +1005,7 @@ func main() {
 			}
 		}
 		// 3.3.8: bonded direct/reverse pool legs keep slow connections too; tearing them down mid-transfer stalls the bond.
-		keep := *reverse || carrier == "tcp" || carrier == "tls" // direct path (Config.Direct)
+		keep := rev || carrier == "tcp" || carrier == "tls" // direct path (Config.Direct)
 		switch *keepSlow {
 		case "on", "true":
 			keep = true
@@ -2268,8 +2286,8 @@ func allReliableDirect(names []string, reverse bool) bool {
 		return false
 	}
 	for _, n := range names {
-		if reverse {
-			if !poolCarriers[n] {
+		if b, r := revLeg(n); reverse || r {
+			if !poolCarriers[b] {
 				return false
 			}
 		} else {

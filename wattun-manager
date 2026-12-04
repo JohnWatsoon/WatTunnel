@@ -1598,7 +1598,7 @@ ENG_MTU_MAX_POOL=16384 # poolMaxMTU: a tcp/tls/ws/wss/h2/h2c/grpc carrier frames
 #   latch-port/latch-dial: the scepter latch listener and its one-shot contact/drill form (3.5.0, Kharej side; opt-in with a stored pairing)
 #   scepter-call/scepter-args: the one-shot write-intent/RPC call form (3.5.0, Iran side; the Go manager shells out to it)
 #   panel: runs the web panel from panel.conf (3.6.0), not a tunnel; `wattun panel on` writes its unit
-CFG_FILE_ONLY='debug ping-every udp-idle tcp-cc slack-ms hedge lanes mem-budget plain port-offset tls-cert tls-key header keep-slow tls-small-ch hdr-mask legacy-mask-flip udp-dns-edns probe-guard mtu-adapt tcp-mimic tls-pin fake-ip fake-split max-sessions max-conns decoy repair fast-rtx burst-cap rate-tune ptcp-hop spray-hop pair pair-to pairing latch-port latch-dial scepter-call scepter-args update-job scepter-deny-ports panel'
+CFG_FILE_ONLY='debug ping-every udp-idle tcp-cc slack-ms hedge lanes mem-budget plain port-offset tls-cert tls-key header keep-slow tls-small-ch hdr-mask legacy-mask-flip udp-dns-edns probe-guard mtu-adapt tcp-mimic tls-pin fake-ip fake-split max-sessions max-conns decoy repair fast-rtx burst-cap rate-tune ptcp-hop spray-hop pair pair-to pairing latch-port latch-dial scepter-call scepter-args update-job scepter-deny-ports panel bond-switch-after bond-cooldown'
 # The server's target-port allowlist (-allow-min/-allow-max/-allow-ports/-allow-file) is reachable through the wizard's
 # ports:/allowed-ports editor instead of separate rows: same data, one code path. The coverage test excludes these four.
 CFG_PORTS_UI='allow-min allow-max allow-ports allow-file'
@@ -1657,7 +1657,7 @@ v_host() {
   err "Enter an IP address or a domain name."; return 1
 }
 v_ipv4() { [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && return 0; err "Enter the server's IPv4 address, such as 198.51.100.20."; return 1; }
-is_pool() { case "$1" in tcp|tls|ws|wss|h2|h2c|grpc) return 0 ;; esac; return 1; }
+is_pool() { case "$1" in tcp|tls|ws|wss|h2|h2c|grpc|tcp-rev|tls-rev|ws-rev|wss-rev|h2-rev|h2c-rev|grpc-rev) return 0 ;; esac; return 1; }
 is_pool_list() { local c; for c in ${1//+/ }; do is_pool "$c" && return 0; done; return 1; }
 has_ech_list() { local c; for c in ${1//+/ }; do case "$c" in tls|wss|h2|grpc) return 0 ;; esac; done; return 1; }
 undisguised_legs() { local c out=''; for c in ${1//+/ }; do is_pool "$c" || out="${out:+$out }$c"; done; echo "$out"; }
@@ -1667,6 +1667,7 @@ carrier_ok() { # single carrier name, including the F19 shaped tier (3.3.0); a b
   case "$1" in *:up|*:down) set -- "${1%:*}" ;; esac
   case "$1" in
     icmp|udp|tcp|tls|ws|wss|h2|h2c|grpc|gre|ipip|ptcp|spray) return 0 ;;
+    tcp-rev|tls-rev|ws-rev|wss-rev|h2-rev|h2c-rev|grpc-rev) return 0 ;; # one reverse leg in a bond (4.1.2)
     sit|6to4|xfrm-ipsec|etherip|l2tpv3) return 0 ;;
     fou-gre|gue-ipip|vxlan|geneve|dnscrypt-udp|ntp-direct|openvpn-dco|srtp-direct) return 0 ;;
   esac
@@ -1684,6 +1685,7 @@ carrier_leg_dir() { # bond leg -> up|down|'' ('' = bidirectional)
 # and the Iran variant builder, so an old engine never receives a carrier it cannot start or test.
 carrier_min_ver() {
   case "$1" in
+    *-rev|*-rev:up|*-rev:down) echo 4.1.2 ;;
     *:up|*:down) echo 3.3.9 ;;
     gre|ipip) echo 3.2.0 ;;
     ptcp|spray) echo 3.4.3 ;;

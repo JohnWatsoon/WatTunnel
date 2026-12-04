@@ -375,6 +375,9 @@ func TestWizardHelpers(t *testing.T) {
 	if VCarrierList("vxlan+tcp") {
 		t.Error("shaped carriers must not bond (D7)")
 	}
+	if !VCarrierList("tls+tls-rev") || VCarrierList("udp-rev") || carrierMinVer("tls-rev") != "4.1.2" {
+		t.Error("a -rev pool leg bonds with its direct twin (4.1.2); udp has no -rev name")
+	}
 	if VCarrierList("udp:down") {
 		t.Error("a :up/:down suffix on a lone carrier must be refused")
 	}

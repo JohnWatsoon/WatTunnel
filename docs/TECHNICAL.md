@@ -900,6 +900,37 @@ ports:
   - 443
 ```
 
+### Direct and reverse legs in one bond (4.1.2)
+
+`reverse: true` swaps the dial direction of every carrier in the tunnel. To mix directions, add `-rev` to one pool
+carrier instead: `tcp-rev`, `tls-rev`, `ws-rev`, `wss-rev`, `h2-rev`, `h2c-rev` or `grpc-rev` is that carrier with
+only this leg reversed. The entry server listens on `listen-tls-rev` and the exit server dials it with
+`peer-tls-rev`. A direct leg and a reverse leg of the same carrier can share one bond, so the session stays up
+when either direction is blocked. Streams and UDP flows survive when a leg goes down, because the session is one.
+
+```yaml
+# entry server (client)
+mode: client
+carrier: tls+tls-rev
+bond-mode: adaptive
+peer-tls: 203.0.113.10:8443        # direct leg: dial the exit server
+listen-tls-rev: :9443              # reverse leg: the exit server dials in here
+```
+
+```yaml
+# exit server (server)
+mode: server
+carrier: tls+tls-rev
+bond-mode: adaptive
+listen-tls: :8443
+peer-tls-rev: 198.51.100.7:9443    # the entry server's IP and its listen-tls-rev port
+```
+
+Both ends need 4.1.2: an older end exits with "unknown -carrier". A `-rev` leg also takes `src-ip-NAME`, and it
+counts as reverse for `-sessions` (one session only), for the `fake-mode: sum|seqsum` refusal and for
+`allow-clients` (ignored with a warning). The managers accept the names in a hand-made config (Advanced YAML); the
+auto plan does not offer them yet.
+
 ### Bond modes
 
 `bond-mode` sets how a bond spreads traffic over its live legs. Each end applies its own value to what it sends.
@@ -909,7 +940,7 @@ ports:
 | `balanced` (default) | Every live leg carries a share that follows its measured capacity. Interactive packets take the leg with the lowest delay. |
 | `active-backup` | Everything rides the first listed leg that is alive. The other legs get a probe every 50 ms, and traffic moves to the next leg as soon as the first one goes quiet, and back as soon as it answers again. |
 | `replicate` | Every datagram is sent on every leg, so one lost or blocked leg costs nothing. It costs the bandwidth of every leg. |
-| `adaptive` (4.1.2) | Everything rides one active leg, which starts as the first listed one. The other legs stay warm with 50 ms probes, so their delay and loss stay measured. A leg takes over only after it has scored at least 20 % better (delay inflated by loss) for `bond-switch-after` (default 5 min) without a break, and at most once per `bond-cooldown` (default 30 min). A dead or muted active leg fails over at once, outside the cooldown, and that failover does not start the cooldown. |
+| `adaptive` (4.1.2) | Everything rides one active leg: the first listed one, or the first to come up when it is not up yet. The other legs stay warm with 50 ms probes, so their delay and loss stay measured. A leg takes over only after it has scored at least 20 % better (delay inflated by loss) for `bond-switch-after` (default 5 min) without a break, and at most once per `bond-cooldown` (default 30 min). A dead or muted active leg fails over at once, outside the cooldown, and that failover does not start the cooldown. |
 
 `adaptive` is for traffic that suffers more from a change of path than from a slightly slower one, such as games
 and calls. A leg that is better only now and then never wins: every break restarts its window. In `/stats` the
@@ -1973,7 +2004,7 @@ Every flag can also be a config key. Flags win over the file.
 | `-peer-NAME ADDR`, `-listen-NAME ADDR` | | Bonded carriers: per-carrier peer / listen address (no `-listen-NAME` for the shaped raw tier). |
 | `-peer ADDR` | | Server IP (icmp, udp, shaped raw tier) or `host:port` (pool and shaped UDP tier; a shaped UDP-tier bare host uses the protocol's conventional port). |
 | `-listen ADDR` | `:4443` | Listen address of non-ICMP carriers; a shaped UDP-tier carrier defaults to its protocol's conventional port instead. |
-| `-reverse` | off | Swap dial and listen (pool carriers), or which side sends the ICMP requests (`icmp`, 2.0.0). Rejected for `gre`, `ipip` and the shaped carriers. |
+| `-reverse` | off | Swap dial and listen (pool carriers), or which side sends the ICMP requests (`icmp`, 2.0.0). Rejected for `gre`, `ipip` and the shaped carriers. For one leg of a bond only, use a `-rev` carrier name instead (`tls-rev`, 4.1.2). |
 | `-bond-mode MODE` | `balanced` | Bonded carriers: `balanced`, `active-backup`, `replicate` or `adaptive`. |
 | `-bond-switch-after D`, `-bond-cooldown D` | `5m`, `30m` | `-bond-mode adaptive`: switch window and least time between quality switches. |
 | `-path-probe-max D` | 0 (30s) | Client, bonded carriers: maximum probe backoff for dead paths (default 30s; blackout mode 6s). |
