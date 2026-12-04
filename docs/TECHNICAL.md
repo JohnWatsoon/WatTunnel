@@ -3012,6 +3012,11 @@ for 3 s only (`wat.ScepterTomb`), a reset of an absent sid 0 does not renew it, 
 those 3 s before redialing. The fix is in the exit server's engine: both ends need 4.1.2. On an older exit server, restarting
 the entry unit (`systemctl restart wattun@NAME`) opens a new session and brings the channel back.
 
+A 4.1.2 entry server also copes with an older exit server by itself: after a hello that got no answer it does not
+redial for 125 s (`oldScepterTomb`), longer than the old 2-minute tombstone, so the next hello gets through. The
+panel then says `the exit server did not answer the pairing hello` instead of `hello rejected (code 7)`; a real
+refusal still names its code and, when the exit server gives one, its reason.
+
 ### The one-shot client action: `wattun -scepter-call`
 
 ```

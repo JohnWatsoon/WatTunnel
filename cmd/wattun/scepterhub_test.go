@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -132,5 +133,25 @@ func TestScepterSockErrors(t *testing.T) {
 	n, _ := c.Read(buf)
 	if !strings.Contains(string(buf[:n]), "bad request") {
 		t.Fatalf("garbage answer = %q", buf[:n])
+	}
+}
+
+// A hello with no answer (an exit server before 4.1.2 still tombstoning sid 0) is not redialed for 2 minutes:
+// every redial's reset would renew that tombstone and the channel would never come back.
+func TestScepterHubWaitsOutOldTomb(t *testing.T) {
+	dials := 0
+	h := &scepterHub{dial: func() (*wat.ScepterClient, error) { dials++; return nil, wat.ErrScepterNoHello }, logf: t.Logf}
+	for i := 0; i < 3; i++ {
+		if _, err := h.callRaw("scepter.ping", nil, "", io.Discard); !errors.Is(err, wat.ErrScepterNoHello) {
+			t.Fatalf("call %d: err = %v", i, err)
+		}
+	}
+	if dials != 1 {
+		t.Fatalf("dials = %d, want 1 inside the old tombstone window", dials)
+	}
+	h.lost = time.Now().Add(-oldScepterTomb)
+	h.callRaw("scepter.ping", nil, "", io.Discard)
+	if dials != 2 {
+		t.Fatalf("dials = %d after the window, want 2", dials)
 	}
 }

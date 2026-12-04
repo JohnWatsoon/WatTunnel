@@ -36,19 +36,28 @@ func scepterSockPath(cfgPath string) string {
 // scepterHub serializes every scepter call of this client unit over one ScepterClient: the keep-alive ping and
 // the manager's socket requests share the reserved stream, and the client's decoder is single-reader.
 type scepterHub struct {
-	mu    sync.Mutex
-	dial  func() (*wat.ScepterClient, error)
-	c     *wat.ScepterClient
-	up    bool      // last known channel state, for one log line per change
-	lost  time.Time // when the last client was aborted: Kharej drops sid 0 for a short while after (wat.ScepterTomb)
-	logf  func(string, ...any)
-	onNew func(*wat.ScepterClient) // a fresh client (after the hello): the claim store hooks in here
+	mu      sync.Mutex
+	dial    func() (*wat.ScepterClient, error)
+	c       *wat.ScepterClient
+	up      bool      // last known channel state, for one log line per change
+	lost    time.Time // when the last client was aborted: Kharej drops sid 0 for a short while after (wat.ScepterTomb)
+	noHello bool      // the last hello got no answer: wait out an old exit server's long tombstone (oldScepterTomb)
+	logf    func(string, ...any)
+	onNew   func(*wat.ScepterClient) // a fresh client (after the hello): the claim store hooks in here
 }
+
+// oldScepterTomb outlasts the 2-minute sid-0 tombstone of exit servers before 4.1.2.
+const oldScepterTomb = 125 * time.Second
 
 func (h *scepterHub) callRaw(cmd string, args map[string]any, id string, w io.Writer) (int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.c == nil {
+		if h.noHello && time.Since(h.lost) < oldScepterTomb {
+			// an exit server before 4.1.2 tombstones sid 0 for 2 min after every reset: a hello inside that
+			// window is dropped and its reset renews it, so the channel would never come back
+			return wat.CodeInternal, wat.ErrScepterNoHello
+		}
 		if w := wat.ScepterTomb - time.Since(h.lost); w > 0 {
 			time.Sleep(w) // a hello inside the window is dropped and costs the full 30 s hello timeout
 		}
@@ -58,10 +67,13 @@ func (h *scepterHub) callRaw(cmd string, args map[string]any, id string, w io.Wr
 				c.Abort()
 				h.lost = time.Now()
 			}
+			if h.noHello = errors.Is(err, wat.ErrScepterNoHello); h.noHello {
+				h.lost = time.Now()
+			}
 			h.mark(false, err)
 			return wat.CodeInternal, err
 		}
-		h.c = c
+		h.c, h.noHello = c, false
 		if h.onNew != nil {
 			h.onNew(c)
 		}

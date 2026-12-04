@@ -2589,6 +2589,10 @@ func scepterPeerVerOK(ver string) bool {
 // another Iran claimed this Kharej first, or its pairing was revoked.
 var ErrScepterDenied = errors.New("scepter: the exit server refused this server (another entry server manages it, or its pairing was revoked); to move it here run 'wattun pair-token' on the exit server, then 'wattun add-kharej' here")
 
+// ErrScepterNoHello is a hello that got no answer. An exit server before 4.1.2 drops the reused management stream
+// for 2 minutes after each reset, so the channel comes back only after a quiet pause (the client hub waits it out).
+var ErrScepterNoHello = errors.New("scepter: the exit server did not answer the pairing hello (the tunnel itself may be fine; the channel retries by itself)")
+
 // helloExchange runs the pairing hello and version check shared by DialScepter and the latch dial
 // (latch.go). On failure the stream is reset and the error says why (mixed-version rule: old peer = no retry).
 func (c *ScepterClient) helloExchange(sess *Session, extra ...*PairingConfig) error {
@@ -2605,6 +2609,12 @@ func (c *ScepterClient) helloExchange(sess *Session, extra ...*PairingConfig) er
 	}
 	if code != CodeOK {
 		c.st.Reset()
+		if d, _ := hello["detail"].(string); d != "" {
+			return fmt.Errorf("scepter: hello rejected (code %d): %s", code, d)
+		}
+		if code == CodeInternal && hello == nil { // no answer at all: a timeout or a dropped stream, not a refusal
+			return ErrScepterNoHello
+		}
 		return fmt.Errorf("scepter: hello rejected (code %d)", code)
 	}
 	ver, _ := hello["ver"].(string)

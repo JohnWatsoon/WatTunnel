@@ -2495,19 +2495,24 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 	if domLbl == "" {
 		domLbl = "none (optional)"
 	}
+	hasExt := autoPlanExtNames(planPart(avTok.Auto, "d")) != ""
 	for t := 0; t < 6; t++ {
 		Hint("Which connection types to test against exit server " + atAddr)
 		row := func(k, label, desc, est string) string {
 			return keyLabel(k) + strings.Repeat(" ", 7-len(k)) + fmt.Sprintf("%-20s", label) + GRY + fmt.Sprintf("%-28s", desc) + est + RST
 		}
-		Box(Stdout, "Carrier test",
+		rows := []string{
 			row("Enter", "Normal", "the standard carriers", atEstNormal),
 			row("f", "Anti-censor quick", "rst/synrst on 3 SNIs", atEstFast),
-			row("a", "Anti-censor full", "full grid, fake SNI", atEstAnti),
-			row("x", "Extended", "13 shaped carriers too", atEstExt),
+			row("a", "Anti-censor full", "full grid, fake SNI", atEstAnti)}
+		if hasExt { // a pairing token never carries them: no row that can only refuse (field report 2026-12-04)
+			rows = append(rows, row("x", "Extended", "13 shaped carriers too", atEstExt))
+		}
+		rows = append(rows,
 			row("r", "Reverse only", "the exit server dials here", atEstReverse),
 			row("d", "Cloudflare domain", domLbl, ""),
 			row("q", "Cancel", "", ""))
+		Box(Stdout, "Carrier test", rows...)
 		fmt.Fprintf(Stdout, "  %s?%s Choice %s[Enter]%s %s›%s ", CYN, RST, GRY, RST, GRY, RST) // bash's prompt: a bare cursor read as a hang
 		k, _, _ := KeyRead(0)
 		fmt.Fprintln(Stdout)
@@ -2519,8 +2524,8 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 		case "a", "A":
 			return "anti", nil
 		case "x", "X":
-			if autoPlanExtNames(planPart(avTok.Auto, "d")) == "" {
-				Warn("This token has no extended carriers: the exit server made it before 3.6.0 or cannot run them. Update the exit server, show its token (t) and paste it here.")
+			if !hasExt {
+				Hint("This token carries no extended carriers (a pairing token never does). Pick another test.")
 				continue
 			}
 			return "extended", nil

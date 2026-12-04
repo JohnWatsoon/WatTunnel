@@ -5979,7 +5979,7 @@ at_preset_ask() { # -> AT_PRESET normal|anti|fast|reverse|extended (--test in un
     box_row "$(key_label f)      Anti-censor fast      ${GRY}rst/synrst x 3 SNIs,       ~4-6 min${RST}"
     box_row "                               ${GRY}best row applied${RST}"
     box_row "$(key_label a)      + Anti-censor         ${GRY}full grid, fake-SNI, fp   ~15-40 min${RST}"
-    box_row "$(key_label x)      + Extended            ${GRY}13 shaped carriers         ~4-7 min${RST}"
+    [ "$ext_n" -gt 0 ] && box_row "$(key_label x)      + Extended            ${GRY}13 shaped carriers         ~4-7 min${RST}"
     box_row "$(key_label r)      Reverse only          ${GRY}just the r= plan carriers ~1-2 min${RST}"
     box_row "$(key_label d)      Cloudflare domain     ${GRY}$dom_lbl${RST}"
     box_row "$(key_label q)      Cancel"
@@ -5991,7 +5991,7 @@ at_preset_ask() { # -> AT_PRESET normal|anti|fast|reverse|extended (--test in un
       f|F) AT_PRESET=fast; echo; return 0 ;;
       a|A) AT_PRESET=anti; echo; return 0 ;;
       x|X) if [ -z "$(auto_plan_extnames "$(plan_part "$T_AUTO" d)")" ]; then
-             echo; warn "This token has no extended carriers: the exit server made it before 3.6.0 or cannot run them. Update the exit server, show its token (t) and paste it here."; continue
+             echo; hint "This token carries no extended carriers (a pairing token never does). Pick another test."; continue
            fi
            AT_PRESET=extended; echo; return 0 ;;
       r|R) AT_PRESET=reverse; echo; return 0 ;;
