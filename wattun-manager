@@ -9378,11 +9378,13 @@ bonding_menu() { # name
         say "    ${CYN}1${RST} balanced       (smooth weighted round-robin based on path capacities)"
         say "    ${CYN}2${RST} active-backup  (100% on primary path, 50ms keepalives on secondary, fast cutover)"
         say "    ${CYN}3${RST} replicate      (replicate datagrams across all paths for zero loss)"
+        say "    ${CYN}4${RST} adaptive       (one path; moves to a clearly better one after 5 min, at most every 30 min; fails over at once)"
         ask_ok "Choice" "1" v_nonempty || continue
         case "$REPLY_V" in
           1|balanced) set_value "$n" bond-mode balanced ;;
           2|active-backup) set_value "$n" bond-mode active-backup ;;
           3|replicate) set_value "$n" bond-mode replicate ;;
+          4|adaptive) set_value "$n" bond-mode adaptive ;;
           *) warn "Unknown bond mode '$REPLY_V'."; continue ;;
         esac
         ok "Set bond-mode: $(cfg "$n" bond-mode)"

@@ -559,7 +559,7 @@ wattun rename OLD NEW          # rename a tunnel on this server; its other side 
 wattun tune-live NAME          # Auto tune: keep the carrier, try each sessions/conns value on the live tunnel, keep the fastest (4.0.11)
 wattun auto-use NAME "tcp :443"            # switch an auto Iran tunnel to a tested variant by its result label, no re-test
 wattun auto-use NAME "tcp :443,udp :51820" # several labels of one kind (direct or reverse) = a bond
-wattun bond-mode NAME balanced|active-backup|replicate  # bonded tunnel: set bond-mode and restart
+wattun bond-mode NAME balanced|active-backup|replicate|adaptive  # bonded tunnel: set bond-mode and restart
 wattun mute NAME PATH          # stop this end from sending on one bond leg, by hand
 wattun unmute NAME PATH        # put a muted bond leg back to work
 wattun bundle [amd64|arm64]    # build a signed offline install/update archive (e.g. on Kharej for Iran)
@@ -899,6 +899,22 @@ listen-tcp: :4444
 ports:
   - 443
 ```
+
+### Bond modes
+
+`bond-mode` sets how a bond spreads traffic over its live legs. Each end applies its own value to what it sends.
+
+| Mode | What it does |
+|---|---|
+| `balanced` (default) | Every live leg carries a share that follows its measured capacity. Interactive packets take the leg with the lowest delay. |
+| `active-backup` | Everything rides the first listed leg that is alive. The other legs get a probe every 50 ms, and traffic moves to the next leg as soon as the first one goes quiet, and back as soon as it answers again. |
+| `replicate` | Every datagram is sent on every leg, so one lost or blocked leg costs nothing. It costs the bandwidth of every leg. |
+| `adaptive` (4.1.2) | Everything rides one active leg, which starts as the first listed one. The other legs stay warm with 50 ms probes, so their delay and loss stay measured. A leg takes over only after it has scored at least 20 % better (delay inflated by loss) for `bond-switch-after` (default 5 min) without a break, and at most once per `bond-cooldown` (default 30 min). A dead or muted active leg fails over at once, outside the cooldown, and that failover does not start the cooldown. |
+
+`adaptive` is for traffic that suffers more from a change of path than from a slightly slower one, such as games
+and calls. A leg that is better only now and then never wins: every break restarts its window. In `/stats` the
+active leg shows `share: 1` and the others `0`. The session is one, so open connections and UDP flows survive
+every switch. An end older than 4.1.2 reads `adaptive` as `balanced`, so it is safe to set on one end first.
 
 ### Directional bond legs (up/down)
 
@@ -1832,7 +1848,9 @@ The server allowlist is the **target** ports, so the exit server's list contains
 | `fake-split` | 0 (3) | client, `fake-mode: split` | How many TCP segments the fake ClientHello is cut into (2..16), so no single packet carries the SNI. Since 2.10.5. |
 | `fake-ttl` | 0 | client, `fake-mode: ttl` | Hop count of the marker packet: one more than the distance to the filtering DPI box, one less than the distance to the server. Read it off a traceroute to the server. 0 also means auto since 2.7.0: the client learns the peer's inbound TTL from its SYN-ACKs, infers the path length from it (initial TTL 32/64/128/255 minus the arrival TTL) and sends the marker one hop short of the server (2.7.0-2.10.7 used the arrival TTL minus one, which still reached the server; fixed in 2.10.8). Unused by `seq` and `sum`. Since 2.6.0. |
 | `batch` | empty (carrier default) | icmp, udp | recvmmsg/sendmmsg batching (`on`/`off`). Same switch as `WAT_BATCH`, which this overrides. |
-| `bond-mode` | `balanced` | both | Bonded carriers: `balanced`, `active-backup` or `replicate`. |
+| `bond-mode` | `balanced` | both | Bonded carriers: `balanced`, `active-backup`, `replicate` or `adaptive` (see Bond modes). |
+| `bond-switch-after` | `5m` | both, `bond-mode: adaptive` | How long a leg must score at least 20 % better than the active leg, without a break, before it takes over. Since 4.1.2. |
+| `bond-cooldown` | `30m` | both, `bond-mode: adaptive` | Least time between two quality switches. A dead or muted active leg fails over at once and does not start the cooldown. Since 4.1.2. |
 | `path-probe-max` | 0 (30s) | client | Bonded carriers: maximum probe backoff for dead paths (blackout mode uses 6s). |
 | `keep-slow` | empty (carrier default) | pool carriers | `on`/`off`: never close a pool connection for delivering below its share (default on for reverse and direct tcp/tls, off for CDN HTTP carriers). |
 | `governor` | false | both | ICMP paths: learn the path's volume ceiling from the reroute signature and hold the rate under it. Opt-in experiment, not field-validated. |
@@ -1956,7 +1974,8 @@ Every flag can also be a config key. Flags win over the file.
 | `-peer ADDR` | | Server IP (icmp, udp, shaped raw tier) or `host:port` (pool and shaped UDP tier; a shaped UDP-tier bare host uses the protocol's conventional port). |
 | `-listen ADDR` | `:4443` | Listen address of non-ICMP carriers; a shaped UDP-tier carrier defaults to its protocol's conventional port instead. |
 | `-reverse` | off | Swap dial and listen (pool carriers), or which side sends the ICMP requests (`icmp`, 2.0.0). Rejected for `gre`, `ipip` and the shaped carriers. |
-| `-bond-mode MODE` | `balanced` | Bonded carriers: `balanced`, `active-backup` or `replicate`. |
+| `-bond-mode MODE` | `balanced` | Bonded carriers: `balanced`, `active-backup`, `replicate` or `adaptive`. |
+| `-bond-switch-after D`, `-bond-cooldown D` | `5m`, `30m` | `-bond-mode adaptive`: switch window and least time between quality switches. |
 | `-path-probe-max D` | 0 (30s) | Client, bonded carriers: maximum probe backoff for dead paths (default 30s; blackout mode 6s). |
 | `-map l:s[,...]` | | Client: listen port to server port. `l:s@127.0.0.1` keeps a port private. |
 | `-udp SPEC` | | Client: UDP forwards. |

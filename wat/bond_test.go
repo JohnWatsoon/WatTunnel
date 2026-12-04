@@ -1304,3 +1304,62 @@ func reliableSawLink(t testing.TB, delay time.Duration) *bondLink {
 	}()
 	return l
 }
+
+// Adaptive mode (4.1.2): a better leg takes over only after the switch window, at most once per cooldown, while a
+// dead active leg fails over at once.
+func TestBondAdaptive(t *testing.T) {
+	ps := newPathSet([]string{"p0", "p1"}, true, PathTimings{Mode: "adaptive", SwitchAfter: 40 * time.Millisecond, Cooldown: 300 * time.Millisecond}, false)
+	set := func(i int, rtt time.Duration) {
+		ps.mu.Lock()
+		ps.p[i].srtt, ps.p[i].state = rtt, pLive
+		ps.mu.Unlock()
+	}
+	set(0, 100*time.Millisecond)
+	set(1, 40*time.Millisecond)
+	if p := ps.choose(0, false); p != 0 {
+		t.Fatalf("first leg starts active, got %d", p)
+	}
+	if p := ps.choose(0, true); p != 0 {
+		t.Fatalf("interactive packets stay on the active leg inside the window, got %d", p)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if p := ps.choose(0, false); p != 1 {
+		t.Fatalf("the better leg takes over after the window, got %d", p)
+	}
+	if st := ps.stats(); st[1].Share != 1 || st[0].Share != 0 {
+		t.Fatalf("stats must mark leg 1 active: %+v", st)
+	}
+	// leg 0 becomes much better, but the cooldown holds the switch
+	set(0, 10*time.Millisecond)
+	ps.choose(0, false)
+	time.Sleep(60 * time.Millisecond)
+	if p := ps.choose(0, false); p != 1 {
+		t.Fatalf("no second quality switch inside the cooldown, got %d", p)
+	}
+	// the active leg dies: failover at once, cooldown or not
+	ps.mu.Lock()
+	ps.p[1].state = pDead
+	ps.mu.Unlock()
+	if p := ps.choose(0, false); p != 0 {
+		t.Fatalf("a dead active leg fails over at once, got %d", p)
+	}
+	// a leg that is better only now and then never wins: the window restarts on every break
+	set(1, 5*time.Millisecond)
+	ps.choose(0, false)
+	time.Sleep(25 * time.Millisecond)
+	set(1, 50*time.Millisecond)
+	ps.choose(0, false)
+	set(1, 5*time.Millisecond)
+	ps.choose(0, false)
+	time.Sleep(25 * time.Millisecond)
+	if p := ps.choose(0, false); p != 0 {
+		t.Fatalf("an interrupted lead must not switch, got %d", p)
+	}
+	// standby legs are probed so their score stays fresh
+	ps.mu.Lock()
+	ps.p[0].lastSend, ps.p[1].lastSend = time.Now(), time.Time{}
+	ps.mu.Unlock()
+	if pr := ps.tick(); len(pr) != 1 || pr[0] != 1 {
+		t.Fatalf("the standby leg gets a probe, got %v", pr)
+	}
+}

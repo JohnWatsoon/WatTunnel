@@ -432,6 +432,7 @@ func bondingMenu(n string) {
 				{Label: "balanced", Desc: "weighted round-robin by path capacity"},
 				{Label: "active-backup", Desc: "all on the primary path, fast cutover to the next"},
 				{Label: "replicate", Desc: "datagrams on every path, for zero loss"},
+				{Label: "adaptive", Desc: "one path, moves to a clearly better one slowly, to the next on failure"},
 			}
 			ms := 0
 			ClearScreen()
@@ -515,7 +516,7 @@ func bondingMenu(n string) {
 	}
 }
 
-var bondModes = []string{"balanced", "active-backup", "replicate"}
+var bondModes = []string{"balanced", "active-backup", "replicate", "adaptive"}
 
 // bondModeSet writes bond-mode and restarts the tunnel (the Bonding screen's "Bond mode", unattended).
 func bondModeSet(n, m string) error {

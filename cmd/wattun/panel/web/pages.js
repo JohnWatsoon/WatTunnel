@@ -439,7 +439,7 @@ async function bondBlock(a,name){
   const g=el('div','agrp bondg');g.appendChild(el('div','lab','Bonding'));a.appendChild(g);
   const seg=el('div','seg');const legs=el('div','legs');g.append(seg,legs);
   const r=await api('tunnels/'+enc(name)+'/paths').catch(()=>null);if(!r||!r.ok||S.drawer!==name)return;
-  [['balanced','balanced','split by path capacity'],['active-backup','active-backup','one path, the next on failure'],['replicate','replicate','datagrams on every path']].forEach(([m,l,h])=>{
+  [['balanced','balanced','split by path capacity'],['active-backup','active-backup','one path, the next on failure'],['replicate','replicate','datagrams on every path'],['adaptive','adaptive','the best path, switches slowly']].forEach(([m,l,h])=>{
     const b=el('button','seg-b'+(r.j.mode===m?' on':''));b.type='button';b.append(el('b',null,l),el('span','lab',h));
     if(r.j.mode!==m)b.onclick=()=>act('tunnels/'+enc(name)+'/bond-mode',{body:{mode:m},title:'Bond mode: '+l,confirm:name+' restarts with the new mode; open connections drop.'}).then(x=>{if(x)setTimeout(()=>P.openDrawer(name),4000)});
     seg.appendChild(b)});

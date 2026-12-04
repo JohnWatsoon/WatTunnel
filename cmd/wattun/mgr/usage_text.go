@@ -71,7 +71,7 @@ Usage: $SELF [command]
   auto-ip NAME IP       auto the exit tunnel: set the entry server's IP by hand (creates internal reverse companion)
   move-ports FROM TO "8443:443[,53/udp]"  move port mappings between the entry tunnels (adds them to TO's exit server allowlist when paired)
   auto-use NAME "LABEL[,LABEL]"  switch an auto entry tunnel to tested variants by their result labels, no re-test (several = a bond)
-  bond-mode NAME MODE   bonded tunnel: balanced, active-backup or replicate, then restart
+  bond-mode NAME MODE   bonded tunnel: balanced, active-backup, replicate or adaptive, then restart
   bond-retest NAME      bonded the entry tunnel: re-test every leg plus the last failures and add one that works again
   cdn-tune NAME [full]  the entry server CDN tunnel (ws/wss/h2/h2c/grpc): find the Cloudflare edges that serve the domain over ECH + TLS settings, apply (needs wattun 2.2.0)
   heal                  restart the entry tunnels whose link is down (used by the timer)

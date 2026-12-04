@@ -174,7 +174,9 @@ func main() {
 	srcIP := flag.String("src-ip", "", "client: outbound source IP address for carriers (or per-carrier -src-ip-NAME)")
 	dnsListen := flag.String("dns-listen", "", "client: local address to listen for DNS queries (e.g. 127.0.0.1:53 or 127.0.0.1:5353) and forward them via the tunnel's DNS relay (2.9.0)")
 	pathProbeMax := flag.Duration("path-probe-max", 0, "client, bonded carriers: maximum probe backoff for dead paths (default 30s; blackout mode: 6s)")
-	bondMode := flag.String("bond-mode", "balanced", "client/server, bonded carriers: balanced|active-backup|replicate (default: balanced)")
+	bondMode := flag.String("bond-mode", "balanced", "client/server, bonded carriers: balanced|active-backup|replicate|adaptive (default: balanced). adaptive (4.1.2): one active leg, a better leg takes over after -bond-switch-after and at most once per -bond-cooldown, a dead leg fails over at once; each end picks its own sending leg, an older peer reads it as balanced")
+	bondSwitchAfter := flag.Duration("bond-switch-after", 5*time.Minute, "bonded carriers, -bond-mode adaptive: how long a leg must score at least 20% better than the active leg, without a break, before it takes over")
+	bondCooldown := flag.Duration("bond-cooldown", 30*time.Minute, "bonded carriers, -bond-mode adaptive: least time between two quality switches (a failover of a dead leg ignores it)")
 	mtuAdapt := flag.Bool("mtu-adapt", false, "bonded carriers, both ends independently: sender-side adaptive payload clamp for paths whose large packets are dropped while small ones pass (the measured ICMP-clamp signature: after 8 consecutive losses of >512 B packets a path's datagrams are capped at 640 B for 30 s, then retried at full size and re-clamped if the pattern persists); no wire signal, single-ended, safe with mixed versions; default off (3.3.9)")
 	peerBy, listenBy, srcIPBy := map[string]*string{}, map[string]*string{}, map[string]*string{}
 	for _, c := range carrierNames {
@@ -1021,6 +1023,7 @@ func main() {
 		tm.ProbeMax = *pathProbeMax
 	}
 	tm.Mode = *bondMode
+	tm.SwitchAfter, tm.Cooldown = *bondSwitchAfter, *bondCooldown
 	tm.MtuAdapt = *mtuAdapt // Hornet-MTU (3.3.9): each end clamps its own send paths; off keeps every path as before
 	if len(names) == 1 {
 		pio, raw = build(bases[0])

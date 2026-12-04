@@ -594,8 +594,8 @@ func (s *Server) apiPaths(c *call) {
 func (s *Server) apiBondMode(c *call) {
 	t, ok := s.tunnel(c.arg[0])
 	var in struct{ Mode string }
-	if !ok || c.json(&in) != nil || !map[string]bool{"balanced": true, "active-backup": true, "replicate": true}[in.Mode] {
-		c.fail(http.StatusBadRequest, "Mode is balanced, active-backup or replicate.")
+	if !ok || c.json(&in) != nil || !map[string]bool{"balanced": true, "active-backup": true, "replicate": true, "adaptive": true}[in.Mode] {
+		c.fail(http.StatusBadRequest, "Mode is balanced, active-backup, replicate or adaptive.")
 		return
 	}
 	if !strings.Contains(t.Carrier, "+") {

@@ -161,7 +161,14 @@ type PathTimings struct {
 	ProbeMax   time.Duration // ... up to this (default 30 s)
 	Ramp       time.Duration // a revived path goes from a 10 % to a full share over this (default 3 s)
 	IdleProbe  time.Duration // a live path with nothing sent for this long gets a PING (default 5 s)
-	Mode       string        // "balanced" (default), "active-backup", "replicate"
+	Mode       string        // "balanced" (default), "active-backup", "replicate", "adaptive"
+	// Adaptive mode (-bond-mode adaptive, 4.1.2): all traffic rides one active leg, the others stay warm with
+	// probes. A leg takes over only after it has scored at least adaptBetter better for SwitchAfter without a
+	// break (default 5 min), and at most once per Cooldown (default 30 min), so a flapping leg never makes the
+	// bond flap. A dead or muted active leg fails over at once, outside the cooldown. Each end picks its own
+	// sending leg; the session is one, so streams survive every switch. Older peers read the mode as balanced.
+	SwitchAfter time.Duration
+	Cooldown    time.Duration
 	// DownKnock is the base cadence of the Bifrost NAT knock (found live 2026-11-19, Kharej box: a client behind
 	// NAT whose bond has a ":down" leg never sends from that leg's socket, so the NAT holds no mapping for it and
 	// the server's downlink is dropped). The client periodically sends ONE normal authenticated packet (a probe
@@ -217,6 +224,12 @@ func (t PathTimings) norm() PathTimings {
 	}
 	if t.Mode == "" {
 		t.Mode = "balanced"
+	}
+	if t.SwitchAfter <= 0 {
+		t.SwitchAfter = 5 * time.Minute
+	}
+	if t.Cooldown <= 0 {
+		t.Cooldown = 30 * time.Minute
 	}
 	return t
 }
@@ -313,6 +326,71 @@ type pathSet struct {
 	fullMask atomic.Uint64 // 3.3.8: bit i set while path i's pool send queues are full (refreshed per pump round)
 
 	burstPath, burstLeft int
+
+	// adaptive mode: the leg that carries traffic, the challenger that currently scores better and since when,
+	// and the last quality switch (a failover does not start the cooldown)
+	active, better          int
+	betterSince, lastSwitch time.Time
+}
+
+// adaptBetter: a challenger must score below this fraction of the active leg's score (20 % better).
+const adaptBetter = 0.8
+
+func (ps *pathSet) usableLocked(i int) bool {
+	p := &ps.p[i]
+	return p.present && p.state != pDead && !p.muted && ps.canSendLocked(i)
+}
+
+// bestLocked is the live usable leg with the lowest score other than skip (-1 = none).
+func (ps *pathSet) bestLocked(skip int) int {
+	best := -1
+	for i := range ps.p {
+		if i != skip && ps.usableLocked(i) && ps.p[i].state == pLive && (best < 0 || ps.p[i].score() < ps.p[best].score()) {
+			best = i
+		}
+	}
+	return best
+}
+
+// adaptLocked moves the active leg (adaptive mode). Caller holds ps.mu, after the health transitions of eval.
+func (ps *pathSet) adaptLocked(now time.Time) {
+	a := ps.active
+	if !ps.usableLocked(a) || ps.p[a].state != pLive {
+		if b := ps.bestLocked(a); b >= 0 { // failover: no window, no cooldown
+			ps.active, ps.betterSince = b, time.Time{}
+		}
+		return
+	}
+	b := ps.bestLocked(a)
+	if b < 0 || float64(ps.p[b].score()) >= adaptBetter*float64(ps.p[a].score()) {
+		ps.betterSince = time.Time{}
+		return
+	}
+	if b != ps.better || ps.betterSince.IsZero() {
+		ps.better, ps.betterSince = b, now
+		return
+	}
+	if now.Sub(ps.betterSince) >= ps.cfg.SwitchAfter && (ps.lastSwitch.IsZero() || now.Sub(ps.lastSwitch) >= ps.cfg.Cooldown) {
+		ps.active, ps.lastSwitch, ps.betterSince = b, now, time.Time{}
+	}
+}
+
+// adaptivePick is the sending leg in adaptive mode: the active one, or while it is full any other usable leg.
+func (ps *pathSet) adaptivePick() int {
+	if ps.usableLocked(ps.active) && !ps.isFull(ps.active) {
+		return ps.active
+	}
+	for i := range ps.p {
+		if ps.usableLocked(i) && !ps.isFull(i) {
+			return i
+		}
+	}
+	for i := range ps.p {
+		if ps.usableLocked(i) {
+			return i
+		}
+	}
+	return ps.active
 }
 
 func newPathSet(names []string, present bool, cfg PathTimings, srv bool) *pathSet {
@@ -490,6 +568,9 @@ func (ps *pathSet) nextPath(interactive bool) int {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	ps.eval(now)
+	if ps.mode == "adaptive" {
+		return ps.adaptivePick()
+	}
 	if ps.mode == "active-backup" {
 		if len(ps.p) > 0 && ps.p[0].present && ps.p[0].state != pDead && !ps.p[0].muted && !ps.isFull(0) && ps.canSendLocked(0) {
 			return 0
@@ -725,6 +806,9 @@ func (ps *pathSet) eval(now time.Time) {
 			p.state, p.nextProbe = pSuspect, now.Add(250*time.Millisecond)
 		}
 	}
+	if ps.mode == "adaptive" {
+		ps.adaptLocked(now)
+	}
 }
 
 func (ps *pathSet) witness(i int, since time.Time) bool {
@@ -778,6 +862,9 @@ func (ps *pathSet) choose(size int, interactive bool) int {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	ps.eval(now)
+	if ps.mode == "adaptive" {
+		return ps.adaptivePick()
+	}
 	if ps.mode == "active-backup" {
 		if len(ps.p) > 0 && ps.p[0].present && ps.p[0].state != pDead && !ps.p[0].muted && !ps.isFull(0) && ps.canSendLocked(0) {
 			return 0
@@ -908,7 +995,7 @@ func (ps *pathSet) tick() []int {
 		if !ps.canSendLocked(i) {
 			continue // Bifrost (3.3.9): a probe IS a send — never probe a leg this end must not send on
 		}
-		if ps.mode == "active-backup" && i > 0 && p.state == pLive {
+		if (ps.mode == "active-backup" && i > 0 || ps.mode == "adaptive" && i != ps.active) && p.state == pLive {
 			if now.Sub(p.lastSend) >= 50*time.Millisecond {
 				p.lastSend = now
 				out = append(out, i)
@@ -946,7 +1033,11 @@ func (ps *pathSet) stats() []CarrierStat {
 		p := &ps.p[i]
 		cs := CarrierStat{Name: p.name, Alive: p.present && p.state == pLive && !p.muted, Muted: p.muted, SRTTms: float64(p.srtt) / 1e6,
 			Sent: p.sent, Acked: p.acked, Lost: p.lost, Present: p.present}
-		if p.present && p.state != pDead && !p.muted && sum > 0 {
+		if ps.mode == "adaptive" { // one leg carries everything: the share says which (4.1.2)
+			if i == ps.active && ps.usableLocked(i) {
+				cs.Share = 1
+			}
+		} else if p.present && p.state != pDead && !p.muted && sum > 0 {
 			cs.Share = p.weight(now, ps.cfg.Ramp) / sum
 		}
 		out[i] = cs
