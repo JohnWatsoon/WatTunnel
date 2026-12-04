@@ -1223,7 +1223,7 @@ dialog#dlg.nt{width:min(720px,calc(100vw - 32px))}
   .ovg>.stack>.card:first-child>#odo{font-size:64px}
   .ovg>.stack>.card:first-child>.sb{flex:1 1 auto;min-height:120px}
   .ovg>.c-map{grid-column:1/-1;grid-row:1}
-  .ovg>.c-map .mapw canvas{aspect-ratio:auto;height:clamp(360px,34vw,520px)}
+  .ovg>.c-map .mapw canvas{aspect-ratio:auto;height:clamp(200px,30vh,300px)}
   .ovg>.c-kh{grid-column:3/5;grid-row:2}
   .ovg>.c-kh .khgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .ovg>.stack>.card.c-srv:last-child{grid-column:3/5;grid-row:3;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);column-gap:28px;align-content:start}
