@@ -2884,6 +2884,37 @@ descriptor would keep appending to the replaced inode and silently lose lines) a
 1 MB threshold by renaming the live file to `.pairing.audit.1` — one generation preserved on disk for the
 owner (the old content is evidence, it is never rewritten away); `audit.tail` reads the live file only.
 
+### First run: from pairing to the first tunnel (4.1.2)
+
+A field report (2026-12-04) found new owners stopping after `add-kharej`: the console said "Paired" and the panel
+showed the exit server green and online, but no port was forwarded, because the pairing link carries only the
+management channel. Since 4.1.2:
+
+- Interactive `wattun add-kharej` (the installer's entry-server choice runs it) says that pairing is not a tunnel and
+  asks `Make the first tunnel now (on the exit server and here)?` (Enter = yes), also when the pairing answer is
+  still late. Yes runs the same flow as New
+  tunnel, "On the exit server and here": the exit server makes an auto tunnel with its full plan (shaped and extended
+  carriers included, unlike the link, which skips them), and this server tests it with the test-mode menu
+  (`[Enter]` normal, `[x]` extended, `[r]` reverse) and the ranked pick table (Enter = #1, a row number, `b` bond).
+- The link's own test is still automatic (`--pick best`), but it is no longer the only test an owner sees.
+- In the panel the `kharej-add` job ends with **Make the first tunnel** (it reads `LINK=` from the job's result), and
+  an exit server reached only through its link shows `paired, no tunnel yet` with the same button.
+- Every console carrier test takes keys while a probe runs: `s` skips that carrier, `q` stops the test and ranks what
+  was measured. Enter and Esc do nothing there (people press Enter while waiting; arrow keys start with Esc). The
+  panel's skip/stop buttons work as before (`WAT_AT_CTL`).
+- The port editor echoes what you type (it read the line without echo before).
+
+### Panel: sign-in name, light theme, tunnel page (4.1.2)
+
+- `POST settings/username` `{user, pass}` changes the sign-in name; the password confirms it (401 when wrong, 400
+  unless 1-32 of `A-Z a-z 0-9 . _ -`). Sessions stay signed in; the audit log records `username`.
+- Light theme: `data-theme="light"` on `<html>` swaps the colour tokens (`--bg`, `--card`, `--fg`, `--on-fg`,
+  `--sec`, `--track`, `--up-bg`/`--up-fg` and the rest at the top of `app.css`). The choice is kept in the browser's
+  `localStorage` (`wt-theme`); without one, `prefers-color-scheme` decides. The sign-in page stays dark.
+- On screens wider than 1180 px the tunnel drawer is a full page beside the sidebar, in two columns (live numbers,
+  chart, ports, details and journal; actions and settings). Narrower screens keep the sheet.
+- The last-link confirmation names the tunnel to type.
+
 ### The channel comes back after a drop (4.1.2)
 
 Every pairing channel reuses stream id 0. A closed stream id is tombstoned for 2 minutes so late frames cannot

@@ -56,6 +56,11 @@ func (s *Server) apiPasswordR(c *call) {
 	s.audit(c, "password", "", "")
 }
 
+func (s *Server) apiUsernameR(c *call) {
+	s.apiUsername(c.w, c.body2r())
+	s.audit(c, "username", "", "")
+}
+
 func (s *Server) apiSessions(c *call) { c.ok(map[string]any{"sessions": s.g.list(c.r)}) }
 
 func (s *Server) apiSessionDrop(c *call) {

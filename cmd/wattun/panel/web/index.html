@@ -78,6 +78,7 @@
       <div class="sb-host"><span class="host" id="hName"></span><span class="lab" id="hMeta"></span></div>
       <div class="sb-row">
         <span class="live lab"><i class="pulse" id="pulse"></i><span id="liveTxt">connecting</span></span>
+        <button class="av" id="theme" type="button" aria-label="Light theme"></button>
         <a class="av" id="gh" target="_blank" rel="noopener noreferrer" hidden></a>
         <button class="av" id="out" type="button" aria-label="Sign out"></button>
       </div>
@@ -194,7 +195,12 @@
         </div>
       </section>
       <section class="card">
-        <div class="ch"><div class="ct">Password</div></div>
+        <div class="ch"><div class="ct">Sign-in name</div></div>
+        <div class="fld"><label for="unNew">Username</label><input id="unNew" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32"></div>
+        <div class="fld"><label for="unPass">Password, to confirm</label><input id="unPass" type="password" autocomplete="current-password"></div>
+        <div class="err" id="unErr" role="alert"></div>
+        <button class="btn pri" id="unBtn">Change</button>
+        <div class="ch mt28"><div class="ct">Password</div></div>
         <div class="fld"><label for="pwOld">Current password</label><input id="pwOld" type="password" autocomplete="current-password"></div>
         <div class="fld"><label for="pwNew">New password, 12 characters or more</label><input id="pwNew" type="password" autocomplete="new-password"></div>
         <div class="err" id="pwErr" role="alert"></div>
@@ -230,13 +236,19 @@
         <div><div class="lab">latency</div><div class="mid n" id="dRtt">–</div></div>
         <div><div class="lab">loss</div><div class="mid n" id="dLoss">–</div></div>
       </div>
+      <div class="dr-cols">
+      <div class="dr-col">
       <div class="dsec"><div class="dsh"><span>last 5 minutes</span><span class="lab" id="dLegend"></span></div>
         <div class="tc"><svg id="dChart" viewBox="0 0 640 180" role="img" aria-label="Rate over the last five minutes"></svg></div></div>
       <div class="dsec"><div class="dsh"><span>Ports</span><span class="lab" id="dPortsSub"></span></div><div id="dPorts" class="pgrid"></div></div>
-      <div class="dsec"><div class="dsh"><span>Actions</span></div><div id="dActs" class="acts"></div></div>
-      <div class="dsec"><div class="dsh"><span>Settings</span><span class="lab" id="dSetSub"></span></div><div id="dSet"></div></div>
       <div class="dsec"><div class="dsh"><span>Details</span></div><div class="kvs" id="dInfo"></div></div>
       <div class="dsec"><div class="dsh"><span>Journal</span><button class="btn sec sm" id="dLogR">Refresh</button></div><pre class="log" id="dLog"></pre></div>
+      </div>
+      <div class="dr-col">
+      <div class="dsec"><div class="dsh"><span>Actions</span></div><div id="dActs" class="acts"></div></div>
+      <div class="dsec"><div class="dsh"><span>Settings</span><span class="lab" id="dSetSub"></span></div><div id="dSet"></div></div>
+      </div>
+      </div>
       <div class="applybar" id="dApply" hidden></div>
     </div>
   </aside>

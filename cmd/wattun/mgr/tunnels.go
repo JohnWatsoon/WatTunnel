@@ -671,7 +671,7 @@ func (pe *portEditor) run() bool {
 	for {
 		pe.draw()
 		fmt.Fprintf(Stdout, "  %s▸%s ", CYN, RST)
-		line, _ := ReadLine(0)
+		line := readLineEcho() // echoed: raw mode shows nothing typed otherwise (field report 2026-12-04)
 		line = strings.TrimSpace(line)
 		cmd, arg := line, ""
 		if i := strings.Index(line, " "); i >= 0 {

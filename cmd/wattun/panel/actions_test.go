@@ -329,3 +329,25 @@ func TestSpeedTestStoppedTunnel(t *testing.T) {
 		t.Fatalf("last line %q, want RESULT= (no PROG line after the result)", lines[len(lines)-1])
 	}
 }
+
+// TestUsernameChange: the sign-in name changes with the password, and only with it (field report 2026-12-04).
+func TestUsernameChange(t *testing.T) {
+	s, c := newTestServer(t, "")
+	ck := signIn(t, s, "")
+	if w := do(s, "POST", api+"settings/username", `{"user":"boss","pass":"wrong"}`, xr, ck); w.Code != 401 {
+		t.Fatalf("wrong password: %d", w.Code)
+	}
+	if w := do(s, "POST", api+"settings/username", `{"user":"bad name","pass":"correct horse battery"}`, xr, ck); w.Code != 400 {
+		t.Fatalf("bad name: %d", w.Code)
+	}
+	if w := do(s, "POST", api+"settings/username", `{"user":"boss","pass":"correct horse battery"}`, xr, ck); w.Code != 200 {
+		t.Fatalf("change: %d %s", w.Code, w.Body)
+	}
+	c2, err := LoadConfig(c.file)
+	if err != nil || c2.User != "boss" {
+		t.Fatalf("saved user %q %v", c2.User, err)
+	}
+	if w := do(s, "POST", api+"login", `{"user":"boss","pass":"correct horse battery"}`, xr); w.Code != 200 {
+		t.Fatalf("login with the new name: %d", w.Code)
+	}
+}

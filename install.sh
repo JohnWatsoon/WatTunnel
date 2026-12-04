@@ -179,13 +179,12 @@ page() { # title [subtitle] : renders in-flow without wiping scrollback (\e[3J)
 
 step_diagram() {
   term_cols
-  if [ "$TERM_COLS" -ge 68 ]; then
-    printf '  %s[1] Kharej%s %s(outside)  ── pairing token ──►%s  %s[2] Iran%s %s(inside)%s\n' \
+  if [ "$TERM_COLS" -ge 90 ]; then
+    printf '  %s[1] Exit server%s %s(runs the service) ── pairing token ──►%s %s[2] Entry server%s %s(users connect)%s\n' \
       "$CYN" "$RST" "$GRY" "$RST" "$BOLD" "$RST" "$GRY" "$RST"
-    printf '      %sruns service                              users connect here%s\n' "$GRY" "$RST"
   else
-    printf '  %s[1] Kharej%s %s(outside) · runs service%s\n' "$CYN" "$RST" "$GRY" "$RST"
-    printf '    %s── pairing token ──►%s  %s[2] Iran%s %s(inside) · users connect%s\n' "$GRY" "$RST" "$BOLD" "$RST" "$GRY" "$RST"
+    printf '  %s[1] Exit server%s %s· runs the service%s\n' "$CYN" "$RST" "$GRY" "$RST"
+    printf '    %s── pairing token ──►%s  %s[2] Entry server%s %s· users connect%s\n' "$GRY" "$RST" "$BOLD" "$RST" "$GRY" "$RST"
   fi
 }
 
@@ -939,9 +938,9 @@ if [ -t 0 ] && [ -t 1 ]; then
   if [ "$total" -eq 0 ]; then
     step_diagram
     echo
-    printf '  %s Kharej  %soutside server, where the service runs%s\n' "$(key_label 1)" "$GRY" "$RST"
-    printf '  %s Iran    %sinside server users connect to (needs the Kharej pairing token)%s\n' "$(key_label 2)" "$GRY" "$RST"
-    printf '  %s later   %srun wattun when ready%s\n' "$(key_label 3)" "$GRY" "$RST"
+    printf '  %s Exit server   %swhere the service runs; set it up first%s\n' "$(key_label 1)" "$GRY" "$RST"
+    printf '  %s Entry server  %swhere users connect; needs the exit server pairing token%s\n' "$(key_label 2)" "$GRY" "$RST"
+    printf '  %s Later         %srun wattun when ready%s\n' "$(key_label 3)" "$GRY" "$RST"
     echo
     for t in 1 2 3; do
       printf '  %s?%s This server is %s[1/2/3, Enter = 3]%s ' "$CYN" "$RST" "$GRY" "$RST"

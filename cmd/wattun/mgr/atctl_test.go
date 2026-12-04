@@ -51,3 +51,19 @@ func TestAtCtlSkipStop(t *testing.T) {
 		t.Fatalf("stop: hit=%d kills=%d", atCtlHit.Load(), k.n.Load())
 	}
 }
+
+// The console's own keys during a carrier test (field report 2026-12-04): s skips, q stops, other keys do nothing.
+func TestAtKeyPoll(t *testing.T) {
+	defer feed("xs")()
+	if h := atKeyPoll(); h != atCtlSkip {
+		t.Fatalf("s: got %d", h)
+	}
+	defer feed("q")()
+	if h := atKeyPoll(); h != atCtlStop {
+		t.Fatalf("q: got %d", h)
+	}
+	defer feed("[A")()
+	if h := atKeyPoll(); h != 0 {
+		t.Fatalf("Enter or an arrow key must not stop the test: got %d", h)
+	}
+}

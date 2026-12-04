@@ -79,7 +79,7 @@ const $=(s)=>document.querySelector(s);
 const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
 /* ---------- icons: one line set (lucide geometry, 24 grid, 1.5 stroke), picked from the button's label ---------- */
-const ICO={play:['M7 4.5v15l12-7.5z'],stop:['M7 7h10v10H7z'],restart:['M20 12a8 8 0 1 1-2.34-5.66','M20 4v5h-5'],
+const ICO={sun:['M12 4V2M12 22v-2M4 12H2M22 12h-2M5.6 5.6 4.2 4.2M19.8 19.8l-1.4-1.4M5.6 18.4l-1.4 1.4M19.8 4.2l-1.4 1.4','M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z'],moon:['M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z'],play:['M7 4.5v15l12-7.5z'],stop:['M7 7h10v10H7z'],restart:['M20 12a8 8 0 1 1-2.34-5.66','M20 4v5h-5'],
   rotate:['M4 12a8 8 0 1 0 2.34-5.66','M4 4v5h5'],key:['M2.5 15.5a5 5 0 1 0 10 0a5 5 0 1 0-10 0','m11 12 9.5-9.5','m16.5 6.5 3 3','m19 4 2 2'],
   trash:['M4 7h16','M9 7V4.5h6V7','M6.5 7l1 13h9l1-13','M10 11v5.5','M14 11v5.5'],plus:['M12 5v14','M5 12h14'],
   down:['M12 4v11','m7 10.5 5 5 5-5','M5 20h14'],up:['M12 20V9','m7 13.5 5-5 5 5','M5 4h14'],box:['M3.5 4.5h17v4h-17z','M5 8.5v11h14v-11','M10 12.5h4'],
@@ -237,7 +237,7 @@ const f1=$('#f1'),f2=$('#f2');const otp=[];
 for(let i=0;i<6;i++){const inp=el('input');inp.inputMode='numeric';inp.maxLength=1;inp.setAttribute('aria-label','Digit '+(i+1));if(i===0)inp.autocomplete='one-time-code';$('.otp').appendChild(inp);otp.push(inp)}
 function showLogin(){document.title=preTitle;return showLogin0.apply(this,arguments)}
 function showLogin0(){
-  stopApp();$('#app').hidden=true;$('#login').hidden=false;
+  stopApp();applyTheme(false);$('#app').hidden=true;$('#login').hidden=false;
   f2.hidden=true;f1.hidden=false;$('#p2').classList.remove('on');$('#e1').textContent='';$('#pass').value='';
   if(!globe.stop)startGlobe();
   const tick=()=>{$('#clock').textContent=new Date().toISOString().slice(11,19)+' UTC'};tick();clearInterval(clockIv);clockIv=setInterval(tick,1000);
@@ -278,19 +278,29 @@ f2.addEventListener('submit',async e=>{
 const S={cli:'',ov:null,live:{},series:[],peak:0,moved:0,es:null,ovIv:0,view:'overview',mapStarted:false,started:false,drawer:null};
 function enterApp(){
   if(globe.stop)globe.stop();clearInterval(clockIv);
-  $('#login').hidden=true;$('#app').hidden=false;
+  $('#login').hidden=true;$('#app').hidden=false;applyTheme(true);
   if(!S.started){S.started=true;gaugeBase()}
   setView(location.hash.slice(1)||'overview');
   loadOverview();clearInterval(S.ovIv);S.ovIv=setInterval(loadOverview,10000);
   openLive();
 }
+/* theme: light or dark for the signed-in panel (field report 2026-12-04). The browser remembers the choice; until
+   then the system setting decides. The sign-in page keeps its dark art. */
+const themeKey='wt-theme';
+function themeNow(){let t=null;try{t=localStorage.getItem(themeKey)}catch(e){}return t||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark')}
+function applyTheme(on){const t=on?themeNow():'dark';document.documentElement.dataset.theme=t;
+  const b=$('#theme');if(b){b.textContent='';b.appendChild(ico(t==='light'?'moon':'sun'));b.setAttribute('aria-label',t==='light'?'Dark theme':'Light theme');b.title=b.getAttribute('aria-label')}
+  if(S.started){gaugeBase();if(S.mapStarted)mapPlaces();if(S.ov)loadOverview()}}
+// map ink: the land dots and markers in the theme's foreground
+function ink(){return document.documentElement.dataset.theme==='light'?'23,23,26':'236,236,240'}
 function stopApp(){clearInterval(S.ovIv);if(S.es){S.es.close();S.es=null}}
-document.querySelectorAll('.nav button').forEach(b=>{if(b.dataset.ic)b.prepend(ico(b.dataset.ic));b.addEventListener('click',()=>{location.hash=b.dataset.v;b.classList.remove('hit');void b.offsetWidth;b.classList.add('hit')})});
+document.querySelectorAll('.nav button').forEach(b=>{if(b.dataset.ic)b.prepend(ico(b.dataset.ic));b.addEventListener('click',()=>{if(S.drawer)closeDrawer();location.hash=b.dataset.v;b.classList.remove('hit');void b.offsetWidth;b.classList.add('hit')})});
 $('#gh').appendChild(ico('github'));
+$('#theme').addEventListener('click',()=>{const t=themeNow()==='light'?'dark':'light';try{localStorage.setItem(themeKey,t)}catch(e){}applyTheme(true)});
 // the active row's background slides to the row; re-measured when the rail/full sidebar switch moves the rows
 function placeInd(){const b=$('.nav button[aria-current]'),i=$('#navInd');if(!b||!b.offsetParent){i.classList.remove('on');return}i.style.setProperty('--y',b.offsetTop+'px');i.style.setProperty('--x',b.offsetLeft+'px');i.style.setProperty('--w',b.offsetWidth+'px');i.style.height=b.offsetHeight+'px';i.classList.add('on')}
 addEventListener('resize',placeInd);
-addEventListener('hashchange',()=>{if(!$('#app').hidden)setView(location.hash.slice(1))});
+addEventListener('hashchange',()=>{if(S.drawer)closeDrawer();if(!$('#app').hidden)setView(location.hash.slice(1))});
 const VIEWS={overview:['#vOverview','Overview'],tunnels:['#vTunnels','Tunnels'],kharej:['#vKharej','Exit servers'],settings:['#vSettings','Settings']};
 function setView(v){
   if(!VIEWS[v])v='overview';S.view=v;
@@ -485,13 +495,18 @@ function renderServer(){
 }
 function khCard(k){
   const c=el('div','kh');
-  const top=el('div','khtop');const p=el('span','pill '+(k.online?'p-up':'p-down'));p.append(el('i'),k.online?'online':'unreachable');top.appendChild(p);
+  // paired is not a tunnel: a link alone forwards no port (field report 2026-12-04, "connected but nothing works")
+  const bare=k.online&&!k.via.some(v=>v!==k.link);
+  const top=el('div','khtop');const p=el('span','pill '+(bare?'p-slow':k.online?'p-up':'p-down'));p.append(el('i'),bare?'paired, no tunnel yet':k.online?'online':'unreachable');top.appendChild(p);
   top.appendChild(el('span','lab',k.online?(k.version?'v'+k.version:'')+(k.caps?' · '+k.caps:''):(k.error||'')));c.appendChild(top);
   const fl=flaps(k,'',20,0.05);c.appendChild(fl);
   c.appendChild(el('div','lab',(fl.dataset.city?k.host+' · ':'')+'through '+k.via.map(n=>n===k.link?'pairing link':n).join(', ')));
   const ul=el('ul','rtl');(k.tunnels||[]).forEach(t=>{const li=el('li');li.appendChild(el('span',null,t.name));const p=el('span','pill '+(t.health==='ok'?'p-up':t.state==='active'?'p-down':'p-off'));p.append(el('i'),t.health==='ok'?'up':t.state==='active'?'no link':'stopped');li.appendChild(p);ul.appendChild(li)});
   if(k.online&&!(k.tunnels||[]).length)ul.appendChild(el('li','empty','No tunnels listed.'));
-  c.appendChild(ul);return c;
+  c.appendChild(ul);
+  if(bare&&P.newTunnel){const nb=el('div','kh-next');nb.appendChild(el('p','note','No port is forwarded yet. Make a tunnel to use this exit server.'));
+    const b=el('button','btn pri sm','Make the first tunnel');b.type='button';b.onclick=()=>P.newTunnel();nb.appendChild(b);c.appendChild(nb)}
+  return c;
 }
 function renderKharej(){
   const kh=S.ov.kharej;$('#khSub').textContent=kh.length?kh.length+' paired':'';
@@ -501,7 +516,7 @@ function renderKharej(){
 }
 
 /* routes: per Kharej host, the summed live rate of the local tunnels paired with it */
-function kTun(k){const n=k.via.filter(v=>v!==k.link).length;return n?n+' tunnel'+(n>1?'s':''):'paired'}
+function kTun(k){const n=k.via.filter(v=>v!==k.link).length;return n?n+' tunnel'+(n>1?'s':''):'paired, no tunnel yet'}
 function hostRate(k){let d=0;k.via.forEach(n=>{const l=S.live[n];if(l)d+=l.down});return d}
 function renderRoutes(){
   const ov=S.ov;const kh=ov.kharej;
@@ -642,8 +657,8 @@ function startMap(){
       const f=Math.max(0,Math.min(1,(intro*1.25*map.md-p[5])/(map.md*0.18)));if(f<=0)continue;
       const kc=p[3]===null?null:p[3]<0?C_IR:(kh[p[3]]&&kh[p[3]].k.online?C_OK:C_BAD);
       if(kc){x.fillStyle=`rgba(${kc},${(0.92*f).toFixed(3)})`;x.beginPath();x.arc(p[0],p[1],r*1.08,0,6.283);x.fill()}
-      else if(p[2]){x.fillStyle=`rgba(236,236,240,${((0.36+0.2*p[4])*f).toFixed(3)})`;x.beginPath();x.arc(p[0],p[1],r,0,6.283);x.fill()}
-      else{x.fillStyle=`rgba(236,236,240,${(0.06*f).toFixed(3)})`;x.beginPath();x.arc(p[0],p[1],r*0.75,0,6.283);x.fill()}
+      else if(p[2]){x.fillStyle=`rgba(${ink()},${((0.36+0.2*p[4])*f).toFixed(3)})`;x.beginPath();x.arc(p[0],p[1],r,0,6.283);x.fill()}
+      else{x.fillStyle=`rgba(${ink()},${(0.06*f).toFixed(3)})`;x.beginPath();x.arc(p[0],p[1],r*0.75,0,6.283);x.fill()}
     }
     const a=projM(map.pl.me.ll,w,h);const ar=RM?1:Math.max(0,Math.min(1,(t-1.1)/1.0));
     kh.forEach((pk,i)=>{const k=pk.k;
@@ -652,17 +667,17 @@ function startMap(){
       let nx=-ly/len,ny=lx/len;if(ny>0){nx=-nx;ny=-ny}const qx=mx+nx*len*.14,qy=my+ny*len*.14;
       const B=(s)=>{const v=1-s;return [v*v*b[0]+2*v*s*qx+s*s*a[0],v*v*b[1]+2*v*s*qy+s*s*a[1]]};
       const n=Math.floor(len/4);
-      for(let j=0;j<=n*ar;j++){const q=B(j/n);x.fillStyle='rgba(255,255,255,0.28)';x.beginPath();x.arc(q[0],q[1],0.8,0,6.283);x.fill()}
+      for(let j=0;j<=n*ar;j++){const q=B(j/n);x.fillStyle=`rgba(${ink()},0.28)`;x.beginPath();x.arc(q[0],q[1],0.8,0,6.283);x.fill()}
       // packets: speed follows the live rate to this host; none when unreachable
       const rate=mb(hostRate(k));
       // the phase advances by speed x frame time, so a new live rate changes the pace, never the position
       if(ar>=1&&k.online&&rate>0.01){const sp=0.05+Math.min(0.3,rate/120);const ph0=map.ph[k.host]=((map.ph[k.host]??i*0.27)+sp*fdt)%1;
         for(let m=0;m<2;m++){const head=(ph0+m*0.5)%1;for(let j=0;j<26;j++){const s=head-j*0.007;if(s<0)break;const q=B(s);const al=1-j/26;x.fillStyle=`rgba(${col},${(al*0.95).toFixed(3)})`;x.beginPath();x.arc(q[0],q[1],j===0?2.2:0.6+1.2*al,0,6.283);x.fill()}}}
       const ph=(t*0.5+i*0.3)%1;x.strokeStyle=`rgba(${col},${((1-ph)*0.55).toFixed(3)})`;x.lineWidth=1;x.beginPath();x.arc(b[0],b[1],3+ph*18,0,6.283);x.stroke();
-      x.fillStyle='#f3f3f4';x.beginPath();x.arc(b[0],b[1],2.6,0,6.283);x.fill();
+      x.fillStyle=`rgb(${ink()})`;x.beginPath();x.arc(b[0],b[1],2.6,0,6.283);x.fill();
     });
     const ph=(t*0.5+.5)%1;x.strokeStyle=`rgba(${C_IR},${((1-ph)*0.6).toFixed(3)})`;x.beginPath();x.arc(a[0],a[1],3+ph*22,0,6.283);x.stroke();
-    x.fillStyle='#f3f3f4';x.beginPath();x.arc(a[0],a[1],3,0,6.283);x.fill();
+    x.fillStyle=`rgb(${ink()})`;x.beginPath();x.arc(a[0],a[1],3,0,6.283);x.fill();
   };
   requestAnimationFrame(draw);
 }
@@ -722,6 +737,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&S.drawer)closeDrawe
 async function loadSettings(){
   const r=await api('me');if(!r.ok)return;const on=r.j.twofa;
   document.querySelectorAll('[data-cli]').forEach(e=>{e.textContent=r.j.cli+' '+e.dataset.cli});
+  if(document.activeElement!==$('#unNew'))$('#unNew').value=r.j.user||'';
   $('#tfChip').textContent=on?'on':'off';$('#tfOff').hidden=on;$('#tfOnBox').hidden=!on;
   $('#tfLeft').textContent=on?r.j.recovery_left+' recovery codes left.':'';
 }
@@ -743,6 +759,10 @@ $('#tfOffBtn').addEventListener('click',async()=>{
   const r=await api('settings/2fa/disable',{method:'POST',body:{pass:$('#tfOffPass').value,code:$('#tfOffCode').value.trim()}});
   if(!r.ok){$('#tfOffErr').textContent=r.j.error||'Failed.';return}
   $('#tfOffErr').textContent='';$('#tfOffPass').value='';$('#tfOffCode').value='';$('#tfRec').hidden=true;loadSettings();loadOverview();
+});
+$('#unBtn').addEventListener('click',async()=>{
+  const r=await api('settings/username',{method:'POST',body:{user:$('#unNew').value.trim(),pass:$('#unPass').value}});
+  $('#unErr').textContent=r.ok?'':(r.j.error||'Failed.');if(r.ok){$('#unPass').value='';if(S.me)S.me.user=r.j.user;$('#unBtn').textContent='Changed';setTimeout(()=>{$('#unBtn').textContent='Change'},2000)}
 });
 $('#pwBtn').addEventListener('click',async()=>{
   const r=await api('settings/password',{method:'POST',body:{old:$('#pwOld').value,new:$('#pwNew').value}});

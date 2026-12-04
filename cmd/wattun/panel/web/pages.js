@@ -88,7 +88,7 @@ async function act(path,opts={}){
   for(let i=0;i<4;i++){
     let r;try{r=await api(path,{method:opts.method||'POST',body})}catch(e){toast('No answer from the server.',true);return null}
     if(r.ok){if(r.j.job)openJob(r.j.job);return r.j}
-    if(r.status===409&&r.j.lastlink){const v=await ask('Last link to '+r.j.host,{text:r.j.error,fields:[{k:'confirm',label:'Type the tunnel name'}],danger:true});if(!v)return null;body.confirm=v.confirm;continue}
+    if(r.status===409&&r.j.lastlink){const v=await ask('Last link to '+r.j.host,{text:r.j.error,fields:[{k:'confirm',label:'Type '+(r.j.name||'the tunnel name')+' to confirm',ph:r.j.name}],danger:true});if(!v)return null;body.confirm=v.confirm;continue}
     if(r.status===403&&r.j.reauth){const v=await ask(opts.title||'Confirm',{full:true,err:r.j.error});if(!v)return null;Object.assign(body,v);continue}
     toast(r.j.error||('Failed ('+r.status+').'),true);return null;
   }
@@ -236,6 +236,9 @@ async function openJob(id){
     if(j.state!=='done'){const last=shown.filter(l=>l.trim()).slice(-2).join(' · ');
       v.res.appendChild(el('p','note bad',last||(j.rc===127?'The command could not start on this server (code 127: not found). Reinstall with the installer, then try again.':'It ended with code '+j.rc+' and printed nothing. The server journal has more: '+(S.cli||'wattun')+' logs.')))}
     if(j.result&&j.result.TOKEN)v.res.appendChild(tokenBox(j.result.TOKEN));
+    if(j.kind==='pair'&&j.state==='done'&&j.result&&j.result.LINK){const nx=el('div','kh-next');
+      nx.appendChild(el('p','note','Paired. That only lets this panel manage the exit server: no port is forwarded until you make a tunnel.'));
+      nx.appendChild(btn('Make the first tunnel','pri',()=>{$('#dlg').close();newTunnel()}));v.res.appendChild(nx)}
     toast(j.title+(j.state==='done'?': done':': failed'),j.state!=='done');P.loadOverview();if(S.view==='system')loadSystem();loadSpeedCard();
   };
   tick();

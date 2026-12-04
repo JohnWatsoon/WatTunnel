@@ -483,6 +483,44 @@ func (s *Server) apiPassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// apiUsername changes the sign-in name (field report 2026-12-04: it could only be set at "panel on"). The
+// password confirms it; sessions stay signed in, they hold the name only for the audit log.
+func (s *Server) apiUsername(w http.ResponseWriter, r *http.Request) {
+	var in struct{ User, Pass string }
+	if readJSON(r, &in) != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		return
+	}
+	if !validUsername(in.User) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Use 1 to 32 letters, digits, dots, dashes or underscores."})
+		return
+	}
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if !checkPassword(s.cfg, s.cfg.User, in.Pass) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "The password is wrong."})
+		return
+	}
+	s.cfg.User = in.User
+	if err := s.cfg.Save(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": in.User})
+}
+
+func validUsername(u string) bool {
+	if len(u) < 1 || len(u) > 32 {
+		return false
+	}
+	for _, c := range u {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) apiOverview(w http.ResponseWriter) {
 	s.khMu.Lock()
 	kh := s.kh

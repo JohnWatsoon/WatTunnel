@@ -146,6 +146,13 @@ Tunnels are then made from the entry server with New tunnel, "On the exit server
 [--rotate]` (Kharej), `wattun add-kharej --token wat1:...` and `wattun remove-kharej HOST` (the entry server). Removing a
 the exit server keeps its tunnels running. Older pairs made with a tunnel token keep working as before.
 
+**4.1.2: pairing leads to the first tunnel.** Pairing only gives the entry server a management link; it forwards no
+port. So once the token is in, the console goes straight on to the first tunnel: name, carrier (auto tests every
+carrier the exit server can open, the extended ones too, and you pick from the ranked table), then the ports. The
+panel does the same: the add job ends with **Make the first tunnel**, and a paired exit server without tunnels reads
+"paired, no tunnel yet" instead of a green "online". During any carrier test, `s` skips the carrier being tested and
+`q` stops and ranks what was measured so far.
+
 3.5.0 adds an optional pairing between the two servers (both ends need 3.5.0) and makes it automatic — the
 setup has no manual pairing steps: install on the exit server and let the wizard create tunnel 1 (the token it prints
 ONCE carries the pairing inside it, and the wizard writes the latch port for you), install on the entry server and paste
@@ -205,6 +212,9 @@ It listens on a random port behind a random secret path, with its own certificat
 get one from a CA, so the browser warns once: compare the fingerprint the console printed). Anything outside the
 secret path looks like a default nginx 404, and 5 wrong passwords ban the address for 15 minutes.
 Authenticator-app 2FA with 10 one-time recovery codes is in the panel's Settings.
+Settings also changes the sign-in name (with the password). The panel has a light theme (the sun/moon button at
+the bottom of the sidebar; until you pick one it follows the system), and on a desktop a tunnel opens as a full page
+beside the sidebar: live numbers and ports on the left, actions and settings on the right.
 Details: [TECHNICAL.md](docs/TECHNICAL.md#web-panel-360).
 
 ## What it does

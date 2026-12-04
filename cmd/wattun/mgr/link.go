@@ -379,7 +379,9 @@ func addKharejCmd() bool {
 		test = []string{"normal", "fast", "anti"}[i]
 	}
 	Hint("Testing which carriers reach the exit server and making the link (a few minutes at most) ...")
+	atKeysTTY = !NonInteractive
 	name, err := AddKharej(tok, test)
+	atKeysTTY = false
 	if name == "" {
 		Err(err.Error())
 		return false
@@ -390,11 +392,22 @@ func addKharejCmd() bool {
 		Hint("It usually pairs within a minute; exit servers shows it when it does.")
 	} else {
 		Ok("Paired with exit server " + host + ".")
-		Hint("Make tunnels on both servers at once: New tunnel → On the exit server and here.")
 	}
 	if NonInteractive {
 		Say("LINK=" + name)
 		Say("KHAREJ=" + host)
+		return true
+	}
+	// The link only lets this server manage the exit server; it forwards no ports. Owners read "paired" as
+	// "tunnel up" and stopped here with nothing working (field report 2026-12-04), so go on to the first tunnel.
+	fmt.Fprintln(Stdout)
+	Hint("Paired is not a tunnel yet: no port is forwarded until you make one.")
+	// offered even when the pairing answer is late (a slow, filtered path is where owners got stuck);
+	// scepterNewBoth says so and returns if the exit server does not answer yet
+	if Confirm("Make the first tunnel now (on the exit server and here)?", true) {
+		scepterNewBoth([]string{name})
+	} else {
+		Hint("Later: wattun, New tunnel, On the exit server and here.")
 	}
 	return true
 }

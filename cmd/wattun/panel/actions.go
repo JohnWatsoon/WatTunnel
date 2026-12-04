@@ -78,7 +78,7 @@ func (s *Server) guardLast(c *call, name, confirm string) bool {
 		return true
 	}
 	writeJSON(c.w, http.StatusConflict, map[string]any{"lastlink": true, "name": name, "host": host,
-		"error": "This is the last link to " + host + ". After this, " + host + " can only be managed from its own console. Type the tunnel name to go ahead."})
+		"error": "This is the last link to " + host + ". After this, " + host + " can only be managed from its own console. Type " + name + " to go ahead."})
 	return false
 }
 

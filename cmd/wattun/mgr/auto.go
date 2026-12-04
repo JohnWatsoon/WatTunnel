@@ -2078,6 +2078,11 @@ func autoTest(tok Token) (done func()) {
 	}
 	autoVariants(tok)
 	n := len(av)
+	atKeys = IsTTY && (atKeysTTY || !NonInteractive)
+	defer func() { atKeys = false }()
+	if atKeys {
+		Hint("While a carrier is tested: s skips it, q stops and ranks what was measured so far.")
+	}
 	if NonInteractive {
 		fmt.Fprintf(Stdout, "ATPRESET=%s\nATPLAN=%d\n", atPreset, n)
 	}
@@ -2180,7 +2185,7 @@ func atCtlPoll(label string) int32 {
 // atWatch polls the control file while one probe runs and kills the probe client on a command for it. The returned
 // func stops the watcher and waits for it, so atCtlSeen is never read by two goroutines at once.
 func atWatch(label string, proc clientProc) (stop func()) {
-	if atCtlPath == "" {
+	if atCtlPath == "" && !atKeys {
 		return func() {}
 	}
 	quit, done := make(chan struct{}), make(chan struct{})
@@ -2193,7 +2198,11 @@ func atWatch(label string, proc clientProc) (stop func()) {
 			case <-quit:
 				return
 			case <-t.C:
-				if h := atCtlPoll(label); h != 0 {
+				h := atCtlPoll(label)
+				if h == 0 && atKeys {
+					h = atKeyPoll()
+				}
+				if h != 0 {
 					atCtlHit.Store(h)
 					_ = proc.Kill()
 					return
@@ -2202,6 +2211,29 @@ func atWatch(label string, proc clientProc) (stop func()) {
 		}
 	}()
 	return func() { close(quit); <-done }
+}
+
+// atKeys: the console's own skip and stop keys while a probe runs (field report 2026-12-04: no way to skip or end
+// a carrier test). s skips the carrier being tested; q stops and ranks what was measured so far.
+var atKeys bool
+
+// atKeysTTY lets a non-interactive run started from the console (the pairing link's test) use the keys too.
+var atKeysTTY bool
+
+// atKeyPoll reads the keys typed since the last poll without waiting.
+func atKeyPoll() int32 {
+	for {
+		b, ok, _ := keyByteTimeout(time.Millisecond)
+		if !ok {
+			return 0
+		}
+		switch b {
+		case 's', 'S':
+			return atCtlSkip
+		case 'q', 'Q': // not Enter (pressed while waiting) and not Esc (arrow keys start with it)
+			return atCtlStop
+		}
+	}
 }
 
 // atNowEmit names the probe that starts now, for the panel's "testing ..." row and its skip button.

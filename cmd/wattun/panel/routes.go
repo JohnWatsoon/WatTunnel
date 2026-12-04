@@ -139,6 +139,7 @@ var routes = []route{
 	{"POST", "settings/2fa/enable", tierRead, 0, (*Server).api2FAEnableR},
 	{"POST", "settings/2fa/disable", tierRead, 0, (*Server).api2FADisableR},
 	{"POST", "settings/password", tierRead, 0, (*Server).apiPasswordR},
+	{"POST", "settings/username", tierRead, 0, (*Server).apiUsernameR},
 }
 
 // match reports whether PATH fits PATTERN and returns the * segments.
