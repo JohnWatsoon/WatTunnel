@@ -1205,3 +1205,13 @@ dialog#dlg.nt{width:min(720px,calc(100vw - 32px))}
   #dSet>.ogrp{break-inside:avoid;margin:0 0 16px}
   .dset{margin-top:32px}
 }
+/* tunnel tiles in one ink: the state lives in the pill, so the tile's own text, sparkline and edge stay neutral;
+   a tunnel that is not moving traffic drops the empty graph and figures instead of showing a void */
+.tile.p-up,.tile.p-slow,.tile.p-down,.tile.p-off{color:var(--fg);background:var(--card)}
+.tile.p-up:hover,.tile.p-slow:hover,.tile.p-down:hover,.tile.p-off:hover{background:var(--hov2)}
+.tile:before{display:none}
+.tile{box-shadow:inset 0 0 0 1px rgba(var(--hi),.05)}
+.tile.p-down .t-spark,.tile.p-off .t-spark,.tile.p-down .t-meta,.tile.p-off .t-meta{display:none}
+.tile .t-line.on{background:repeating-linear-gradient(90deg,rgba(var(--hi),.28) 0 4px,transparent 4px 8px)}
+.tile .t-line.on b{background:var(--fg);box-shadow:0 0 8px rgba(var(--hi),.6)}
+.tile .t-rate .lab{color:var(--mut)}
