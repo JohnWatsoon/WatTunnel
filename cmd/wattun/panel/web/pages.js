@@ -758,8 +758,8 @@ function renderKharejPage(still){
   if(!kh.length){const e=el('section','card empty-hero');e.append(el('div','eh-t','No exit server is paired with this one.'),el('p','note','On the exit server run '+(S.cli||'wattun')+' and press t, or open its panel: it shows the pairing token. Then press Add the exit server here and paste it.'));v.appendChild(e);return}
   const g=el('div','kgrid');
   kh.forEach((k,i)=>{
-    const c=el('section','card ksrv'+(k.online?'':' off'));c.style.animationDelay=(0.1+i*0.08)+'s';c.dataset.host=k.host;
-    const top=el('div','k-top');top.appendChild(pill(k.online?'p-up':'p-down',k.online?'online':'unreachable'));
+    const re=P.kReconn(k);const c=el('section','card ksrv'+(k.online||re?'':' off'));c.style.animationDelay=(0.1+i*0.08)+'s';c.dataset.host=k.host;
+    const top=el('div','k-top');top.appendChild(pill(k.online?'p-up':re?'p-slow':'p-down',k.online?'online':re?'reconnecting':'unreachable'));
     if(k.version){const vc=el('span','chip n','v'+k.version);top.appendChild(vc);if(latest&&newer(latest,k.version))top.appendChild(el('span','chip upd','v'+latest+' is out'))}
     top.appendChild(el('span','grow'));if(k.res&&k.res.uptime_s)top.appendChild(el('span','lab','up '+P.fmtDur(k.res.uptime_s)));
     if(k.caps)top.title='This pairing may: '+TIERS.slice(0,TIERS.indexOf(k.caps)+1).join(', ');c.appendChild(top);
@@ -772,7 +772,7 @@ function renderKharejPage(still){
     if(k.online&&k.res){const r=k.res,ar=el('div','arcs sm');ar.append(arc('load · '+r.cpus+(r.cpus===1?' core':' cores'),r.cpus?Math.min(100,r.load1/r.cpus*100):0,r.load1.toFixed(2),85),arc('memory',r.mem_pct,r.mem_pct.toFixed(0)+'%',90),arc('disk',r.disk_pct,r.disk_pct.toFixed(0)+'%',90));c.appendChild(ar)}
     // the tunnels here that lead to it (the pairing link stays out of sight: it is not a tunnel to manage)
     const via=el('div','k-via');const mine=k.via.filter(n=>n!==k.link);if(mine.length)via.appendChild(el('span','lab','tunnels here'));mine.forEach(n=>{const b=el('button','pchip lnk',n);b.type='button';b.onclick=()=>P.openDrawer(n);via.appendChild(b)});
-    if(!k.online&&k.error)via.appendChild(el('span','lab bad',k.error));if(k.seen)via.appendChild(el('span','lab grow r','seen '+when(k.seen)));c.appendChild(via);
+    if(re)via.appendChild(el('span','lab','Management channel reconnecting by itself; the tunnels keep forwarding.'));else if(!k.online&&k.error)via.appendChild(el('span','lab bad',k.error));if(k.seen)via.appendChild(el('span','lab grow r','seen '+when(k.seen)));c.appendChild(via);
     const list=el('div','k-tuns');
     (k.tunnels||[]).forEach(rt=>{const row=el('div','ktr');const ok=rt.health==='ok',act2=rt.state==='active';
       row.append(el('i','kdot '+(ok?'ok':act2?'bad':'off')),el('span','kt-n',rt.name),el('span','chip',rt.carrier||'–'),el('span','kt-p n',rt.ports||''),el('span','lab kt-s',ok?'up':act2?(rt.health||'no link'):'stopped'));

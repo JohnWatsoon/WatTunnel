@@ -326,8 +326,11 @@ async function loadOverview(){
 const preTitle=document.title;
 function brand(m){if(!m.product)return;$('#brand').textContent=m.product;document.title=m.product;const g=$('#gh');g.href=m.repo;g.setAttribute('aria-label',m.product+' on GitHub');g.title='Project page';g.hidden=false}
 function newer(a,b){const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<Math.max(x.length,y.length);i++){if((x[i]||0)!==(y[i]||0))return (x[i]||0)>(y[i]||0)}return false}
+// the management channel lost its hello (an exit server restarting or before 4.1.2): it retries by itself and
+// the tunnels keep forwarding, so this is not "unreachable"
+const kReconn=k=>!k.online&&/pairing hello/.test(k.error||'');
 function sideBar(ov){
-  const down=ov.tunnels.filter(t=>statusOf(t)[0]==='p-down').length,off=ov.kharej.filter(k=>!k.online).length;
+  const down=ov.tunnels.filter(t=>statusOf(t)[0]==='p-down').length,off=ov.kharej.filter(k=>!k.online&&!kReconn(k)).length;
   const ct=$('#cTun');ct.textContent=ov.tunnels.length||'';ct.className='cnt n'+(down?' bad':'');ct.title=down?down+' down':'';
   const ck=$('#cKh');ck.textContent=ov.kharej.length||'';ck.className='cnt n'+(off?' bad':'');ck.title=off?off+' unreachable':'';
   const L=ov.latest,behind=L?[ov.host.version,...ov.kharej.filter(k=>k.online).map(k=>k.version)].filter(v=>v&&newer(L,v)).length:0;
@@ -474,8 +477,8 @@ function khCard(k){
   const c=el('div','kh');
   // paired is not a tunnel: a link alone forwards no port (field report 2026-12-04, "connected but nothing works")
   const bare=k.online&&!k.via.some(v=>v!==k.link);
-  const top=el('div','khtop');const p=el('span','pill '+(bare?'p-slow':k.online?'p-up':'p-down'));p.append(el('i'),bare?'paired, no tunnel yet':k.online?'online':'unreachable');top.appendChild(p);
-  top.appendChild(el('span','lab',k.online?(k.version?'v'+k.version:'')+(k.caps?' · '+k.caps:''):(k.error||'')));c.appendChild(top);
+  const re=kReconn(k);const top=el('div','khtop');const p=el('span','pill '+(bare||re?'p-slow':k.online?'p-up':'p-down'));p.append(el('i'),bare?'paired, no tunnel yet':re?'reconnecting':k.online?'online':'unreachable');top.appendChild(p);
+  top.appendChild(el('span','lab',k.online?(k.version?'v'+k.version:'')+(k.caps?' · '+k.caps:''):re?'tunnels unaffected':(k.error||'')));c.appendChild(top);
   const fl=flaps(k,'',20,0.05);c.appendChild(fl);
   c.appendChild(el('div','lab',(fl.dataset.city?k.host+' · ':'')+'through '+k.via.map(n=>n===k.link?'pairing link':n).join(', ')));
   const ul=el('ul','rtl');(k.tunnels||[]).forEach(t=>{const li=el('li');li.appendChild(el('span',null,t.name));const p=el('span','pill '+(t.health==='ok'?'p-up':t.state==='active'?'p-down':'p-off'));p.append(el('i'),t.health==='ok'?'up':t.state==='active'?'no link':'stopped');li.appendChild(p);ul.appendChild(li)});
@@ -814,7 +817,7 @@ function dust(n){
       x.globalAlpha=a*.85;x.fillRect(p.x+p.vx*k/16,p.y+p.vy*k/16-k*k/90000,p.s,p.s)}
     if(t>220&&n.isConnected)n.remove();
     if(live&&t<1600)requestAnimationFrame(f);else cv.remove()})(t0)}
-window.PANEL={dust,api,el,$,S,busy,ico,dm,dd,DM_KINDS,newer,placeInd,flaps,render,loadOverview,fmtBytes,fmtDur,fmtRate,mb,openDrawer,closeDrawer,VIEWS,setView,statusOf,sparkCells,gaugeArc:null};
+window.PANEL={kReconn,dust,api,el,$,S,busy,ico,dm,dd,DM_KINDS,newer,placeInd,flaps,render,loadOverview,fmtBytes,fmtDur,fmtRate,mb,openDrawer,closeDrawer,VIEWS,setView,statusOf,sparkCells,gaugeArc:null};
 
 /* ---------- boot ---------- */
 markDots();
