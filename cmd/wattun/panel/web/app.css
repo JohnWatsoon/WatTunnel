@@ -1043,3 +1043,26 @@ td.ta .btn{margin-left:4px;--h:30px}
 .jc-row.fail .jc-why{grid-column:3/6}
 .jc-row.off{opacity:.38;cursor:not-allowed}
 @media (max-width:640px){.jc-row,.jc-row.pickable{grid-template-columns:22px 1fr auto}.jc-row.pickable{grid-template-columns:16px 22px 1fr auto}.jc-row.fail .jc-why{grid-column:2/4}}
+
+/* drawer bonding 4.1.2: mode cards with a dot picture of how traffic spreads, legs with share or role */
+.bd-hd{display:flex;justify-content:space-between;align-items:baseline}
+.bmodes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:8px}
+.bmode{display:flex;gap:12px;align-items:center;background:var(--card);border:0;border-radius:14px;padding:12px;text-align:left;color:var(--fg);cursor:pointer;font:inherit;transition:background .2s,box-shadow .25s}
+.bmode:hover{background:var(--hov2)}
+.bmode.on{box-shadow:inset 0 0 0 1px var(--green);cursor:default}
+.bm-t{display:flex;flex-direction:column;gap:3px;min-width:0}.bm-t b{font-weight:500;font-size:13px}
+.bpic{display:flex;flex-direction:column;gap:3px;flex:none}
+.bp-l{display:flex;gap:3px}.bp-l i{width:5px;height:5px;border-radius:50%;background:var(--track);transition:background .3s}
+.bp-l i.on{background:var(--dot)}.bmode.on .bp-l i.on,.bmode:hover .bp-l i.on{background:var(--fg)}.bmode.on .bp-l i.g{background:var(--green)}
+.leg{grid-template-columns:minmax(90px,150px) minmax(0,1fr) auto auto;transition:box-shadow .3s,opacity .3s}
+.leg-n{display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.leg.act{box-shadow:inset 0 0 0 1px var(--green)}
+.leg.down .leg-n{color:var(--mut)}.lab.bad{color:var(--down-fg)}
+.leg-s{display:flex;align-items:center;gap:10px;min-width:0}
+.leg-bar{display:flex;gap:3px}.leg-bar i{width:6px;height:6px;border-radius:50%;background:var(--track);transition:background .4s}.leg-bar i.on{background:var(--blue)}
+.leg-role{padding:0 9px;background:var(--track);color:var(--mut)}.leg-role.on{background:var(--up-bg);color:var(--up-fg)}
+.leg-q{white-space:nowrap}
+.bd-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}
+@media (max-width:640px){.bmodes{grid-template-columns:minmax(0,1fr)}}
+.leg{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"n b" "s q";row-gap:6px;padding:10px 12px}
+.leg>.leg-n{grid-area:n}.leg>.btn{grid-area:b}.leg>.leg-s{grid-area:s}.leg>.leg-q{grid-area:q;text-align:right}

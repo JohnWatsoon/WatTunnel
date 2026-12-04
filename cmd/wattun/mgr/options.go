@@ -116,6 +116,13 @@ func TunnelOptions(n string) []Option {
 	add(r == "Iran", Option{Key: "bind", Label: "Listen on", Group: g, Help: "Which of this server's addresses the forwarded ports accept users on.",
 		Choices: []OptChoice{{Value: "", Label: "every IPv4 address", Hint: "0.0.0.0"}, {Value: "::", Label: "IPv4 and IPv6"}, {Value: "127.0.0.1", Label: "this server only"}},
 		Custom:  &OptRange{IP: true}})
+	adaptive := strings.Contains(cr, "+") && Cfg(n, "bond-mode") == "adaptive" && binVerOK("4.1.2")
+	add(adaptive, Option{Key: "bond-switch-after", Label: "Switch after", Group: "Bonding",
+		Help:    "How long another leg must stay clearly better before this side moves its traffic there. A dead leg fails over at once.",
+		Choices: []OptChoice{{Value: "", Label: "5 min"}, {Value: "1m", Label: "1 min"}, {Value: "15m", Label: "15 min"}, {Value: "1h", Label: "1 h"}}})
+	add(adaptive, Option{Key: "bond-cooldown", Label: "Calm time", Group: "Bonding",
+		Help:    "The shortest time between two switches, so the tunnel never flaps between legs.",
+		Choices: []OptChoice{{Value: "", Label: "30 min"}, {Value: "5m", Label: "5 min"}, {Value: "2h", Label: "2 h"}, {Value: "6h", Label: "6 h"}}})
 	add(k33, Option{Key: "state-save", Label: "Save counters every", Group: g, Help: "How often traffic totals and quotas are written to disk. They are always written at shutdown.",
 		Choices: []OptChoice{{Value: "", Label: "30 s"}, {Value: "10", Label: "10 s"}, {Value: "60", Label: "1 min"}, {Value: "300", Label: "5 min"}, {Value: "0", Label: "shutdown only"}}})
 	return out

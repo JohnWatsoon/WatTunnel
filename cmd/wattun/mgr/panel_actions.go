@@ -344,7 +344,14 @@ type PathInfo struct {
 // BondPaths: the bond mode and the live legs of a tunnel (no legs when it is stopped or has one carrier).
 func BondPaths(n string) (mode string, out []PathInfo) {
 	for _, c := range tinfo(n).Cars {
-		out = append(out, PathInfo{Name: c.Name, RTT: c.RTT, Loss: c.Loss, Share: c.Share, Alive: c.Alive == "true", Muted: c.Muted == "true"})
+		// /stats gives share and loss as fractions; the panel shows percent
+		pct := func(v string, prec int) string {
+			if v == "" {
+				return ""
+			}
+			return strconv.FormatFloat(parseF(v)*100, 'f', prec, 64)
+		}
+		out = append(out, PathInfo{Name: c.Name, RTT: c.RTT, Loss: pct(c.Loss, 1), Share: pct(c.Share, 0), Alive: c.Alive == "true", Muted: c.Muted == "true"})
 	}
 	return orStr(Cfg(n, "bond-mode"), "balanced"), out
 }

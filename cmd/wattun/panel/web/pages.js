@@ -505,20 +505,41 @@ P.onDrawer=async(name,t)=>{
   const r=await api('tunnels/'+enc(name)+'/ports').catch(()=>null);
   if(S.drawer===name&&r&&r.ok){PORTS[name]=r.j.ports;renderDrawerPorts(name,r.j.ports)}
 };
-// Bonding: the mode and every leg of a '+'-bond, live from /stats; mute takes a leg out without a restart
+// Bonding: the mode as four cards with a small picture of how traffic spreads, then every leg live from /stats.
+// balanced splits by capacity (share %); active-backup and adaptive ride one leg (active / standby); replicate sends
+// datagrams on every leg. Mute takes a leg out without a restart.
+const BOND_MODES=[['balanced','Balanced','spreads traffic by each leg\'s capacity','fast: every leg carries'],
+  ['adaptive','Adaptive','rides the best leg, moves only when another stays better','calm: low latency, no flapping'],
+  ['active-backup','Backup','one leg, the next only when it fails','simple: the first leg first'],
+  ['replicate','Replicate','every datagram on every leg','for games and calls: costs bandwidth']];
+function bondPic(m){const g=el('span','bpic');[0,1,2].forEach(i=>{const r=el('span','bp-l');for(let j=0;j<5;j++){const d=el('i');
+    const on=m==='balanced'?j<(i===0?5:i===1?3:2):m==='replicate'?true:i===0;if(on)d.className=m==='adaptive'&&i===0?'on g':'on';r.appendChild(d)}g.appendChild(r)});return g}
 async function bondBlock(a,name){
-  const g=el('div','agrp bondg');g.appendChild(el('div','lab','Bonding'));a.appendChild(g);
-  const seg=el('div','seg');const legs=el('div','legs');g.append(seg,legs);
+  const g=el('div','agrp bondg');const hd=el('div','bd-hd');hd.append(el('div','lab','Bonding'),el('span','lab bd-sum',''));g.appendChild(hd);a.appendChild(g);
+  const seg=el('div','bmodes');const legs=el('div','legs');const foot=el('div','bd-foot');g.append(seg,legs,foot);
   const r=await api('tunnels/'+enc(name)+'/paths').catch(()=>null);if(!r||!r.ok||S.drawer!==name)return;
-  [['balanced','balanced','split by path capacity'],['active-backup','active-backup','one path, the next on failure'],['replicate','replicate','datagrams on every path'],['adaptive','adaptive','the best path, switches slowly']].forEach(([m,l,h])=>{
-    const b=el('button','seg-b'+(r.j.mode===m?' on':''));b.type='button';b.append(el('b',null,l),el('span','lab',h));
-    if(r.j.mode!==m)b.onclick=()=>act('tunnels/'+enc(name)+'/bond-mode',{body:{mode:m},title:'Bond mode: '+l,confirm:name+' restarts with the new mode; open connections drop.'}).then(x=>{if(x)setTimeout(()=>P.openDrawer(name),4000)});
+  const mode=r.j.mode||'balanced';
+  BOND_MODES.forEach(([m,l,h,why])=>{
+    const b=el('button','bmode'+(mode===m?' on':''));b.type='button';const tx=el('span','bm-t');tx.append(el('b',null,l),el('span','lab',h));b.append(bondPic(m),tx);b.title=why;
+    if(mode!==m)b.onclick=()=>act('tunnels/'+enc(name)+'/bond-mode',{body:{mode:m},title:'Bond mode: '+l,confirm:l+' '+h+' ('+why+'). '+name+' restarts with it; open connections drop for a few seconds.',ok:'Switch to '+l}).then(x=>{if(x)setTimeout(()=>P.openDrawer(name),4000)});
     seg.appendChild(b)});
-  if(!r.j.paths.length){legs.appendChild(el('div','empty','No path data: the tunnel is stopped.'));return}
-  r.j.paths.forEach(p=>{const row=el('div','leg'+(p.muted?' muted':p.alive?'':' down'));
-    row.append(el('i','kdot '+(p.muted?'off':p.alive?'ok':'bad')),el('span','leg-n',p.name),el('span','lab n',p.muted?'muted':p.alive?(p.share?p.share+' % of traffic':'up')+(p.rtt?' · '+p.rtt+' ms':''):'down'));
-    row.appendChild(btn(p.muted?'Unmute':'Mute','sec sm',()=>act('tunnels/'+enc(name)+'/mute',{body:{path:p.name,mute:!p.muted}}).then(x=>{if(x)setTimeout(()=>P.openDrawer(name),2500)})));
+  const ps=r.j.paths||[];
+  if(!ps.length){legs.appendChild(el('div','empty','No live leg data: the tunnel is stopped.'));return}
+  const one=mode==='adaptive'||mode==='active-backup';const up=ps.filter(p=>p.alive&&!p.muted).length;
+  hd.lastChild.textContent=up+' of '+ps.length+' legs up';
+  ps.forEach(p=>{const sh=+(p.share||0);const active=one&&p.alive&&!p.muted&&sh>0;
+    const row=el('div','leg'+(p.muted?' muted':p.alive?'':' down')+(active?' act':''));
+    const nm=el('span','leg-n');nm.append(el('i','kdot '+(p.muted?'off':p.alive?'ok':'bad')),document.createTextNode(p.name));
+    const st=el('span','leg-s');
+    if(p.muted)st.append(el('span','lab','muted: no traffic'));
+    else if(!p.alive)st.append(el('span','lab bad','down'));
+    else if(one)st.append(el('span','chip leg-role'+(active?' on':''),active?'active':'standby'));
+    else{const bar=el('span','leg-bar');const B=10,on=Math.round(Math.min(100,sh)/100*B);for(let i=0;i<B;i++)bar.appendChild(el('i',i<on?'on':''));st.append(bar,el('span','lab n',(mode==='replicate'?'copy':sh+' %')))}
+    const nums=el('span','lab n leg-q',p.alive&&!p.muted?[p.rtt?p.rtt+' ms':'',p.loss&&+p.loss>0?p.loss+' % loss':''].filter(Boolean).join(' · '):'');
+    row.append(nm,st,nums,btn(p.muted?'Unmute':'Mute','sec sm',()=>act('tunnels/'+enc(name)+'/mute',{body:{path:p.name,mute:!p.muted}}).then(x=>{if(x){toast(p.name+(p.muted?' carries traffic again':' muted'));setTimeout(()=>P.openDrawer(name),2500)}})));
     legs.appendChild(row)});
+  foot.append(el('span','lab',up<ps.length?'A leg that comes back joins again by itself.':mode==='adaptive'?'Adaptive switches after a leg is 20 % better for '+'5 min by default; set it under Bonding in the settings below.':'Every leg carries traffic; one that drops is skipped at once.'),
+    btn('Test the legs again','sec sm',()=>act('tunnels/'+enc(name)+'/tool',{body:{op:'bondretest'},title:'Re-test the legs of '+name,confirm:'Tests every leg again plus the ones that failed before, and adds back one that works.',ok:'Start'})));
 }
 // Change carrier: the tunnel's last carrier test with the same picker, plus Test again (re-test merged in, 4.0.12)
 const retest=name=>act('tunnels/'+enc(name)+'/retest',{confirm:'Tests every carrier again. The tunnel restarts if it switches; pick bond to join the best ones.',title:'Test the carriers of '+name,fields:[TESTF],ok:'Start the test'});
