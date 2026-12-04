@@ -230,7 +230,7 @@ func TestRebuildKharejTokenRepaste(t *testing.T) {
 	defer func() { P.Conf, envRandOpenPort, engineVer = oldConf, oldPick, oldVer }()
 	os.WriteFile(filepath.Join(dir, "k.key"), []byte("kk\n"), 0o600)
 	os.WriteFile(filepath.Join(dir, "other.token"), []byte(MakeToken("tcp", "203.0.113.9:443", "x", "", "", "", "", "", "")), 0o600)
-	conf := "# WatTunnel - Kharej (server). Kept by wattun-manager from auto tunnel 'k': the carrier Iran picked.\nmode: server\ncarrier: tcp\nlisten: 0.0.0.0:24555\nports:\n  - 8443\n"
+	conf := "# WatTunnel - the exit server (server). Kept by wattun-manager from auto tunnel 'k': the carrier entry server picked.\nmode: server\ncarrier: tcp\nlisten: 0.0.0.0:24555\nports:\n  - 8443\n"
 	os.WriteFile(filepath.Join(dir, "k.yml"), []byte(conf), 0o600)
 	if !rebuildKharejToken("k") {
 		t.Fatal("rebuild failed")

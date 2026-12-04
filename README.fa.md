@@ -84,7 +84,9 @@ WAT_CURL_PROXY=socks5h://127.0.0.1:1080 bash install.sh
 
 <div dir="rtl">
 
-**۲. سرور خارج.** دستور `wattun` را بزنید، بعد `n` (تونل جدید)، گزینه‌ی **Kharej** و نوع اتصال **Auto**. آخر کار یک توکن می‌گیرید:
+از نسخه‌ی ۴٫۱٫۲ منوها و پنل، سرورها را با کارشان نام می‌برند: سرور ایران «Entry server» (سرور ورودی، کاربران به آن وصل می‌شوند) و سرور خارج «Exit server» (سرور خروجی، ترافیک را به سرویس‌های خودش می‌رساند).
+
+**۲. سرور خارج.** دستور `wattun` را بزنید، بعد `n` (تونل جدید)، گزینه‌ی **Exit server** (سرور خروجی) و نوع اتصال **Auto**. آخر کار یک توکن می‌گیرید:
 
 </div>
 
@@ -94,7 +96,7 @@ wat1:aWNtcHwyMDMuMC4xMTMuMTB8a1E3...
 
 <div dir="rtl">
 
-**۳. سرور ایران.** `wattun` ← `n` ← **Iran** و توکن را paste کنید. منو همه‌ی روش‌های اتصال را تست می‌کند و سریع‌ترینِ سالم را پیشنهاد می‌دهد؛ Enter را بزنید. بعد پورت‌های سرویستان را وارد کنید، مثلاً `443, 8443:443, 53/udp`. `8443:443` یعنی کاربر به پورت ۸۴۴۳ سرور ایران وصل می‌شود و به پورت ۴۴۳ سرور خارج می‌رسد.
+**۳. سرور ایران.** `wattun` ← `n` ← **Entry server** (سرور ورودی) و توکن را paste کنید. منو همه‌ی روش‌های اتصال را تست می‌کند و سریع‌ترینِ سالم را پیشنهاد می‌دهد؛ Enter را بزنید. بعد پورت‌های سرویستان را وارد کنید، مثلاً `443, 8443:443, 53/udp`. `8443:443` یعنی کاربر به پورت ۸۴۴۳ سرور ایران وصل می‌شود و به پورت ۴۴۳ سرور خارج می‌رسد.
 
 </div>
 
@@ -103,7 +105,7 @@ wat1:aWNtcHwyMDMuMC4xMTMuMTB8a1E3...
   ✔ Starting wattun@iran
   ✔ CONNECTED (RTT 41.3 ms)
 
-  users ──► Iran :8443 ══ tcp ══► Kharej ──► 127.0.0.1:443
+  users ──► entry :8443 ══ tcp ══► exit ──► 127.0.0.1:443
 ```
 
 <div dir="rtl">
@@ -132,7 +134,7 @@ wat1:aWNtcHwyMDMuMC4xMTMuMTB8a1E3...
 wattun status          # one line per tunnel
 wattun test NAME       # connection doctor + speed test
 wattun ports NAME      # edit port mappings (applied live)
-wattun bundle          # build a signed offline archive on Kharej for Iran
+wattun bundle          # build a signed offline archive on the exit server for the entry server
 wattun update          # update the binary and the menu (or: wattun update --from FILE.tar.gz)
 ```
 

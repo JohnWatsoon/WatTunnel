@@ -59,7 +59,7 @@ func TestWizardIranAutoToken(t *testing.T) {
 	}
 	yml := string(ymlB)
 	for _, w := range []string{
-		"# WatTunnel - Iran (client). Created by wattun-manager.\n",
+		"# WatTunnel - the entry server (client). Created by wattun-manager.\n",
 		"mode: client\n",
 		"carrier: udp\n",
 		"peer: 203.0.113.10:4443\n",

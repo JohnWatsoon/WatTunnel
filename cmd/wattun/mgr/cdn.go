@@ -363,9 +363,9 @@ func cdnTune(car, peer, sni, path, key string, full bool) (int, error) {
 	if full && !atQuiet {
 		switch car {
 		case "wss":
-			Hint("grpc: not offered by this Kharej tunnel")
+			Hint("grpc: not offered by this exit tunnel")
 		case "grpc":
-			Hint("wss: not offered by this Kharej tunnel")
+			Hint("wss: not offered by this exit tunnel")
 		}
 	}
 	kd, err := atPrep(key)
@@ -507,7 +507,7 @@ func cdnTuneCmd(n string, full bool) bool {
 	}
 	car, peer, sni, path, key, ok := cdnLoad(n)
 	if !ok {
-		Err("'" + n + "' is not an Iran tunnel on a CDN carrier (ws, wss, h2, h2c, grpc) with a domain.")
+		Err("'" + n + "' is not an entry tunnel on a CDN carrier (ws, wss, h2, h2c, grpc) with a domain.")
 		return false
 	}
 	cur := cdnSettings(peer, Cfg(n, "fp"), Cfg(n, "ech"), Cfg(n, "tls-frag"))
@@ -524,7 +524,7 @@ func cdnTuneCmd(n string, full bool) bool {
 	if best < 0 {
 		fmt.Fprintln(Stdout)
 		Err("No CDN variant got a working link from this server. Nothing was changed.")
-		Hint("Check that the Kharej tunnel is running and the domain is proxied by Cloudflare.")
+		Hint("Check that the exit tunnel is running and the domain is proxied by Cloudflare.")
 		return false
 	}
 	atTable(Stdout, av, ar, atRank(av, ar, ""), atMB, atSecs)

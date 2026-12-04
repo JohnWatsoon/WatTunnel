@@ -199,7 +199,7 @@ func profileCmd(sub, name, tun string) bool {
 			return false
 		}
 		if Role(tun) != "Iran" || !IsPoolList(Cfg(tun, "carrier")) {
-			Err("'" + tun + "' is not an Iran tunnel on a pool carrier (tcp, tls, ws, wss, h2, h2c, grpc, alone or bonded); these keys are client-only.")
+			Err("'" + tun + "' is not an entry tunnel on a pool carrier (tcp, tls, ws, wss, h2, h2c, grpc, alone or bonded); these keys are client-only.")
 			return false
 		}
 		if !fileExists(profPath(name)) {

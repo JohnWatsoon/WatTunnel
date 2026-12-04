@@ -585,7 +585,7 @@ step_stage2_retrieve_payload() {
       fetch "$base/$NAME.sha256" "$TMP/sum" || { ERRMSG="could not download checksum file"; return 1; }
       DETAIL="release ${TAG:-latest} · $(human_size "$(stat -c %s "$TMP/wattun")")"
     else
-      ERRMSG="could not reach github.com (use an offline bundle via 'wattun bundle $ARCH' on Kharej, or set WAT_PROXY / WAT_CURL_PROXY)"
+      ERRMSG="could not reach github.com (use an offline bundle via 'wattun bundle $ARCH' on the exit server, or set WAT_PROXY / WAT_CURL_PROXY)"
       return 3
     fi
   fi
@@ -795,7 +795,7 @@ prompt_download_recovery() { # interactive recovery when GitHub is blocked
   hint "If GitHub is blocked on this server:"
   hint "  1. Enter a mirror or proxy URL (https://ghproxy.net/ or socks5h://127.0.0.1:1080)"
   hint "  2. Enter a path to an offline bundle (.tar.gz or directory)"
-  hint "  3. Press Enter to exit and build one on Kharej:"
+  hint "  3. Press Enter to exit and build one on the exit server:"
   hint "     wattun bundle $ARCH  &&  scp wattun-offline-$ARCH.tar.gz root@IRAN_IP:/root/"
   echo
   printf '  %s?%s Proxy, mirror, or bundle path %s[Enter to exit]%s: ' "$CYN" "$RST" "$GRY" "$RST"
@@ -886,13 +886,13 @@ if [ -n "${OLD:-}" ] && [ "$(printf '%s\n%s\n' "$OLD" 3.6.0 | sort -V | head -1)
   ok "Updated from $OLD: tunnels keep running as they were"
   case "$(upgrade_side)" in
     kharej)
-      hint "New: the Iran server can now watch, test and update this Kharej from its web panel."
-      hint "Nothing to paste: update Iran too, and its tunnels link this server by themselves."
-      hint "Only if a different Iran should manage it: wattun pair-token here, then wattun add-kharej there." ;;
+      hint "New: the entry server can now watch, test and update this exit server from its web panel."
+      hint "Nothing to paste: update the entry server too, and its tunnels link this server by themselves."
+      hint "Only if a different entry server should manage it: wattun pair-token here, then wattun add-kharej there." ;;
     iran|mixed)
       hint "New: a web panel for this server: wattun panel on"
-      hint "Update Kharej too (wattun-manager update there): your tunnels then link it by themselves, no token to paste." ;;
-    *) hint "New: a web panel (wattun panel on on the Iran server). Update both ends and the tunnels link Kharej by themselves." ;;
+      hint "Update the exit server too (wattun-manager update there): your tunnels then link it by themselves, no token to paste." ;;
+    *) hint "New: a web panel (wattun panel on on the entry server). Update both ends and the tunnels link the exit server by themselves." ;;
   esac
 fi
 

@@ -137,7 +137,7 @@ func scepterFetchDoc(cl ScepterClient) (scepterDoc, error) {
 		return scepterDoc{}, err
 	}
 	if res.Code != scepterCodeOK {
-		return scepterDoc{}, fmt.Errorf("Kharej did not send its state (code %d): %s", res.Code, scepterCodeHint(res.Code, res.Params))
+		return scepterDoc{}, fmt.Errorf("The exit server did not send its state (code %d): %s", res.Code, scepterCodeHint(res.Code, res.Params))
 	}
 	return scepterParseDoc(res.Params)
 }
@@ -279,7 +279,7 @@ func scepterRun(cl ScepterClient, cmd string, argsf func(baseSeq uint64, id stri
 		res, err := scepterCall(cl, cmd, argsf(cur, id))
 		if err != nil {
 			Warn("channel: " + err.Error())
-			if !Confirm("No answer from Kharej. Try again (it never runs twice)?", true) {
+			if !Confirm("No answer from the exit server. Try again (it never runs twice)?", true) {
 				return ScepterResult{}, false
 			}
 			continue // id unchanged: at-most-once
@@ -296,7 +296,7 @@ func scepterRun(cl ScepterClient, cmd string, argsf func(baseSeq uint64, id stri
 			Warn("could not refresh the state: " + derr.Error())
 			return res, true
 		}
-		if !Confirm("Kharej changed meanwhile. Try again on its current state?", true) {
+		if !Confirm("The exit server changed meanwhile. Try again on its current state?", true) {
 			return res, true
 		}
 		cur, id = fresh.StateSeq, scepterNewID()
@@ -349,11 +349,11 @@ func scepterFleet() {
 	for {
 		names := fleetPairs()
 		if len(names) == 0 {
-			Page("Kharej servers", "none paired yet")
+			Page("Exit servers", "none paired yet")
 			GradBand(Stdout, uiW())
 			fmt.Fprintln(Stdout)
-			Hint("On the Kharej server run wattun and press t: it shows the pairing token.")
-			if !Confirm("Add a Kharej now?", true) {
+			Hint("On the exit server run wattun and press t: it shows the pairing token.")
+			if !Confirm("Add an exit server now?", true) {
 				return
 			}
 			ClearScreen()
@@ -418,9 +418,9 @@ func scepterFleet() {
 		fetchAll() // fetched on entry and on r — never per tick (the loop used to
 		build()    // re-dial every pair every second while idle; round-2 finding)
 		head := func(w io.Writer) {
-			Title(w, "Kharej servers", fmt.Sprintf("%d paired", len(names)))
+			Title(w, "Exit servers", fmt.Sprintf("%d paired", len(names)))
 			GradBand(w, uiW())
-			hintLine(w, "One row per paired Kharej, live.")
+			hintLine(w, "One row per paired exit server, live.")
 			unreach := 0
 			for _, r := range rows {
 				if r.err != "" {
@@ -433,7 +433,7 @@ func scepterFleet() {
 			fmt.Fprintln(w)
 		}
 		for {
-			i, k := Choose(head, items, &sel, []string{"⏎", "open", "a", "add Kharej", "x", "remove", "r", "refresh", "esc", "back"}, time.Second)
+			i, k := Choose(head, items, &sel, []string{"⏎", "open", "a", "add exit server", "x", "remove", "r", "refresh", "esc", "back"}, time.Second)
 			switch {
 			case i >= 0:
 				scepterScreen(names[i])
@@ -476,7 +476,7 @@ func scepterFleet() {
 func scepterPairScreen(n string) {
 	cl, err := scepterDial(n)
 	if err != nil {
-		Page("Kharej server", n)
+		Page("Exit server", n)
 		GradBand(Stdout, uiW())
 		Warn(err.Error())
 		Hint("Check the tunnel's link (tunnel page, d), then open this screen again.")
@@ -490,7 +490,7 @@ func scepterPairScreen(n string) {
 	if h, e := cl.Call("scepter.hello", nil); e != nil {
 		helloErr = e.Error()
 	} else if h.Code != scepterCodeOK {
-		helloErr = fmt.Sprintf("Kharej refused this server (code %d)", h.Code)
+		helloErr = fmt.Sprintf("The exit server refused this server (code %d)", h.Code)
 	} else {
 		hello = h.Params
 	}
@@ -564,12 +564,12 @@ func scepterPairItems(doc scepterDoc, docErr string, caps ScepterCaps) ([]Item, 
 		items = append(items, Item{Label: r.Name, Desc: scepterRowDesc(r)})
 	}
 	if caps.Has(CapCreate) {
-		items = append(items, Item{Key: "n", Label: "New tunnel on Kharej and here", Desc: "makes both sides; no token to copy"})
+		items = append(items, Item{Key: "n", Label: "New tunnel on the exit server and here", Desc: "makes both sides; no token to copy"})
 	}
 	if caps.Has(CapManage) {
 		items = append(items,
-			Item{Key: "t", Label: "Test a carrier", Desc: "open a test port on Kharej, measure it from here, close it"},
-			Item{Key: "a", Label: "Find the best carrier", Desc: "rank what passes between this server and Kharej, apply one"},
+			Item{Key: "t", Label: "Test a carrier", Desc: "open a test port on the exit server, measure it from here, close it"},
+			Item{Key: "a", Label: "Find the best carrier", Desc: "rank what passes between this server and the exit server, apply one"},
 		)
 	}
 	// Handoff 4 R7: the raw views (state, recent changes, versions) live under Operations, Diagnostics
@@ -578,7 +578,7 @@ func scepterPairItems(doc scepterDoc, docErr string, caps ScepterCaps) ([]Item, 
 }
 
 func scepterPairHead(w io.Writer, n string, doc scepterDoc, docErr string, caps ScepterCaps, helloErr string, seq uint64, up int64) {
-	Title(w, n, "paired Kharej · access: "+orStr(capTier(caps), "none"))
+	Title(w, n, "paired exit server · access: "+orStr(capTier(caps), "none"))
 	GradBand(w, uiW())
 	if helloErr != "" {
 		warnLine(w, "no hello: "+helloErr)
@@ -589,13 +589,13 @@ func scepterPairHead(w io.Writer, n string, doc scepterDoc, docErr string, caps 
 		fmt.Fprintln(w)
 		return
 	}
-	fmt.Fprintln(w, "  "+kv("Kharej", fmt.Sprintf("wattun %s · up %s", orStr(doc.Ver, "?"), scepterUp(up))))
+	fmt.Fprintln(w, "  "+kv("Exit server", fmt.Sprintf("wattun %s · up %s", orStr(doc.Ver, "?"), scepterUp(up))))
 	fmt.Fprintln(w, "  "+kv("Pairing", orStr(doc.PairUUID, "?")+" · "+orStr(doc.PairCaps, "?")))
 	if len(doc.Tunnels) == 0 {
 		if caps.Has(CapCreate) {
-			hintLine(w, "No tunnels on this Kharej yet — pick 'Create a tunnel on Kharej' below.")
+			hintLine(w, "No tunnels on this exit server yet — pick 'Create a tunnel on the exit server' below.")
 		} else {
-			hintLine(w, "No tunnels on this Kharej yet; creating one needs the 'create' capability.")
+			hintLine(w, "No tunnels on this exit server yet; creating one needs the 'create' capability.")
 		}
 	}
 	fmt.Fprintln(w)
@@ -605,7 +605,7 @@ func scepterPairHead(w io.Writer, n string, doc scepterDoc, docErr string, caps 
 
 func scepterStateView(cl ScepterClient) {
 	fmt.Fprintln(Stdout)
-	Hint("What Kharej reports right now")
+	Hint("What the exit server reports right now")
 	doc, err := scepterFetchDoc(cl)
 	if err != nil {
 		Warn(err.Error())
@@ -625,7 +625,7 @@ func scepterStateView(cl ScepterClient) {
 
 func scepterHelloView(cl ScepterClient) {
 	fmt.Fprintln(Stdout)
-	Hint("Kharej's version and what this server may do there")
+	Hint("The exit server's version and what this server may do there")
 	res, err := cl.Call("scepter.hello", nil)
 	if err != nil {
 		Warn("channel: " + err.Error())
@@ -640,7 +640,7 @@ func scepterHelloView(cl ScepterClient) {
 
 func scepterEventsView(cl ScepterClient, since uint64) {
 	fmt.Fprintln(Stdout)
-	Hint("What happened on Kharej lately")
+	Hint("What happened on the exit server lately")
 	res, err := cl.Call("events.since", map[string]any{"seq": since})
 	if err != nil {
 		Warn("channel: " + err.Error())
@@ -797,7 +797,7 @@ func scepterRemoteNameSuggest(rows []scepterTunRow) string {
 func scepterAskParams(cr, listenDef, pathDef, sniDef string) (map[string]string, bool) {
 	params := map[string]string{}
 	if carrierWriteListen(cr) && listenDef != "-" { // "-": a reverse tunnel binds nothing on Kharej
-		if !AskOK("Listen port on Kharej (empty = carrier default)", listenDef, vPortOpt) {
+		if !AskOK("Listen port on the exit server (empty = carrier default)", listenDef, vPortOpt) {
 			return nil, false
 		}
 		if ReplyV != "" {
@@ -829,7 +829,7 @@ func scepterCreateParams(pair, cr, listenDef string) (map[string]string, bool) {
 	}
 	host := scepterPeerHost(pair)
 	if strings.Contains(cr, "+") || !IsRpool(cr) || host == "" {
-		Warn("This Kharej reaches this server only in reverse: pick one of tcp, tls, ws, wss, h2, h2c, grpc, udp.")
+		Warn("This exit server reaches this server only in reverse: pick one of tcp, tls, ws, wss, h2, h2c, grpc, udp.")
 		return nil, false
 	}
 	params, ok := scepterAskParams(cr, "-", p2RandPath(), "")
@@ -841,7 +841,7 @@ func scepterCreateParams(pair, cr, listenDef string) (map[string]string, bool) {
 	for def < 65000 && listenBlocked(proto, def) {
 		def++
 	}
-	if !AskOK("Port on this server that Kharej dials", strconv.Itoa(def), vPort) {
+	if !AskOK("Port on this server that exit server dials", strconv.Itoa(def), vPort) {
 		return nil, false
 	}
 	params["reverse"] = "true"
@@ -851,8 +851,8 @@ func scepterCreateParams(pair, cr, listenDef string) (map[string]string, bool) {
 
 func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 	baseSeq := base.StateSeq
-	Page("New tunnel on Kharej and here", n)
-	Hint("Kharej checks the request, starts the tunnel and answers; then this server")
+	Page("New tunnel on the exit server and here", n)
+	Hint("The exit server checks the request, starts the tunnel and answers; then this server")
 	Hint("sets up its own side of the tunnel, with no token to copy.")
 	fmt.Fprintln(Stdout)
 	name := scepterRemoteNameSuggest(base.Tunnels)
@@ -861,7 +861,7 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 	}
 	name = ReplyV
 	head := func(w io.Writer) {
-		Title(w, "New tunnel on Kharej and here", n)
+		Title(w, "New tunnel on the exit server and here", n)
 	}
 	// auto: Kharej opens every carrier it can and this server tests them, the same plan the panel creates; a
 	// reverse pair cannot, since Kharej dials one carrier back here
@@ -885,7 +885,7 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 	}
 	pstr := ReplyV
 	var sum wizSummary
-	sum.add("Name", name+" (on Kharej "+n+")")
+	sum.add("Name", name+" (on exit server "+n+")")
 	sum.add("Carrier", cr)
 	ks := make([]string, 0, len(params))
 	for k := range params {
@@ -898,7 +898,7 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 	sum.add("Ports", pstr)
 	Box(Stdout, "Summary", sum...)
 	fmt.Fprintln(Stdout)
-	if !Confirm("Create it on Kharej now?", true) {
+	if !Confirm("Create it on the exit server now?", true) {
 		Warn("Cancelled.")
 		return
 	}
@@ -911,7 +911,7 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 		}
 		switch res.Code {
 		case scepterCodeNameTaken:
-			if !AskOK("Tunnel name (that one is taken on Kharej)", scepterRemoteNameSuggest(base.Tunnels), vScepterName) {
+			if !AskOK("Tunnel name (that one is taken on the exit server)", scepterRemoteNameSuggest(base.Tunnels), vScepterName) {
 				return
 			}
 			name = ReplyV
@@ -923,10 +923,10 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 			// ports (and any shape params) stay. The old re-ask of the ports
 			// string resent the same listen and looped forever.
 			if !carrierWriteListen(cr) {
-				Warn("Kharej's own port for " + cr + " is busy — pick a different carrier or free the port there.")
+				Warn("The exit server's own port for " + cr + " is busy — pick a different carrier or free the port there.")
 				return
 			}
-			if !AskOK("Listen port on Kharej (that one is busy; empty = carrier default)", "", vPortOpt) {
+			if !AskOK("Listen port on the exit server (that one is busy; empty = carrier default)", "", vPortOpt) {
 				return
 			}
 			delete(params, "listen")
@@ -951,14 +951,14 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 		case scepterCodeBad:
 			// a rejected name or ports string: re-ask whichever it was
 			if _, isName := res.Params["name"]; isName {
-				if !AskOK("Tunnel name (Kharej refused it)", name, vScepterName) {
+				if !AskOK("Tunnel name (the exit server refused it)", name, vScepterName) {
 					return
 				}
 				name = ReplyV
 				continue
 			}
 			if _, isPorts := res.Params["ports"]; isPorts {
-				if !AskOK("Ports (Kharej refused them)", pstr, vScepterPorts) {
+				if !AskOK("Ports (the exit server refused them)", pstr, vScepterPorts) {
 					return
 				}
 				pstr = ReplyV
@@ -984,21 +984,21 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 // another server) or when this server cannot build one.
 func scepterShowCreated(pair string, p map[string]any, params map[string]string) {
 	name, _ := p["name"].(string)
-	Ok("Tunnel '" + orStr(name, "?") + "' created on Kharej.")
+	Ok("Tunnel '" + orStr(name, "?") + "' created on the exit server.")
 	if c, _ := p["carrier"].(string); c != "" {
 		Say("  " + kv("Carrier", c))
 	}
 	if _, moved := p["state"]; moved {
-		Hint("Kharej changed while the tunnel was being made; press r to refresh.")
+		Hint("The exit server changed while the tunnel was being made; press r to refresh.")
 	}
 	tok := scepterCreatedToken(pair, p, params)
 	if tok == "" {
-		Warn("This server cannot build the Iran side by itself (no single carrier port, or no Kharej address).")
-		Hint("Take the token from Kharej's console (Tunnels, show token) and paste it in New tunnel.")
+		Warn("This server cannot build the entry side by itself (no single carrier port, or no exit address).")
+		Hint("Take the token from the exit server's console (Tunnels, show token) and paste it in New tunnel.")
 		return
 	}
 	fmt.Fprintln(Stdout)
-	if Confirm("Set up this tunnel's Iran side on this server now?", true) {
+	if Confirm("Set up this tunnel's entry side on this server now?", true) {
 		local := name
 		if local == "" || fileExists(filepath.Join(P.Conf, local+".yml")) {
 			local = suggestName("iran")
@@ -1006,9 +1006,9 @@ func scepterShowCreated(pair string, p map[string]any, params map[string]string)
 		if wizardIranWith(tok, local) {
 			return
 		}
-		Warn("The Iran side was not set up.")
+		Warn("The entry side was not set up.")
 	}
-	if Confirm("Show the token (to set the Iran side up on another server)?", false) {
+	if Confirm("Show the token (to set the entry side up on another server)?", false) {
 		scepterShowToken(tok)
 	}
 }
@@ -1047,15 +1047,15 @@ func scepterTunnelPage(pair string, cl ScepterClient, caps ScepterCaps, name str
 	var cursor uint64
 	var stateSeq uint64
 	gone := func() bool {
-		Page("Kharej server", pair)
-		Warn("Tunnel '" + name + "' is no longer in the state document (deleted on Kharej?).")
+		Page("Exit server", pair)
+		Warn("Tunnel '" + name + "' is no longer in the state document (deleted on the exit server?).")
 		Pause()
 		return false
 	}
 	refresh := func() bool { // one state.get per action, never per tick
 		doc, err := scepterFetchDoc(cl)
 		if err != nil {
-			Page("Kharej server", pair)
+			Page("Exit server", pair)
 			Warn(err.Error())
 			Pause()
 			return false
@@ -1155,7 +1155,7 @@ func scepterTunnelItems(row scepterTunRow, caps ScepterCaps) []Item {
 	}
 	items := []Item{
 		{Key: "s", Label: "Stats", Desc: "live /stats numbers of the remote unit"},
-		{Key: "l", Label: "Logs", Desc: "the tunnel's last log lines on Kharej"},
+		{Key: "l", Label: "Logs", Desc: "the tunnel's last log lines on the exit server"},
 		{Key: "c", Label: "Carrier", Desc: "switch it on both sides (rolls back if the link fails)"},
 		{Key: "p", Label: "Ports", Desc: "edit the forwarded ports (restarts the unit)"},
 		{Key: "k", Label: "Config keys", Desc: "per-key prompts for the common keys (restarts the unit)"},
@@ -1168,24 +1168,24 @@ func scepterTunnelItems(row scepterTunRow, caps ScepterCaps) []Item {
 			Desc: "drop one leg of this bond (or bring it back)"})
 	}
 	items = append(items,
-		Item{Key: "t", Label: "Rotate key", Desc: "new key on Kharej; this server switches to it by itself"},
+		Item{Key: "t", Label: "Rotate key", Desc: "new key on the exit server; this server switches to it by itself"},
 		Item{Key: "r", Label: "Restart", Desc: "restart the remote unit (drops connections)"},
 		Item{Key: "u", Label: run, Desc: "start or stop the remote unit"},
-		Item{Key: "d", Label: RED + "Delete" + RST, Desc: "stop it; files move to .bak on Kharej (types the name)"},
+		Item{Key: "d", Label: RED + "Delete" + RST, Desc: "stop it; files move to .bak on the exit server (types the name)"},
 	)
 	return items
 }
 
 func scepterTunnelHead(w io.Writer, pair string, row scepterTunRow, cursor uint64, caps ScepterCaps) {
 	col, dot, txt := scepterStateCell(row)
-	Title(w, row.Name, "on Kharej "+pair+"  "+col+dot+" "+txt+RST)
+	Title(w, row.Name, "on exit server "+pair+"  "+col+dot+" "+txt+RST)
 	GradBand(w, uiW())
 	fmt.Fprintln(w, "  "+kv("Carrier", orStr(row.Carrier, "?")))
 	if row.Ports != "" {
 		fmt.Fprintln(w, "  "+kv("Ports", row.Ports))
 	}
 	if row.Metrics != "" {
-		fmt.Fprintln(w, "  "+kv("Metrics", row.Metrics+" (on Kharej)"))
+		fmt.Fprintln(w, "  "+kv("Metrics", row.Metrics+" (on exit server)"))
 	}
 	if !caps.Has(CapManage) {
 		// scepterTunnelItems returned an empty action list for this tier; say why
@@ -1319,7 +1319,7 @@ func scepterMiniChart(w io.Writer, name string) {
 
 func scepterTunnelStats(cl ScepterClient, name string) {
 	fmt.Fprintln(Stdout)
-	Hint("Live numbers of the tunnel on Kharej")
+	Hint("Live numbers of the tunnel on the exit server")
 	res, ok := scepterAct(cl, "tunnel.stats", map[string]any{"name": name})
 	if !ok {
 		return
@@ -1355,7 +1355,7 @@ func scepterTunnelStats(cl ScepterClient, name string) {
 // page, and says how many were cut.
 func scepterTunnelLogs(cl ScepterClient, name string) {
 	fmt.Fprintln(Stdout)
-	Hint("The tunnel's last log lines on Kharej")
+	Hint("The tunnel's last log lines on the exit server")
 	res, ok := scepterAct(cl, "tunnel.logs", map[string]any{"name": name, "tail": 100})
 	if !ok {
 		return
@@ -1384,7 +1384,7 @@ func scepterTunnelLogs(cl ScepterClient, name string) {
 func scepterRemotePorts(cl ScepterClient, name, cur string, baseSeq uint64) bool {
 	Page("Remote ports", name)
 	GradBand(Stdout, uiW())
-	Hint("The forwarded ports (the ports: allowlist). Kharej restarts the unit to")
+	Hint("The forwarded ports (the ports: allowlist). The exit server restarts the unit to")
 	Hint("apply; the previous config stays as NAME.yml.bak there.")
 	fmt.Fprintln(Stdout)
 	if !AskOK("Ports (e.g. 443, 8443:443/udp, 2000-2010)", cur, vScepterPorts) {
@@ -1399,7 +1399,7 @@ func scepterRemotePorts(cl ScepterClient, name, cur string, baseSeq uint64) bool
 	// only an OK gets the success line — an answered rejection was printed by
 	// scepterRun with its code and hint (round-3 finding)
 	if ok && res.Code == scepterCodeOK {
-		Ok("Ports applied on Kharej.")
+		Ok("Ports applied on the exit server.")
 	}
 	Pause()
 	return ok
@@ -1619,7 +1619,7 @@ func scepterKeyRows(car string, rev bool) []scepterKeyRow {
 			}
 			return scepterKeyPatch{set: map[string]string{"dns-listen": v}}, true
 		}},
-		{"6", "src-ip", "Source IP", "outbound source address (dialer side; typed — Kharej's NICs are not visible here)", func(string) (scepterKeyPatch, bool) {
+		{"6", "src-ip", "Source IP", "outbound source address (dialer side; typed — the exit server's NICs are not visible here)", func(string) (scepterKeyPatch, bool) {
 			if !AskOK("Source IPv4/IPv6 (off = the route picks)", "", vSrcIP) {
 				return scepterKeyPatch{}, false
 			}
@@ -1739,7 +1739,7 @@ func scepterRemoteKeyMenu(pair string, cl ScepterClient, name string, row scepte
 			items[i] = Item{Key: r.hk, Label: label, Desc: desc, Off: r.ask == nil}
 		}
 		head := func(w io.Writer) {
-			Title(w, "Settings of "+name, "on Kharej")
+			Title(w, "Settings of "+name, "on exit server")
 			GradBand(w, uiW())
 			hintLine(w, "The channel cannot read the remote values: a prompt starts at the engine's default,")
 			hintLine(w, "an unset word drops the key, and every edit restarts the remote unit (with rollback).")
@@ -1775,7 +1775,7 @@ func scepterRemoteKeyMenu(pair string, cl ScepterClient, name string, row scepte
 		}
 		if res.Code == scepterCodeOK {
 			changed = true
-			Ok("Key applied on Kharej — the unit restarts to apply.")
+			Ok("Key applied on the exit server — the unit restarts to apply.")
 			if doc, err := scepterFetchDoc(cl); err == nil {
 				baseSeq = doc.StateSeq // the next edit is built on the moved state
 			}
@@ -1839,10 +1839,10 @@ func scepterRemotePresetCatalog(cl ScepterClient, name string, baseSeq uint64, r
 		items[i] = Item{Label: r.Name, Desc: r.Desc}
 	}
 	head := func(w io.Writer) {
-		Title(w, "Preset", name+" · on Kharej")
+		Title(w, "Preset", name+" · on exit server")
 		GradBand(w, uiW())
 		hintLine(w, "The engine's own catalog, applied through the edit path (the unit")
-		hintLine(w, "restarts; one that refuses the new config rolls back on Kharej).")
+		hintLine(w, "restarts; one that refuses the new config rolls back on the exit server).")
 		fmt.Fprintln(w)
 	}
 	for {
@@ -1855,7 +1855,7 @@ func scepterRemotePresetCatalog(cl ScepterClient, name string, baseSeq uint64, r
 			return false
 		}
 		fmt.Fprintln(Stdout)
-		if !Confirm("Apply preset '"+rows[i].Name+"' on Kharej?", true) {
+		if !Confirm("Apply preset '"+rows[i].Name+"' on the exit server?", true) {
 			Warn("Cancelled.")
 			Pause()
 			return false
@@ -1868,7 +1868,7 @@ func scepterRemotePresetCatalog(cl ScepterClient, name string, baseSeq uint64, r
 		// only an OK gets the success line — an answered rejection was printed
 		// by scepterRun with its code and hint (round-3 finding)
 		if ok && res.Code == scepterCodeOK {
-			Ok("Preset '" + rows[i].Name + "' applied on Kharej.")
+			Ok("Preset '" + rows[i].Name + "' applied on the exit server.")
 		}
 		Pause()
 		return ok
@@ -1879,10 +1879,10 @@ func scepterRemotePresetCatalog(cl ScepterClient, name string, baseSeq uint64, r
 func scepterRemotePresetPlain(cl ScepterClient, name string, baseSeq uint64) bool {
 	Page("Remote preset", name)
 	GradBand(Stdout, uiW())
-	Hint("This Kharej has no preset list yet (update it to wattun 3.5.0), so the")
+	Hint("This exit server has no preset list yet (update it to wattun 3.5.0), so the")
 	Hint("built-in pair: stealth pads stream packets and sends idle filler while quiet;")
 	Hint("plain removes both again. Applied through the edit path, so a unit that refuses")
-	Hint("the new config rolls back on Kharej.")
+	Hint("the new config rolls back on the exit server.")
 	fmt.Fprintln(Stdout)
 	MenuLine(Stdout, "s", "stealth", "p", "plain", "0", "cancel")
 	fmt.Fprintf(Stdout, "  %s▸%s ", CYN, RST)
@@ -1909,7 +1909,7 @@ func scepterRemotePresetPlain(cl ScepterClient, name string, baseSeq uint64) boo
 	// only an OK gets the success line — an answered rejection was printed by
 	// scepterRun with its code and hint (round-3 finding)
 	if ok && res.Code == scepterCodeOK {
-		Ok("Preset '" + preset + "' applied on Kharej.")
+		Ok("Preset '" + preset + "' applied on the exit server.")
 	}
 	Pause()
 	return ok
@@ -1939,7 +1939,7 @@ func scepterRemoteLimits(cl ScepterClient, name string) bool {
 	fmt.Fprintln(Stdout)
 	_, ok := scepterAct(cl, "limits.set", map[string]any{"name": name, "limits": items})
 	if ok {
-		Ok(fmt.Sprintf("Limits applied on Kharej (%d item(s), hot-reloaded).", len(items)))
+		Ok(fmt.Sprintf("Limits applied on the exit server (%d item(s), hot-reloaded).", len(items)))
 	}
 	Pause()
 	return ok
@@ -1950,12 +1950,12 @@ func scepterRemoteLimits(cl ScepterClient, name string) bool {
 // at 0, so the confirm defaults to no.
 func scepterRemoteLimitsReset(cl ScepterClient, name string) bool {
 	fmt.Fprintln(Stdout)
-	if !Confirm("Reset every quota counter of '"+name+"' on Kharej? The ports keep their limits; the used amounts restart at 0.", false) {
+	if !Confirm("Reset every quota counter of '"+name+"' on the exit server? The ports keep their limits; the used amounts restart at 0.", false) {
 		return false
 	}
 	_, ok := scepterAct(cl, "limits.reset", map[string]any{"name": name})
 	if ok {
-		Ok("Quota counters reset on Kharej.")
+		Ok("Quota counters reset on the exit server.")
 	}
 	Pause()
 	return ok
@@ -2016,7 +2016,7 @@ func scepterRemoteMute(cl ScepterClient, name string, row scepterTunRow) bool {
 			if muted {
 				verb = "muted"
 			}
-			Ok("Leg " + leg + " " + verb + " on Kharej.")
+			Ok("Leg " + leg + " " + verb + " on the exit server.")
 			Pause()
 			return true
 		case k == "tick" || k == "move":
@@ -2046,10 +2046,10 @@ func scepterRemoteMute(cl ScepterClient, name string, row scepterTunRow) bool {
 // handed out instead of rewriting anything (round-3 finding: the old
 // `host == ""` arm rewrote any same-named tunnel silently).
 func scepterRemoteKeyrotate(pair string, cl ScepterClient, name string, baseSeq uint64) bool {
-	Page("Rotate key", name+" · on Kharej "+pair)
+	Page("Rotate key", name+" · on exit server "+pair)
 	GradBand(Stdout, uiW())
-	Warn("Kharej makes a new key and restarts the tunnel. This server switches to it")
-	Warn("by itself; any other Iran server on this tunnel needs the new token.")
+	Warn("The exit server makes a new key and restarts the tunnel. This server switches to it")
+	Warn("by itself; any other entry server on this tunnel needs the new token.")
 	fmt.Fprintln(Stdout)
 	if !Confirm("Rotate the key of '"+name+"' now?", false) {
 		Warn("Cancelled.")
@@ -2067,7 +2067,7 @@ func scepterRemoteKeyrotate(pair string, cl ScepterClient, name string, baseSeq 
 	}
 	tok, _ := res.Params["token"].(string)
 	if tok == "" {
-		Warn("Kharej answered OK but carried no token — read it on Kharej's console and paste it on the Iran side.")
+		Warn("The exit server answered OK but carried no token — read it on the exit server's console and paste it on the entry side.")
 		Pause()
 		return true
 	}
@@ -2075,8 +2075,8 @@ func scepterRemoteKeyrotate(pair string, cl ScepterClient, name string, baseSeq 
 	local := name
 	if !fileExists(filepath.Join(P.Conf, local+".yml")) || Role(local) != "Iran" ||
 		host == "" || scepterPeerHost(local) != host {
-		local = pickTunnel("Which local tunnel is '"+name+"'s Iran side?",
-			"it dials "+orStr(host, "this pair's Kharej")+" — its key and token are rewritten",
+		local = pickTunnel("Which local tunnel is '"+name+"'s entry side?",
+			"it dials "+orStr(host, "this pair's exit server")+" — its key and token are rewritten",
 			func(n string) bool { return Role(n) == "Iran" && host != "" && scepterPeerHost(n) == host })
 		if local == "" {
 			scepterTokenHandoff(name, tok)
@@ -2092,7 +2092,7 @@ func scepterRemoteKeyrotate(pair string, cl ScepterClient, name string, baseSeq 
 		// the rewrite merged the old token's field in (round-3 finding — the
 		// old line claimed it even with no old token at all)
 		if carried {
-			Ok("'" + local + "' here now uses the new key (Kharej management access kept).")
+			Ok("'" + local + "' here now uses the new key (the exit server management access kept).")
 		} else {
 			Ok("'" + local + "' here now uses the new key.")
 		}
@@ -2100,9 +2100,9 @@ func scepterRemoteKeyrotate(pair string, cl ScepterClient, name string, baseSeq 
 		if scepterRestartAndCheck(local) {
 			Ok(local + " is connected on the new key.")
 		} else {
-			Hint("Kharej is on the new key; " + local + " has not connected with it yet — check its tunnel page.")
+			Hint("The exit server is on the new key; " + local + " has not connected with it yet — check its tunnel page.")
 		}
-		if Confirm("Show the new token (for another Iran server on this tunnel)?", false) {
+		if Confirm("Show the new token (for another entry server on this tunnel)?", false) {
 			scepterShowToken(tok)
 		}
 	}
@@ -2119,7 +2119,7 @@ func scepterTokenHandoff(name, tok string) {
 	scepterShowToken(tok)
 	Hint("No local tunnel here serves '" + name + "' (matched by name AND the pair's")
 	Hint("host, or picked from the ones that do): the token goes to the tunnel's")
-	Hint("Iran side — paste it, or rewrite its key file with the token's key.")
+	Hint("The entry side — paste it, or rewrite its key file with the token's key.")
 	fmt.Fprintln(Stdout)
 	if !AskOK("Save the token to a file (empty = don't save)", "", func(s string) bool {
 		if s == "" {
@@ -2175,7 +2175,7 @@ func scepterRotateLocalToken(local, tok string) (bool, error) {
 // scepterShowToken prints a token the way p2ShowToken does (secret, one line).
 func scepterShowToken(tok string) {
 	fmt.Fprintln(Stdout)
-	fmt.Fprintf(Stdout, "  %sNew token for this tunnel's Iran side%s (contains the secret; share privately):\n", BOLD, RST)
+	fmt.Fprintf(Stdout, "  %sNew token for this tunnel's entry side%s (contains the secret; share privately):\n", BOLD, RST)
 	fmt.Fprintf(Stdout, "  %s%s%s\n", BOLD+YEL, tok, RST)
 }
 
@@ -2276,7 +2276,7 @@ var scepterStatusFetch = func(name string) string {
 		hello = h.Params
 	}
 	if v, _ := hello["ver"].(string); v != "" {
-		s := "Kharej " + v + " · " + orStr(scepterCapsOf(hello).Labels(), "?")
+		s := "Exit server " + v + " · " + orStr(scepterCapsOf(hello).Labels(), "?")
 		if seq := scepterU64(hello["state_seq"]); seq > 0 {
 			s += fmt.Sprintf(" · seq %d", seq)
 		}
@@ -2286,7 +2286,7 @@ var scepterStatusFetch = func(name string) string {
 	if err != nil {
 		return "pair unreachable: " + orStr(helloErr, "no answer")
 	}
-	return fmt.Sprintf("Kharej %s · seq %d", orStr(doc.Ver, "?"), doc.StateSeq)
+	return fmt.Sprintf("Exit server %s · seq %d", orStr(doc.Ver, "?"), doc.StateSeq)
 }
 
 // ScepterKharejView is the local tunnel page's "Kharej view →" jump (the
@@ -2301,10 +2301,10 @@ func ScepterKharejView(name string) bool {
 	}
 	cl, err := scepterDial(ch)
 	if err != nil {
-		Page("Kharej server", name)
+		Page("Exit server", name)
 		GradBand(Stdout, uiW())
 		Warn(err.Error())
-		Hint("Fix the pairing first (Kharej server, a); that screen lists every paired Kharej.")
+		Hint("Fix the pairing first (the exit server, a); that screen lists every paired exit server.")
 		Pause()
 		return false
 	}
@@ -2313,17 +2313,17 @@ func ScepterKharejView(name string) bool {
 	if h, e := cl.Call("scepter.hello", nil); e != nil {
 		helloErr = e.Error()
 	} else if h.Code != scepterCodeOK {
-		helloErr = fmt.Sprintf("Kharej refused this server (code %d)", h.Code)
+		helloErr = fmt.Sprintf("The exit server refused this server (code %d)", h.Code)
 	} else {
 		hello = h.Params
 	}
 	caps := scepterPairCaps(ch, hello, helloErr)
 	doc, derr := scepterFetchDoc(cl)
 	if derr != nil {
-		Page("Kharej server", name)
+		Page("Exit server", name)
 		GradBand(Stdout, uiW())
 		Warn(derr.Error())
-		Hint("Kharej did not answer; try again when the tunnel is connected.")
+		Hint("The exit server did not answer; try again when the tunnel is connected.")
 		Pause()
 		return false
 	}
@@ -2342,7 +2342,7 @@ func ScepterKharejView(name string) bool {
 // to yes; stop and restart drop connections, so they default to no.
 func scepterRemoteUnit(cl ScepterClient, name, action string) bool {
 	fmt.Fprintln(Stdout)
-	if !Confirm(strings.ToUpper(action[:1])+action[1:]+" '"+name+"' on Kharej?", action == "start") {
+	if !Confirm(strings.ToUpper(action[:1])+action[1:]+" '"+name+"' on the exit server?", action == "start") {
 		return false
 	}
 	res, ok := scepterAct(cl, "tunnel."+action, map[string]any{"name": name})
@@ -2360,7 +2360,7 @@ func scepterRemoteDelete(cl ScepterClient, name string) bool {
 	Page("Delete remote tunnel", name)
 	GradBand(Stdout, uiW()) // every screen carries the band (round-3 cosmetic)
 	fmt.Fprintln(Stdout)
-	Warn("The tunnel stops and its files move to .bak on Kharej (reversible there).")
+	Warn("The tunnel stops and its files move to .bak on the exit server (reversible there).")
 	fmt.Fprintln(Stdout)
 	if !AskOK("Type '"+name+"' to confirm", "", func(s string) bool {
 		if s != name {
@@ -2375,7 +2375,7 @@ func scepterRemoteDelete(cl ScepterClient, name string) bool {
 	res, ok := scepterAct(cl, "tunnel.delete", map[string]any{"name": name, "confirm": name})
 	if ok {
 		if b, _ := res.Params["backup"].(string); b != "" {
-			Ok("Deleted. Backup on Kharej: " + b)
+			Ok("Deleted. Backup on the exit server: " + b)
 		} else {
 			Ok("Deleted.")
 		}
@@ -2575,7 +2575,7 @@ func scepterNewBoth(pairs []string) {
 		sel := 0
 		ClearScreen()
 		for n = ""; n == ""; {
-			i, k := Choose(func(w io.Writer) { Title(w, "Which Kharej?", "the tunnel is made there and here") }, items, &sel, []string{"⏎", "choose", "esc", "back"}, 0)
+			i, k := Choose(func(w io.Writer) { Title(w, "Which exit server?", "the tunnel is made there and here") }, items, &sel, []string{"⏎", "choose", "esc", "back"}, 0)
 			if i >= 0 {
 				n = pairs[i]
 			} else if k == "esc" || k == "q" || k == "eof" {

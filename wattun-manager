@@ -607,6 +607,7 @@ cfg() { # name key -> first "key: value" of NAME.yml, quotes dropped. Pure bash:
   return 0
 }
 role()    { [ "$(cfg "$1" mode)" = server ] && echo Kharej || echo Iran; }
+role_label() { case $1 in Iran) echo Entry ;; Kharej) echo Exit ;; *) echo "$1" ;; esac; } # 4.1.2: what a role is called on screen
 stats()   { local m; m=$(cfg "$1" metrics); [ -n "$m" ] && curl -fs --noproxy '*' --max-time 2 "http://$m/stats"; }
 stats_flat() { # name : /stats?flat=1 (3.3.6), one key=value line per top-level value, for readers of aggregates only;
   # an older binary answers it with the JSON, and an empty answer falls back to one plain /stats: jget reads both forms
@@ -1014,7 +1015,7 @@ kreply_offer() {
   hint "Linux here also answers every tunnel packet with a full-size copy, doubling this server's ICMP upload."
   [ "$SANDBOX" = 1 ] && warn "Sandbox: this changes GLOBAL kernel settings (net.ipv4.icmp_ratemask |= 16385, icmp_ratelimit = 100) via $KREPLY_CONF; original values saved in $CONF/.kreply.orig."
   step "Limiting the kernel's ping replies (normal pings keep working)" kreply_apply \
-    && hint "Undo: remove $KREPLY_CONF and run: sysctl --system (it is also undone when the last reverse Iran tunnel is deleted)."
+    && hint "Undo: remove $KREPLY_CONF and run: sysctl --system (it is also undone when the last reverse the entry tunnel is deleted)."
   return 0
 }
 refresh_token() { # name [fortress] : keep NAME.token in step with NAME.yml — the allowed ports always, and for a bonded
@@ -1303,7 +1304,7 @@ scepter_kharej_only() { # F1-C (2026-11-22): pair/rotate/revoke write Kharej's S
   # cockpit. Refusing on an explicit Iran side only: side is saved at install/first tunnel, and an
   # undetermined side must not lock Kharej's first pairing out.
   [ "$(server_side)" = iran ] || return 0
-  err "This is the Kharej-side action; Iran's pairing is managed by the Go cockpit (wattun -pair-to)."
+  err "This is the exit-side action; the entry server's pairing is managed by the Go cockpit (wattun -pair-to)."
   return 1
 }
 scepter_pair() { # generate (or adopt a pasted watp1: line) and store the pairing; prints the line for Iran
@@ -1311,7 +1312,7 @@ scepter_pair() { # generate (or adopt a pasted watp1: line) and store the pairin
   scepter_kharej_only || return 1
   pairing_check_readable || return 1
   if pairing_active; then
-    confirm "A pairing already exists ($(pairing_get uuid)). Replace it? Iran must be given the new line." n || return 0
+    confirm "A pairing already exists ($(pairing_get uuid)). Replace it? The entry server must be given the new line." n || return 0
   fi
   ask "Paste a watp1: line (Enter = generate a fresh pairing here)" ""
   line=$REPLY_V
@@ -1327,7 +1328,7 @@ scepter_pair() { # generate (or adopt a pasted watp1: line) and store the pairin
   ok "Pairing stored ($uuid, caps $caps)."
   echo
   printf '  %s%s%s\n\n' "$BOLD$YEL" "$(make_pairing 1 "$uuid" "$key" "$caps")" "$RST"
-  hint "Give this watp1: line to Iran (pairs the cockpit; wattun 3.5.0 on both ends)."
+  hint "Give this watp1: line to the entry server (pairs the cockpit; wattun 3.5.0 on both ends)."
   return 0
 }
 scepter_rotate() { # [window_secs=86400] : new key; the window (default 24 h) is bookkeeping that reminds
@@ -1346,7 +1347,7 @@ scepter_rotate() { # [window_secs=86400] : new key; the window (default 24 h) is
   ok "Pairing key rotated; the engine switches to the new key within its poll interval."
   echo
   printf '  %s%s%s\n\n' "$BOLD$YEL" "$(make_pairing 1 "$uuid" "$nk" "$caps")" "$RST"
-  hint "Attach this new watp1: line on Iran NOW (rotation takes effect at the next store poll)."
+  hint "Attach this new watp1: line on the entry server NOW (rotation takes effect at the next store poll)."
   return 0
 }
 scepter_revoke() { # revoke = a tombstone (Handoff 4 R3): a deleted store would let a token-paired unit
@@ -1354,13 +1355,13 @@ scepter_revoke() { # revoke = a tombstone (Handoff 4 R3): a deleted store would 
   # Tunnels keep running (plan D3).
   local id tmp old
   scepter_kharej_only || return 1
-  pairing_revoked && { err "The pairing is already revoked (o = allow a new Iran)."; return 1; }
+  pairing_revoked && { err "The pairing is already revoked (o = allow a new entry server)."; return 1; }
   pairing_check_readable || return 1
   id=$(pairing_get uuid); [ -n "$id" ] || id=token
   if [ "$NONINTERACTIVE" = 1 ]; then
     [ "${NI_YES:-0}" = 1 ] || { err "scepter revoke without a terminal needs --yes"; return 1; }
   else
-    confirm "Revoke the pairing? No Iran can manage this server until you allow a new one; tunnels keep running." n || return 0
+    confirm "Revoke the pairing? No entry server can manage this server until you allow a new one; tunnels keep running." n || return 0
   fi
   pairing_audit pair_revoked "$id" || return 1
   mkdir -p "$CONF"
@@ -1373,16 +1374,16 @@ scepter_revoke() { # revoke = a tombstone (Handoff 4 R3): a deleted store would 
 }
 scepter_reopen() { # Handoff 4 R2: delete the store - the next Iran that connects with a pairing token pairs itself
   scepter_kharej_only || return 1
-  [ -f "$PAIR_STORE" ] || { hint "Nothing to do: no Iran is paired yet, the next one to connect pairs itself."; return 0; }
+  [ -f "$PAIR_STORE" ] || { hint "Nothing to do: no entry server is paired yet, the next one to connect pairs itself."; return 0; }
   pairing_check_readable || return 1
   if [ "$NONINTERACTIVE" = 1 ]; then
     [ "${NI_YES:-0}" = 1 ] || { err "scepter reopen without a terminal needs --yes"; return 1; }
   else
-    confirm "Allow a new Iran to pair? The current pairing ends; the next updated Iran tunnel that connects takes over." n || return 0
+    confirm "Allow a new entry server to pair? The current pairing ends; the next updated the entry tunnel that connects takes over." n || return 0
   fi
   pairing_audit pair_reopened "$(pairing_get uuid)" || return 1
   rm -f "$PAIR_STORE"
-  ok "Pairing open: the next updated Iran tunnel that connects to this server pairs itself."
+  ok "Pairing open: the next updated the entry tunnel that connects to this server pairs itself."
   return 0
 }
 scepter_menu() { # Kharej's local Scepter console: status, pair, rotate, revoke, audit tail.
@@ -1391,10 +1392,10 @@ scepter_menu() { # Kharej's local Scepter console: status, pair, rotate, revoke,
   local sd; sd=$(server_side)
   if [ "$sd" = iran ]; then
     while :; do
-      page "Pairing" "Iran · read-only"
+      page "Pairing" "Entry server · read-only"
       pairing_status
       echo
-      hint "Pairing is managed on Kharej; this server pairs by itself when its tunnel connects."
+      hint "Pairing is managed on the exit server; this server pairs by itself when its tunnel connects."
       menu_line a 'audit tail' 0 back
       key_read
       case "$KEY" in
@@ -1404,10 +1405,10 @@ scepter_menu() { # Kharej's local Scepter console: status, pair, rotate, revoke,
     done
   fi
   while :; do
-    page "Pairing" "which Iran manages this server"
+    page "Pairing" "which entry server manages this server"
     pairing_status
     echo
-    menu_line o 'allow a new Iran' x 'revoke' r rotate p 'pair by hand' a 'audit tail' 0 back
+    menu_line o 'allow a new entry server' x 'revoke' r rotate p 'pair by hand' a 'audit tail' 0 back
     key_read
     case "$KEY" in
       p|P) echo; scepter_pair; pause ;;
@@ -1822,7 +1823,7 @@ shaped_warn() { # carrier list : the wattun-internal warning (plus raw-tier and 
   warn "F19 $([ "$bond" = 1 ] && echo 'leg(s)' || echo carrier) '$1': wattun-internal shape between two 3.3.0 peers, NOT real $real."
   hint "Both ends must run wattun 3.3.0+ and pick the SAME carrier name; it does not talk to the real $real protocol."
   [ "$raw" = 1 ] && hint "Raw tier: IP protocol ${rawprotos# } on a raw socket, Linux + root/CAP_NET_RAW on both ends, no listen port, no reverse, one session. Allow that protocol in the cloud firewalls."
-  [ "$udp" = 1 ] && hint "UDP tier: Kharej listens on a random open UDP port (or --listen PORT; peer host:port). Open it in the Kharej cloud firewall."
+  [ "$udp" = 1 ] && hint "UDP tier: the exit server listens on a random open UDP port (or --listen PORT; peer host:port). Open it in the exit server cloud firewall."
   [ "$bond" = 1 ] && warn "3.3.0 refuses F19 shaped carriers in a '+'-bond; use a single shaped carrier instead."
   return 0
 }
@@ -1856,13 +1857,13 @@ rproto() { # transport of the carrier port, for firewall and busy-port checks
 rev_capable() { [ "$1" = icmp ] || is_rpool "$1"; }
 reverse_hint() { # [carrier]
   if [ "${1:-}" = udp ]; then
-    hint "Reverse: Kharej sends first and Iran only answers. For filters that punish flows Iran starts."
+    hint "Reverse: the exit server sends first and the entry server only answers. For filters that punish flows the entry server starts."
     hint "Set it on both sides (wattun 3.0.0+)."
   elif is_pool "${1:-}"; then
-    hint "Reverse: Kharej connects to Iran. For when Iran cannot reach Kharej's port, but Kharej can reach Iran."
+    hint "Reverse: the exit server connects to the entry server. For when the entry server cannot reach the exit server's port, but the exit server can reach the entry server."
     hint "Set it on both sides."
   else
-    hint "Reverse: Kharej pings Iran. For a one-way block where Iran cannot ping Kharej."
+    hint "Reverse: the exit server pings the entry server. For a one-way block where the entry server cannot ping the exit server."
     hint "Set it on both sides (wattun 2.0.0+)."
   fi
 }
@@ -2304,7 +2305,7 @@ tinfo() { # name -> TI_*  (state: up | degraded | down | standby | unknown | sto
     if [ "$(jget "$TI_RAW" alive)" = true ]; then TI_STATE=up
     else
       s=$(stats "$par") || s=$(stats "$par") || true
-      if [ "$(jget "$s" alive)" = true ]; then TI_STATE=standby; TI_WHY="not in use, Iran is connected through $par"
+      if [ "$(jget "$s" alive)" = true ]; then TI_STATE=standby; TI_WHY="not in use, the entry server is connected through $par"
       else TI_STATE=down; fi
     fi
   elif is_auto_kharej "$1"; then
@@ -2409,8 +2410,8 @@ tinfo() { # name -> TI_*  (state: up | degraded | down | standby | unknown | sto
     if [ "$on" = 1 ] && [ "$(jget "$TI_RAW" alive)" = true ]; then TI_STATE=up
     elif [ "$miss" = 1 ]; then TI_STATE=unknown; TI_WHY="$other stats did not answer, status not known"
     elif [ "$(jget "$s" alive)" != true ]; then TI_STATE=down
-    elif [ -n "$par" ]; then TI_STATE=standby; TI_WHY="not in use, Iran is connected through $par"
-    else TI_STATE=up; TI_RAW=$s; TI_WHY="Iran is connected through $other"; fi
+    elif [ -n "$par" ]; then TI_STATE=standby; TI_WHY="not in use, the entry server is connected through $par"
+    else TI_STATE=up; TI_RAW=$s; TI_WHY="The entry server is connected through $other"; fi
   fi
   TI_RTT=$(jget_flat "$TI_RAW" rtt_ms srtt_ms); TI_MIN_RTT=$(jget "$TI_RAW" min_rtt_ms); TI_LOSS=$(jget "$TI_RAW" loss_pct)
   TI_STREAMS=$(jget_flat "$TI_RAW" streams_total streams); TI_SESS=$(jget "$TI_RAW" sessions); TI_DGRAM_FLOWS=$(jget "$TI_RAW" dgram_flows)
@@ -2498,12 +2499,12 @@ dash_row() { # idx name
       car_display="${cr:0:8}"
     fi
     printf '  %s%s %-11s %-6s %s%s %-8s%s %5s  %s\n' \
-      "$(key_label "$i")" "$idx_pad" "${n:0:11}" "$r" "$SC_COL" "$SC_DOT" "$SC_TXT" "$RST" "$rtt" "$car_display"
+      "$(key_label "$i")" "$idx_pad" "${n:0:11}" "$(role_label "$r")" "$SC_COL" "$SC_DOT" "$SC_TXT" "$RST" "$rtt" "$car_display"
     [ -n "$tr$pl" ] && printf '       %s%s%s\n' "$GRY" "${tr:+$tr · }$pl" "$RST"
   else
     car_display="${cr:0:12}"
     printf '  %s%s %-14s %-6s %-12s %s%s %-8s%s %6s  %s\n' \
-      "$(key_label "$i")" "$idx_pad" "${n:0:14}" "$r" "$car_display" "$SC_COL" "$SC_DOT" "$SC_TXT" "$RST" "$rtt" "${tr:+$tr · }${load}"
+      "$(key_label "$i")" "$idx_pad" "${n:0:14}" "$(role_label "$r")" "$car_display" "$SC_COL" "$SC_DOT" "$SC_TXT" "$RST" "$rtt" "${tr:+$tr · }${load}"
     [ -n "$pl" ] && printf '       %s%s%s\n' "$GRY" "$pl" "$RST"
   fi
 }
@@ -2597,7 +2598,7 @@ iran_fw_ports() { # returns space-separated list of all local client ports on th
 
 iran_fw_fetch() {
   mkdir -p "$CONF"
-  spin_start "Downloading official Iran IPv4 ranges (ipdeny.com)"
+  spin_start "Downloading official the entry server IPv4 ranges (ipdeny.com)"
   curl -fsSL --max-time 15 "$IRAN_IP_URL" -o "$CONF/.iran_cidrs.zone.tmp" 2>/dev/null
   local rc=$?
   spin_stop
@@ -2608,7 +2609,7 @@ iran_fw_fetch() {
   fi
   rm -f "$CONF/.iran_cidrs.zone.tmp"
   if [ -s "$IRAN_CACHE_FILE" ]; then
-    warn "Download failed; using previously cached Iran CIDR list ($(wc -l < "$IRAN_CACHE_FILE") ranges)."
+    warn "Download failed; using previously cached the entry server CIDR list ($(wc -l < "$IRAN_CACHE_FILE") ranges)."
     return 0
   fi
   err "Download failed and there is no cached list, so nothing was changed. Check this server's internet access and try again."
@@ -2709,7 +2710,7 @@ iran_firewall_cmd() {
     on|enable) shift; iran_fw_apply "$@" ;;
     off|disable) shift; iran_fw_remove "$@" ;;
     status) iran_fw_status ;;
-    update) iran_fw_fetch && ok "Updated cached Iran CIDRs." ;;
+    update) iran_fw_fetch && ok "Updated cached the entry server CIDRs." ;;
     *)
       page "Iran-only client ports"
       say "  Limits your client ports to connections from Iranian addresses."
@@ -2807,22 +2808,22 @@ pe_try_add() { # canonical [replace-index] : validate and add/replace ; rc 1 + m
   local item=$1 idx=${2:--1} i L T P who u
   L=$(spec_L "$item"); T=$(spec_T "$item"); P=$(spec_P "$item")
   if [ "$PE_ROLE" = Kharej ] && [ "$L" != "$T" ]; then
-    pe_msg "${RED}✘${RST} $(spec_human "$item"): on Kharej list only the port your service uses (like 443 or 53/udp)."; return 1
+    pe_msg "${RED}✘${RST} $(spec_human "$item"): on the exit list only the port your service uses (like 443 or 53/udp)."; return 1
   fi
   for ((i=0; i<${#MAPS[@]}; i++)); do
     [ "$i" = "$idx" ] && continue
     if [ "$PE_ROLE" = Iran ]; then
-      [ "$(spec_L "${MAPS[$i]}")" = "$L" ] && [ "$(spec_P "${MAPS[$i]}")" = "$P" ] && { pe_msg "${RED}✘${RST} Iran port $L/$P is already mapped (row $((i+1)))."; return 1; }
+      [ "$(spec_L "${MAPS[$i]}")" = "$L" ] && [ "$(spec_P "${MAPS[$i]}")" = "$P" ] && { pe_msg "${RED}✘${RST} Entry port $L/$P is already mapped (row $((i+1)))."; return 1; }
     else
       [ "$(spec_T "${MAPS[$i]}")" = "$T" ] && [ "$(spec_P "${MAPS[$i]}")" = "$P" ] && { pe_msg "${RED}✘${RST} Port $T/$P is already in the list (row $((i+1)))."; return 1; }
     fi
   done
   if [ "$PE_ROLE" = Iran ]; then
     if ! pe_owned_has "$L/$P" && port_busy "$L" "$P"; then
-      u=$(port_user "$L" "$P"); pe_msg "${RED}✘${RST} Port $L/$P is already in use on this server${u:+ by $u}. Pick another Iran port."; return 1
+      u=$(port_user "$L" "$P"); pe_msg "${RED}✘${RST} Port $L/$P is already in use on this server${u:+ by $u}. Pick another entry port."; return 1
     fi
     who=$(tunnel_using_public "$L" "$P" "$PE_TUNNEL") && { pe_msg "${RED}✘${RST} Port $L/$P is already published by tunnel '$who'."; return 1; }
-    allowed_has "$T" "$P" || pe_msg "${YEL}!${RST} Kharej does not allow $T/$P. Add it to Kharej's ports or it will be refused."
+    allowed_has "$T" "$P" || pe_msg "${YEL}!${RST} The exit server does not allow $T/$P. Add it to the exit server's ports or it will be refused."
   else
     if [ "$P" = tcp ] && ! timeout 1 bash -c "</dev/tcp/127.0.0.1/$T" 2>/dev/null; then
       pe_msg "${YEL}!${RST} Nothing answers on 127.0.0.1:$T yet. Fine if you start your service later."
@@ -2852,16 +2853,16 @@ pe_draw() {
       printf '  %s%3s%s  %-31s %s\n' "$GRY" $((i+1)) "$RST" "$T" "$P"
     fi
   done
-  [ "$warned" = 1 ] && hint "! Port not in Kharej allowlist"
+  [ "$warned" = 1 ] && hint "! Port not in the exit server allowlist"
   if [ "$PE_ROLE" = Iran ] && [ "${#PE_ALLOW[@]}" -gt 0 ]; then
     bad=''; for it in "${PE_ALLOW[@]}"; do bad="$bad $(spec_T "$it")/$(spec_P "$it")"; done
-    hint "Kharej allows:${bad//\/tcp/}"
+    hint "Exit server allows:${bad//\/tcp/}"
   fi
   echo
   if [ -n "$PE_MSG" ]; then printf '%b' "${PE_MSG}" | sed 's/^/  /'; echo; PE_MSG=''; fi
   if [ "$PE_ROLE" = Iran ]; then
     hint "Add: 443 · 8443:443 · 53/udp"
-    hint "Note: encrypts Iran <-> Kharej only; use TLS, Reality or Shadowsocks on panel inbound."
+    hint "Note: encrypts entry server <-> exit server only; use TLS, Reality or Shadowsocks on panel inbound."
   else hint "Add: 443 · 8443 · 53/udp"; fi
   menu_line Enter save a add 'e #' edit 'r #' remove c clear 'f NAME' copy q cancel
 }
@@ -2878,8 +2879,8 @@ pe_bulk() {
 pe_guided_add() {
   local l t p it
   if [ "$PE_ROLE" = Iran ]; then
-    echo; ask_ok "Iran port (users connect here)" "" v_port || { pe_msg "Cancelled."; return; }; l=$((10#$REPLY_V))
-    ask_ok "Kharej port (where your service listens)" "$l" v_port || { pe_msg "Cancelled."; return; }; t=$((10#$REPLY_V))
+    echo; ask_ok "The entry port (users connect here)" "" v_port || { pe_msg "Cancelled."; return; }; l=$((10#$REPLY_V))
+    ask_ok "The exit port (where your service listens)" "$l" v_port || { pe_msg "Cancelled."; return; }; t=$((10#$REPLY_V))
   else
     echo; ask_ok "Port of your service on this server" "" v_port || { pe_msg "Cancelled."; return; }; t=$((10#$REPLY_V)); l=$t
   fi
@@ -2899,8 +2900,8 @@ pe_edit() {
   cur=${MAPS[$PE_IDX]}; p=$(spec_P "$cur")
   echo
   if [ "$PE_ROLE" = Iran ]; then
-    ask_ok "Iran port" "$(spec_L "$cur")" v_port || return 0; l=$((10#$REPLY_V))
-    ask_ok "Kharej port" "$(spec_T "$cur")" v_port || return 0; t=$((10#$REPLY_V))
+    ask_ok "Entry port" "$(spec_L "$cur")" v_port || return 0; l=$((10#$REPLY_V))
+    ask_ok "Exit port" "$(spec_T "$cur")" v_port || return 0; t=$((10#$REPLY_V))
   else
     ask_ok "Port" "$(spec_T "$cur")" v_port || return 0; t=$((10#$REPLY_V)); l=$t
   fi
@@ -2982,7 +2983,7 @@ port_editor() { # rc 0 = done (MAPS ready), 1 = cancelled
       ''|d|done|ok)
         if [ "$PE_ROLE" = Iran ] && [ "${#MAPS[@]}" -eq 0 ]; then pe_msg "${YEL}!${RST} Add at least one port first (example: 443)."; continue; fi
         if [ "$PE_ROLE" = Kharej ] && [ "${#MAPS[@]}" -eq 0 ]; then
-          if ! confirm "No list: Iran can reach any port on this server. Save?" n; then continue; fi
+          if ! confirm "No list: the entry server can reach any port on this server. Save?" n; then continue; fi
         fi
         return 0 ;;
       q|quit|cancel|esc|b|back) return 1 ;;
@@ -2991,7 +2992,7 @@ port_editor() { # rc 0 = done (MAPS ready), 1 = cancelled
       r|rm|remove|del|delete) pe_remove "$arg" ;;
       c|clear) MAPS=(); pe_msg "Cleared." ;;
       f|from|copy) pe_from "$arg" ;;
-      '?'|h|help) pe_msg "Examples: 443   8443:443   8443->443/udp   53/both   (several at once: 443, 8443:443, 53/udp)"; pe_msg "Iran port = what users connect to on this server. Kharej port = your service." ;;
+      '?'|h|help) pe_msg "Examples: 443   8443:443   8443->443/udp   53/both   (several at once: 443, 8443:443, 53/udp)"; pe_msg "The entry port = what users connect to on this server. The exit port = your service." ;;
       *) if [[ "$line" == *[0-9]* ]]; then pe_bulk "$line"; else pe_msg "${YEL}!${RST} Not understood: '$line'. Type ports like 443 or 8443:443, or ? for help."; fi ;;
     esac
   done
@@ -3089,7 +3090,7 @@ summary_line() { printf '    %s%-14s%s %s\n' "$GRY" "$1" "$RST" "$2"; }
 wizard_kharej() {
   local name cr listen='' path='' sni='' itype='' mbps='' fec='' fecb='' addr key m peer allow t rev='' iranip='' advdef=n udpdns='' lisip='' ask='' cdn_mode=0 latch=''
   T_PAIR='' # a stale T_PAIR from an earlier token display must not ride this mint; the default (or an expert row) sets it below
-  page "New tunnel" "Kharej"
+  page "New tunnel" "Exit server"
   [ "$NONINTERACTIVE" = 1 ] || conf_set side kharej
   name=$(suggest_name kharej); [ -n "$NI_NAME" ] && name=$NI_NAME
   # by hand Kharej always opens every type and Iran picks one; a fixed type is for unattended runs (--carrier)
@@ -3136,7 +3137,7 @@ wizard_kharej() {
   elif [ -n "${NI_CDN:-}" ]; then addr=$NI_CDN
   else spin_start "Detecting public IP"; addr=$(public_ip); spin_stop; fi
   if [ -z "$NI_ADDR" ] && [ -z "${NI_CDN:-}" ] && [ -n "$addr" ] && ip_is_private "$addr"; then
-    warn "$addr is a private address; Iran cannot reach it."
+    warn "$addr is a private address; the entry server cannot reach it."
     confirm "Use $addr anyway?" n || addr=''
   elif [ -z "$addr" ]; then
     warn "Could not detect public IP."
@@ -3173,8 +3174,8 @@ wizard_kharej() {
     if [ "$cr" = icmp ]; then
       ask_ok "ICMP type (echo, timestamp)" echo v_icmp || return 1; itype=$REPLY_V
       echo; reverse_hint icmp
-      if confirm "Reverse direction (Kharej pings Iran)?" n; then
-        ask_ok "Iran IPv4 address" "" v_ipv4 || return 1; iranip=$REPLY_V; rev=1
+      if confirm "Reverse direction (the exit server pings the entry server)?" n; then
+        ask_ok "Entry server IPv4 address" "" v_ipv4 || return 1; iranip=$REPLY_V; rev=1
       fi
     else
       if carrier_write_listen "$cr"; then
@@ -3187,8 +3188,8 @@ wizard_kharej() {
       # reverse is for icmp/udp/pool carriers; the F19 shapes (and hand-made bonds) do not take it
       if is_rpool "$cr" && [[ "$cr" != *+* ]]; then
         echo; reverse_hint "$cr"
-        if confirm "Reverse direction (Kharej dials Iran:$listen)?" n; then
-          ask_ok "Iran IP address" "" v_ip || return 1; iranip=${REPLY_V#[}; iranip=${iranip%]}; rev=1
+        if confirm "Reverse direction (the exit server dials the entry server:$listen)?" n; then
+          ask_ok "Entry IP address" "" v_ip || return 1; iranip=${REPLY_V#[}; iranip=${iranip%]}; rev=1
         fi
       fi
     fi
@@ -3203,7 +3204,7 @@ wizard_kharej() {
 
   # summary
   echo
-  summary_line "Name" "$name (Kharej)"
+  summary_line "Name" "$name (Exit server)"
   summary_line "Carrier" "$cr${itype:+ ($itype)}${listen:+ :$listen}${path:+ $path}${udpdns:+ (DNS-shaped)}"
   summary_line "Address" "$addr"
   if [ "$rev" = 1 ]; then
@@ -3231,7 +3232,7 @@ wizard_kharej() {
     local old; old=$(umask); umask 077
     printf '%s\n' "$key" >"$CONF/$name.key" || return 1
     {
-      echo "# WatTunnel - Kharej (server). Created by wattun-manager."
+      echo "# WatTunnel - the exit server (server). Created by wattun-manager."
       echo "mode: server"
       echo "key-file: $CONF/$name.key"
       echo "carrier: $cr"
@@ -3265,15 +3266,15 @@ wizard_kharej() {
   kreply_wanted "$name" && kreply_offer # normal ICMP: the kernel here would echo every request from Iran (3.0.0)
 
   echo
-  celebrate "Kharej tunnel '$name' ready"
+  celebrate "Exit tunnel '$name' ready"
   echo
   printf '  %s%s%s\n\n' "$BOLD$YEL" "$(cat "$CONF/$name.token")" "$RST"
   token_qr "$(cat "$CONF/$name.token")"
   step_diagram 2
   echo
-  say "  Next on Iran: run ${CYN}${SELF}${RST} → $(key_label n) → paste token"
+  say "  Next on the entry server: run ${CYN}${SELF}${RST} → $(key_label n) → paste token"
   hint "Token contains secret key — share privately ($SELF token $name)"
-  hint "Pairing rides this token (field 10, $T_PAIR): Iran's wizard picks it up, no watp1: line needed."
+  hint "Pairing rides this token (field 10, $T_PAIR): the entry server's wizard picks it up, no watp1: line needed."
   [ "$NONINTERACTIVE" = 1 ] && printf 'TUNNEL=%s\nTOKEN=%s\n' "$name" "$(cat "$CONF/$name.token")"
   if [ "$fecb" = 1 ] && [ "$NONINTERACTIVE" != 1 ]; then
     echo; adv_menu "$name"
@@ -3630,7 +3631,7 @@ pick_ech() { # [default] -> REPLY_V
     return 0
   fi
   say "  ECH"
-  say "  $(key_label 1) ladder  ${GRY}looks up ECH through Kharej (2.9.0+)${RST}"
+  say "  $(key_label 1) ladder  ${GRY}looks up ECH through the exit server (2.9.0+)${RST}"
   say "  $(key_label 2) auto    ${GRY}looks up ECH directly (Cloudflare, Google, Quad9)${RST}"
   say "  $(key_label 3) off"
   say "  $(key_label c) other   ${GRY}a base64 ECHConfigList${RST}"
@@ -3725,9 +3726,9 @@ apply_preset() { # tunnel preset
   local cr; cr=$(cfg "$tun" carrier)
   local r; r=$(role "$tun")
   if is_pool_list "$cr" && is_reverse "$tun"; then
-    [ "$r" = Kharej ] || { err "'$tun' is a reverse Iran tunnel (the listener). Anti-censorship desync runs on the dialer (Kharej)."; return 1; }
+    [ "$r" = Kharej ] || { err "'$tun' is a reverse entry tunnel (the listener). Anti-censorship desync runs on the dialer (the exit server)."; return 1; }
   else
-    [ "$r" = Iran ] || { err "'$tun' is not an Iran tunnel (anti-censorship presets run on the dialer)."; return 1; }
+    [ "$r" = Iran ] || { err "'$tun' is not an entry tunnel (anti-censorship presets run on the dialer)."; return 1; }
   fi
   [ "$(bin_ver_ok 2.7.0)" = 1 ] || { err "Anti-censorship features need wattun 2.7.0 or newer (run: $SELF update)."; return 1; }
   if [ "$cr" != icmp ] && ! is_pool_list "$cr"; then
@@ -3798,7 +3799,7 @@ apply_preset() { # tunnel preset
 wizard_iran() {
   local name tok have manual=0 bind='' mbps='' fec='' fecb='' itype='' sni='' path='' m i allow_note it new_pub=() t=0 rport='' advdef=n linkok=1 askres
   local T_FAKESNI='' T_FAKEMODE='' T_FAKETTL='' T_POOLROT='' T_POOLBYTES='' T_ECH='' T_GOVERNOR='' T_DNSLISTEN='' T_SRCIP=''
-  page "New tunnel" "Iran"
+  page "New tunnel" "Entry server"
   [ "$NONINTERACTIVE" = 1 ] || conf_set side iran
   name=$(suggest_name iran); [ -n "$NI_NAME" ] && name=$NI_NAME
   mbps=$NI_MBPS; [ -n "$mbps" ] && advdef=y
@@ -3806,7 +3807,7 @@ wizard_iran() {
   T_LEG_C=(); T_LEG_P=()
   AUTO_TOKEN=''; AT_EXTRA=''; CT_DESC=''
   echo
-  ask_ok "Token from Kharej (wat1:...)" "$NI_TOKEN" v_token || return 1
+  ask_ok "Token from the exit server (wat1:...)" "$NI_TOKEN" v_token || return 1
   tok=$REPLY_V; read_token "$tok"
   # Owner directive (2026-11-22): pasting the token is the only step. A field-10
   # pair rides it — the engine derives the pairing from the token, so this wizard
@@ -3829,8 +3830,8 @@ wizard_iran() {
     fi
     ok "Token · $T_CARRIER${T_ICMP:+ ($T_ICMP)} · ${T_PEER%%,*} · allows ${T_PORTS:-any port}"
     if [ "$T_REV" = 1 ]; then
-      if is_rpool "$T_CARRIER"; then hint "Reverse: Kharej dials Iran :${T_PEER##*:}"
-      else hint "Reverse: Kharej sends pings, Iran replies"; fi
+      if is_rpool "$T_CARRIER"; then hint "Reverse: the exit server dials the entry server :${T_PEER##*:}"
+      else hint "Reverse: the exit server sends pings, the entry server replies"; fi
     fi
     cdn_wizard_tune # CDN carrier + domain: automatic edge / TLS tuning (wattun >= 2.2.0), silent otherwise
   fi
@@ -3839,7 +3840,7 @@ wizard_iran() {
   local lc lv lproto
   if [ "$T_REV" = 1 ] && [[ "$T_CARRIER" != *+* ]] && is_rpool "$T_CARRIER"; then
     rport=${T_PEER##*:}
-    v_port "$rport" >/dev/null 2>&1 && [ "$rport" != "$T_PEER" ] || { err "The Kharej address has no valid carrier port, so reverse cannot be set up."; return 1; }
+    v_port "$rport" >/dev/null 2>&1 && [ "$rport" != "$T_PEER" ] || { err "The exit address has no valid carrier port, so reverse cannot be set up."; return 1; }
     rport=$((10#$rport))
     rports+=("$rport/$(rproto "$T_CARRIER")")
   elif [ "$T_REV" = 1 ] && [[ "$T_CARRIER" == *+* ]] && [ -n "${AT_EXTRA:-}" ]; then
@@ -3870,12 +3871,12 @@ wizard_iran() {
     for it in "${rports[@]}"; do
       lv=${it%/*}; lproto=${it##*/}
       if listen_blocked "$lproto" "$lv"; then
-        err "Port $lv/$lproto is already in use here by $(listen_conflict_desc "$lproto" "$lv"). Reverse needs it free: pick another carrier port on Kharej and make a new token."
+        err "Port $lv/$lproto is already in use here by $(listen_conflict_desc "$lproto" "$lv"). Reverse needs it free: pick another carrier port on the exit server and make a new token."
         return 1
       fi
       for ((i=0; i<${#MAPS[@]}; i++)); do
         if [ "$(spec_L "${MAPS[$i]}")" = "$lv" ] && [ "$(spec_P "${MAPS[$i]}")" = "$lproto" ]; then
-          err "Port $lv/$lproto is also a port you publish here. The carrier port must differ: pick another one on Kharej and make a new token."
+          err "Port $lv/$lproto is also a port you publish here. The carrier port must differ: pick another one on the exit server and make a new token."
           return 1
         fi
       done
@@ -3890,7 +3891,7 @@ wizard_iran() {
     ask_ok "Bind address for the public ports" 0.0.0.0 v_bind || return 1; bind=$REPLY_V
     ask_ok "Speed ceiling in MB/s (empty = no cap; icmp alone: 16)" "$mbps" v_mbps || return 1; mbps=$REPLY_V
     ask_fec off || return 1; fec=$REPLY_V; fecb=$REPLY_FEC_BAND
-    if [ "$T_CARRIER" = icmp ]; then ask_ok "ICMP type (must match Kharej)" "${T_ICMP:-echo}" v_icmp || return 1; T_ICMP=$REPLY_V; fi
+    if [ "$T_CARRIER" = icmp ]; then ask_ok "ICMP type (must match the exit server)" "${T_ICMP:-echo}" v_icmp || return 1; T_ICMP=$REPLY_V; fi
     case "$T_CARRIER" in wss|tls|grpc|h2) ask "Domain / SNI (empty = none)" "$T_SNI"; T_SNI=$REPLY_V ;; esac
     case "$T_CARRIER" in ws|wss|grpc|h2|h2c) ask_ok "URL path" "${T_PATH:-/wat}" v_path || return 1; T_PATH=$REPLY_V ;; esac
   fi
@@ -4018,7 +4019,7 @@ wizard_iran() {
   if [ "$NONINTERACTIVE" = 1 ]; then
     summary_line "Name" "$name"
     summary_line "Carrier" "$T_CARRIER${T_ICMP:+ ($T_ICMP)}"
-    summary_line "Kharej" "$T_PEER"
+    summary_line "Exit server" "$T_PEER"
     [ -n "$CT_DESC" ] && summary_line "CDN tuning" "$CT_DESC"
     if [ -n "$T_FAKESNI" ]; then
       local fsum="Fake SNI" fsv="$T_FAKESNI (${T_FAKEMODE:-seq} mode)"
@@ -4029,8 +4030,8 @@ wizard_iran() {
     [ -n "$T_ECH" ] && [ "$T_ECH" != off ] && summary_line "ECH" "$T_ECH"
     [ "$T_GOVERNOR" = true ] && summary_line "Governor" "on"
     if [ "$T_REV" = 1 ]; then
-      if [ -n "$rport" ]; then summary_line "Direction" "reverse (Kharej dials :$rport)"
-      else summary_line "Direction" "reverse (Kharej sends pings)"; fi
+      if [ -n "$rport" ]; then summary_line "Direction" "reverse (the exit server dials :$rport)"
+      else summary_line "Direction" "reverse (the exit server sends pings)"; fi
     fi
     summary_line "Publishes" "${allow_note# }"
     [ -n "$bind" ] && [ "$bind" != 0.0.0.0 ] && summary_line "Bind" "$bind"
@@ -4040,7 +4041,7 @@ wizard_iran() {
     [ "${UI_W:-0}" -gt 0 ] || ui_init_width
     box_top "Summary · $name"
     box_row "$(kv 'Carrier' "$T_CARRIER${T_ICMP:+ ($T_ICMP)}")"
-    box_row "$(kv 'Kharej' "$T_PEER")"
+    box_row "$(kv 'Exit server' "$T_PEER")"
     [ -n "$CT_DESC" ] && box_row "$(kv 'CDN' "$CT_DESC")"
     if [ -n "$T_FAKESNI" ]; then
       local fsv="$T_FAKESNI (${T_FAKEMODE:-seq})"
@@ -4078,7 +4079,7 @@ wizard_iran() {
     local old; old=$(umask); umask 077
     printf '%s\n' "$T_KEY" >"$CONF/$name.key" || return 1
     {
-      echo "# WatTunnel - Iran (client). Created by wattun-manager."
+      echo "# WatTunnel - the entry server (client). Created by wattun-manager."
       echo "mode: client"
       echo "key-file: $CONF/$name.key"
       echo "carrier: $T_CARRIER"
@@ -4148,7 +4149,7 @@ wizard_iran() {
   fi
   if [ "$NONINTERACTIVE" = 1 ] && [ "$linkok" = 1 ] && is_pool_list "$T_CARRIER" && [ "$(uname -s)" = Linux ] && [ -z "$T_FAKESNI$T_POOLROT$T_POOLBYTES" ] \
      && ! grep -q '^fake-sni:' <<<"${AT_EXTRA:-}"; then
-    if [ "$T_REV" = 1 ]; then hint "If a censor blocks it: anti-censor is set on Kharej (the side that dials), tunnel page, z."
+    if [ "$T_REV" = 1 ]; then hint "If a censor blocks it: anti-censor is set on the exit server (the side that dials), tunnel page, z."
     else hint "If a censor blocks it: tunnel page, z."; fi
   fi
   if [ "$fecb" = 1 ] && [ "$NONINTERACTIVE" != 1 ]; then
@@ -4334,7 +4335,7 @@ auto_ext_write_units() { # name entries : write the hidden per-shape server conf
     c=${e%%:*}; p=$(plan_entry_port "$e"); u=$(auto_ext_child "$name" "$c")
     m=$(cfg "$u" metrics); m=${m##*:}; [ -n "$m" ] || m=$(free_metrics_port)
     {
-      echo "# WatTunnel - Kharej extended test listener for auto tunnel '$name' ($c). Hidden; created by wattun-manager."
+      echo "# WatTunnel - the exit server extended test listener for auto tunnel '$name' ($c). Hidden; created by wattun-manager."
       echo "mode: server"
       echo "key-file: $keyf"
       echo "carrier: $c"
@@ -4471,7 +4472,7 @@ ask_public_addr() { # -> AUTO_ADDR ; rc 1 when cancelled
   if [ -n "$NI_ADDR" ]; then addr=$NI_ADDR
   else spin_start "Detecting this server's public IP"; addr=$(public_ip); spin_stop; fi
   if [ -z "$NI_ADDR" ] && [ -n "$addr" ] && ip_is_private "$addr"; then
-    warn "$addr looks like a private address; Iran cannot reach it."
+    warn "$addr looks like a private address; the entry server cannot reach it."
     confirm "Use $addr anyway? (n = enter the public IP yourself)" n || addr=''
     [ -z "$addr" ] && hint "Behind NAT or a cloud 1:1 mapping? Enter the public IP shown in your provider's panel."
   elif [ -z "$addr" ]; then
@@ -4558,7 +4559,7 @@ wizard_kharej_auto() { # suggested-name : called from wizard_kharej when the car
     local old; old=$(umask); umask 077
     printf '%s\n' "$key" >"$CONF/$name.key" || return 1
     {
-      echo "# WatTunnel - Kharej (server), auto: every carrier at once. Created by wattun-manager."
+      echo "# WatTunnel - the exit server (server), auto: every carrier at once. Created by wattun-manager."
       echo "mode: server"
       echo "key-file: $CONF/$name.key"
       echo "carrier: icmp$cars"
@@ -4593,24 +4594,24 @@ wizard_kharej_auto() { # suggested-name : called from wizard_kharej when the car
     fi
     auto_ext_start "$name" >/dev/null 2>&1 || warn "Could not start the extended listeners; heal will retry."
   fi
-  start_watcher "$name" || warn "Could not start the watcher. After Iran connects run: $SELF auto-ip $name IRAN_IP"
+  start_watcher "$name" || warn "Could not start the watcher. After the entry server connects run: $SELF auto-ip $name IRAN_IP"
   ensure_heal_timer # heal() keeps NAME-r synced with Iran's IP and watches hidden helpers
   line=''; for c in ${AUTO_D//,/ }; do p=$(plan_entry_port "$c"); if [ -n "$p" ]; then line="$line · ${c%%:*} $p"; else line="$line · ${c%%:*}"; fi; done
   echo
-  celebrate "Kharej tunnel '$name' ready"
+  celebrate "Exit tunnel '$name' ready"
   hint "Firewall: allow ICMP$line"
   if [ "$AUTO_EXT" = 1 ]; then
     ok "Extended (hidden): $(auto_plan_extnames "$AUTO_EXT_D")"
-    hint "Extended carriers require wattun 3.3.0 on Iran + IP protocols 41/50/97/115 open."
+    hint "Extended carriers require wattun 3.3.0 on the entry server + IP protocols 41/50/97/115 open."
   fi
   echo
   printf '  %s%s%s\n\n' "$BOLD$YEL" "$(cat "$CONF/$name.token")" "$RST"
   token_qr "$(cat "$CONF/$name.token")"
   step_diagram 2
   echo
-  say "  Next on Iran: run ${CYN}${SELF}${RST} → $(key_label n) → paste token"
+  say "  Next on the entry server: run ${CYN}${SELF}${RST} → $(key_label n) → paste token"
   hint "Token contains secret key — share privately ($SELF token $name)"
-  hint "Pairing rides this token (field 10, $T_PAIR): Iran's wizard picks it up, no watp1: line needed."
+  hint "Pairing rides this token (field 10, $T_PAIR): the entry server's wizard picks it up, no watp1: line needed."
   [ "$NONINTERACTIVE" = 1 ] && printf 'TUNNEL=%s\nTOKEN=%s\n' "$name" "$(cat "$CONF/$name.token")"
   return 0
 }
@@ -4622,7 +4623,7 @@ companion_create() { # name ip [no_start=0]
   ip=${ip#[}; ip=${ip%]}
   ( umask 077; printf '%s\n' "$ip" >"$CONF/$n.iranip" ) 2>/dev/null || true
   if [ -f "$f" ] && [ "$(cat "$CONF/$n.iranip" 2>/dev/null)" = "$ip" ] \
-     && { [ "$(cfg "$r" peer-icmp)" = "$ip" ] || grep -qF "Iran $ip)" "$f" 2>/dev/null; }; then
+     && { [ "$(cfg "$r" peer-icmp)" = "$ip" ] || grep -qF "Entry server $ip)" "$f" 2>/dev/null; }; then
     return 0
   fi
   if ! { [ -f "$CONF/$n.token" ] && read_token "$(cat "$CONF/$n.token")" && [ -n "$T_AUTO" ]; }; then
@@ -4655,7 +4656,7 @@ companion_create() { # name ip [no_start=0]
     systemctl enable "${WAT_PREFIX}@$r" >/dev/null 2>&1
     systemctl restart "${WAT_PREFIX}@$r" >/dev/null 2>&1
   fi
-  logger -t wattun-auto "learned Iran IP $ip for $n; synced ${WAT_PREFIX}@$r (hidden reverse companion)"
+  logger -t wattun-auto "learned entry IP $ip for $n; synced ${WAT_PREFIX}@$r (hidden reverse companion)"
   return 0
 }
 auto_detect_iran_ip() { # name [cdn] -> prints first usable Iran client IP (prefers non-CDN clients)
@@ -4687,7 +4688,7 @@ auto_detect_iran_ip() { # name [cdn] -> prints first usable Iran client IP (pref
 auto_watch() { # name : run by systemd-run; poll /stats clients, write the companion on the first usable Iran client
   local n=$1 ip='' cdn=''
   [ -f "$CONF/$n.token" ] && read_token "$(cat "$CONF/$n.token")" && cdn=$T_SNI
-  logger -t wattun-auto "watching $n for Iran's first connection"
+  logger -t wattun-auto "watching $n for the entry server's first connection"
   while [ -f "$CONF/$n.yml" ]; do
     ip=$(auto_detect_iran_ip "$n" "$cdn")
     if [ -n "$ip" ]; then companion_create "$n" "$ip"; return $?; fi
@@ -4713,12 +4714,12 @@ auto_sync_companion() { # name : called by heal() on Kharej to create/update hid
 auto_ip() { # name ip : manual fallback to set/update Iran's IP for hidden companion
   local n=$1 ip=${2:-}
   ip=${ip#[}; ip=${ip%]}
-  is_auto_kharej "$n" || { err "'$n' is not an auto Kharej tunnel."; return 1; }
+  is_auto_kharej "$n" || { err "'$n' is not an auto exit tunnel."; return 1; }
   if ! ipv4_ok "$ip" && ! ipv6_ok "$ip"; then err "Usage: $SELF auto-ip $n IRAN_IP"; return 1; fi
   companion_create "$n" "$ip" || return 1
   systemctl stop "${WAT_PREFIX}-autowatch-$n.service" >/dev/null 2>&1
   ensure_heal_timer
-  ok "Reverse side for '$n' is set for Iran $ip. Run the test again on Iran."
+  ok "Reverse side for '$n' is set for the entry server $ip. Run the test again on the entry server."
 }
 
 # Read live carrier picks across all units of an auto Kharej tunnel (direct, reverse companion, extended shapes).
@@ -4874,7 +4875,7 @@ auto_reopen() { # name : reopen all planned carriers of an auto Kharej tunnel (m
   if [ ! -f "$CONF/$n.token" ] && head -1 "$CONF/$n.yml" 2>/dev/null | grep -qE 'Kept by wattun-manager from auto tunnel|auto: every carrier at once'; then
     rebuild_kharej_token "$n" >/dev/null 2>&1 || true
   fi
-  is_auto_kharej "$n" || { err "'$n' is not an auto Kharej tunnel."; return 1; }
+  is_auto_kharej "$n" || { err "'$n' is not an auto exit tunnel."; return 1; }
   read_token "$(cat "$CONF/$n.token")" && [ -n "$T_AUTO" ] || { err "No auto token for '$n'."; return 1; }
   if systemctl is-active -q "${WAT_PREFIX}@$n" 2>/dev/null || systemctl is-enabled -q "${WAT_PREFIX}@$n" 2>/dev/null; then
     was_on=1
@@ -5946,10 +5947,10 @@ at_none() { # nothing worked
   at_table
   echo
   if [ "$AT_DLINK" = 0 ]; then
-    hint " · Reverse didn't start? On Kharej run:  $SELF auto-ip <name> $(public_ip)"
+    hint " · Reverse didn't start? On the exit server run:  $SELF auto-ip <name> $(public_ip)"
   fi
-  hint " · Kharej updated to 3.3.8+? Its auto carriers moved to new ports: copy its token again (t) and paste it here"
-  hint " · Check Kharej status, token currency, and cloud firewall"
+  hint " · the exit server updated to 3.3.8+? Its auto carriers moved to new ports: copy its token again (t) and paste it here"
+  hint " · Check the exit server status, token currency, and cloud firewall"
   hint " · Retest after fixing:  ${AT_AGAIN:-paste token again}"
 }
 # Time estimates shown in the Test mode menu (one table so they can be tuned without touching the box rows):
@@ -5963,7 +5964,7 @@ at_preset_ask() { # -> AT_PRESET normal|anti|fast|reverse|extended (--test in un
   local t dom_lbl ext ext_n=0 meta
   ext=$(auto_plan_extnames "$(plan_part "${T_AUTO:-}" d)")
   for t in $ext; do ext_n=$((ext_n+1)); done
-  meta="Kharej ${T_PEER%%[:,]*} · ${T_PORTS:-any port}"
+  meta="Exit server ${T_PEER%%[:,]*} · ${T_PORTS:-any port}"
   [ "$ext_n" -gt 0 ] && meta+=" · +${ext_n} shaped"
   echo
   hint "$meta"
@@ -5987,11 +5988,11 @@ at_preset_ask() { # -> AT_PRESET normal|anti|fast|reverse|extended (--test in un
       f|F) AT_PRESET=fast; echo; return 0 ;;
       a|A) AT_PRESET=anti; echo; return 0 ;;
       x|X) if [ -z "$(auto_plan_extnames "$(plan_part "$T_AUTO" d)")" ]; then
-             echo; warn "This token has no extended carriers: Kharej made it before 3.6.0 or cannot run them. Update Kharej, show its token (t) and paste it here."; continue
+             echo; warn "This token has no extended carriers: the exit server made it before 3.6.0 or cannot run them. Update the exit server, show its token (t) and paste it here."; continue
            fi
            AT_PRESET=extended; echo; return 0 ;;
       r|R) AT_PRESET=reverse; echo; return 0 ;;
-      d|D) echo; hint "Domain proxied to Kharej via Cloudflare (orange cloud, SSL Full)."
+      d|D) echo; hint "Domain proxied to the exit server via Cloudflare (orange cloud, SSL Full)."
            ask_ok "Cloudflare domain" "$T_SNI" v_domain_opt || continue; T_SNI=$REPLY_V
            if [ -n "$T_SNI" ] && [ -n "${T_AUTO:-}" ]; then
              local _d _c _p _cf_any=0 _noncf=''
@@ -6012,7 +6013,7 @@ at_preset_ask() { # -> AT_PRESET normal|anti|fast|reverse|extended (--test in un
 }
 auto_iran_front() { # token : test everything, ranked table, choose. Leaves T_* ready for the normal flow
   AUTO_TOKEN=$1
-  [ -n "$T_AUTO" ] || { err "This auto token has no test plan. Make a new token on Kharej (wattun 2.1.0 or newer)."; return 1; }
+  [ -n "$T_AUTO" ] || { err "This auto token has no test plan. Make a new token on the exit server (wattun 2.1.0 or newer)."; return 1; }
   at_preset_ask || { warn "Cancelled."; return 1; }
   AT_QUIET=0; AT_MB=8; AT_NOTE=""; AT_SKIP=''; AT_AGAIN=''
   auto_test || { err "Could not prepare the test (is $AUTO_RUN writable?)."; return 1; }
@@ -6172,7 +6173,7 @@ auto_test_cmd() { # name : re-run the test for an existing auto Iran tunnel and 
     env -u WAT_BASH_MGR "$BIN" "${a[@]}"; return $?
   fi
   if [ "$(role "$n")" != Iran ]; then
-    err "'$n' is not an Iran tunnel: the carrier test runs on the Iran side."; return 1
+    err "'$n' is not an entry tunnel: the carrier test runs on the entry side."; return 1
   fi
   if ! { read_token "$(cat "$CONF/$n.auto")" && [ -n "$T_AUTO" ]; }; then err "$CONF/$n.auto is not a valid auto token."; return 1; fi
   AT_TUNNEL=$n
@@ -6191,12 +6192,12 @@ auto_test_cmd() { # name : re-run the test for an existing auto Iran tunnel and 
   done
   if [ "${#AT_RANK[@]}" -eq 0 ]; then
     echo; at_none
-    [ "$nolink" -ge 3 ] && hint "Several carriers did not answer. Make sure the Kharej tunnel is running and up to date (run 'wattun heal' on Kharej if upgraded)."
+    [ "$nolink" -ge 3 ] && hint "Several carriers did not answer. Make sure the exit tunnel is running and up to date (run 'wattun heal' on the exit server if upgraded)."
     { [ "$NONINTERACTIVE" != 1 ] && echo && confirm "Use one of the types that failed anyway?" n && at_force; } || return 1
     at_to_t
   else
     at_table
-    [ "${#AT_RANK[@]}" -le 1 ] && [ "$nolink" -ge 3 ] && hint "Other carriers did not answer — check that Kharej is running and not blocked by the firewall."
+    [ "${#AT_RANK[@]}" -le 1 ] && [ "$nolink" -ge 3 ] && hint "Other carriers did not answer — check that exit server is running and not blocked by the firewall."
     at_choose || { warn "No change."; [ "$NONINTERACTIVE" = 1 ] && return 1; return 0; }
     if [ "$AT_SEL_KEY" = "$cur" ] && [ "$T_CARRIER" = "$(cfg "$n" carrier)" ] && is_reverse "$n"; then
       ok "'$n' already uses $AT_SEL_LABEL."
@@ -6430,8 +6431,8 @@ ac_load() { # name -> T_* from the running tunnel's config (matrix runs on the s
 }
 ac_matrix_cmd() { # name : test every anti-censor combination, apply the best that connects
   local n=$1
-  [ "$(role "$n")" = Iran ] || { err "'$n' is not an Iran tunnel (the matrix runs client-side)."; return 1; }
-  is_reverse "$n" && { err "'$n' is a reverse tunnel; the desync matrix needs a normal Iran tunnel."; return 1; }
+  [ "$(role "$n")" = Iran ] || { err "'$n' is not an entry tunnel (the matrix runs client-side)."; return 1; }
+  is_reverse "$n" && { err "'$n' is a reverse tunnel; the desync matrix needs a normal entry tunnel."; return 1; }
   local cr; cr=$(cfg "$n" carrier)
   if ! is_pool_list "$cr"; then
     if [ "$cr" = icmp ]; then
@@ -6724,7 +6725,7 @@ cdn_tune() { # [full] : needs T_CARRIER T_PEER T_KEY T_PATH T_SNI (the domain), 
   pd=$T_PEER; case "$pd" in *,*) pd="$T_SNI:$port" ;; esac
   [ "$car" = h2 ] && [ "$AT_QUIET" != 1 ] && hint "h2 does not work through Cloudflare; use grpc or wss"
   if [ "$AT_FULL" = 1 ] && [ "$AT_QUIET" != 1 ]; then # the Kharej tunnel runs one carrier; say what the other CDN carrier would have been
-    case "$car" in wss) hint "grpc: not offered by this Kharej tunnel" ;; grpc) hint "wss: not offered by this Kharej tunnel" ;; esac
+    case "$car" in wss) hint "grpc: not offered by this exit tunnel" ;; grpc) hint "wss: not offered by this exit tunnel" ;; esac
   fi
   at_prep || return 1
   [ "$AT_QUIET" = 1 ] || at_busy "Cloudflare edges"
@@ -6799,7 +6800,7 @@ cdn_tune_cmd() { # name [full] : re-run the CDN tuning for an Iran CDN tunnel, s
   local n=$1 full=0 cur new
   [ "${2:-}" = full ] && full=1
   cdn_ok || { err "CDN tuning needs wattun $CDN_MINVER or newer (this is $(bin_ver)). Run: $SELF update"; return 1; }
-  cdn_load_t "$n" || { err "'$n' is not an Iran tunnel on a CDN carrier (ws, wss, h2, h2c, grpc) with a domain."; return 1; }
+  cdn_load_t "$n" || { err "'$n' is not an entry tunnel on a CDN carrier (ws, wss, h2, h2c, grpc) with a domain."; return 1; }
   cur=$(cfg "$n" peer)/$(cfg "$n" fp)/$(cfg "$n" ech)/$(cfg "$n" tls-frag)
   page "CDN tune" "$n"
   hint "Testing from this server. The running tunnel is not touched until you confirm."
@@ -6808,7 +6809,7 @@ cdn_tune_cmd() { # name [full] : re-run the CDN tuning for an Iran CDN tunnel, s
   cdn_tune "$full" || { err "Could not prepare the test (is $AUTO_RUN writable?)."; return 1; }
   if [ -z "$CT_IDX" ]; then
     echo; err "No CDN variant got a working link from this server. Nothing was changed."
-    hint "Check that the Kharej tunnel is running and the domain is proxied by Cloudflare."
+    hint "Check that the exit tunnel is running and the domain is proxied by Cloudflare."
     return 1
   fi
   at_table
@@ -6970,9 +6971,9 @@ icmp_path_report() { # name host
   local_icmp_check - "$(cfg "$n" icmp-type)"
   sec_hdr "Diagnosis"
   if [ -z "$ok_sizes" ]; then
-    err "Kharej drops ping at every size"
-    hint " · Allow ICMP in Kharej's cloud firewall (or wait if route blocks ICMP)"
-    hint " · One-way block? Test from Kharej; switch both sides to reverse ICMP (Adv -> d)"
+    err "The exit server drops ping at every size"
+    hint " · Allow ICMP in the exit server's cloud firewall (or wait if route blocks ICMP)"
+    hint " · One-way block? Test from the exit server; switch both sides to reverse ICMP (Adv -> d)"
   elif [ -n "$bad_sizes" ] && [ "$maxok" -lt 256 ]; then
     err "Max ICMP size ~$maxok B (below tunnel 256 B minimum)"
     hint " · Switch both sides to another carrier (udp, tcp, wss)"
@@ -6981,7 +6982,7 @@ icmp_path_report() { # name host
     hint " · Set  mtu: $maxok  in $CONF/<name>.yml on both sides and restart"
   elif [ "$pout" -gt 0 ] && [ "$pin" -eq 0 ]; then
     err "Ping passes, tunnel packets get no reply"
-    hint " · Re-paste Kharej token (key/icmp-type check) or try icmp-type: timestamp"
+    hint " · Re-paste the exit token (key/icmp-type check) or try icmp-type: timestamp"
     hint " · Otherwise switch carrier (udp, tcp, wss)"
   elif [ "$pin" -gt 0 ]; then
     warn "Ping passes; tunnel went silent recently (auto-heal retries)"
@@ -7010,7 +7011,7 @@ test_tunnel() {
   if [ "$r" = Iran ]; then
     host=${peer%:*}; port=${peer##*:}; [ "$host" = "$peer" ] && port=''
     if [ "$cr" = icmp ] && is_reverse "$n"; then
-      hint " · Reverse ICMP: Kharej pings this server — run Doctor on Kharej"
+      hint " · Reverse ICMP: the exit server pings this server — run Doctor on the exit server"
     elif [ "$cr" = icmp ]; then
       spin_start "Pinging $host"
       ping -c 3 -W 2 -q "$host" >/dev/null 2>&1; e=$?
@@ -7072,9 +7073,9 @@ test_tunnel() {
       done
     fi
   else
-    if [ "$r" = Kharej ]; then err "Link        no Iran client connected"; else err "Link        DISCONNECTED"; fi
-    hint " · Key/carrier mismatch -> re-paste Kharej token"
-    hint " · Peer down or port blocked -> check Kharej status & firewall"
+    if [ "$r" = Kharej ]; then err "Link        no entry server client connected"; else err "Link        DISCONNECTED"; fi
+    hint " · Key/carrier mismatch -> re-paste the exit token"
+    hint " · Peer down or port blocked -> check the exit server status & firewall"
     hint " · Route filtered -> run auto-test or blackout"
     if [ "$r" = Iran ] && is_pool "$cr" && ! is_reverse "$n" && [ -n "$host" ] && [ -n "$port" ] \
        && timeout 4 bash -c "</dev/tcp/$host/$port" 2>/dev/null; then
@@ -7086,7 +7087,7 @@ test_tunnel() {
   if [ "$r" = Iran ] && [ "$cr" = icmp ] && [ "$(jget "$s" alive)" != true ]; then
     if is_reverse "$n"; then
       sec_hdr "Local ICMP"
-      if local_icmp_check reverse-iran "$(cfg "$n" icmp-type)"; then hint " · Fix rule above so Kharej pings reach this host"
+      if local_icmp_check reverse-iran "$(cfg "$n" icmp-type)"; then hint " · Fix rule above so the exit server pings reach this host"
       else ok "Local firewall allows ICMP"; fi
     else icmp_path_report "$n" "${peer%:*}"; fi
   fi
@@ -7096,11 +7097,11 @@ test_tunnel() {
     idle=$(journalctl -u "${WAT_PREFIX}@$n" --since "-6 hours" --no-pager -o cat 2>/dev/null | grep -c 'idle, closing')
     echo
     if [ "$seen" -gt 0 ]; then
-      warn "Iran connected $seen time(s) in 6h, went idle $idle time(s) (return path blocked?)"
+      warn "Entry server connected $seen time(s) in 6h, went idle $idle time(s) (return path blocked?)"
     else
-      warn "No Iran connection in the last 6h"
+      warn "No entry server connection in the last 6h"
       if is_rpool "$cr" && is_reverse "$n"; then
-        hint " · Verify Iran listens on :${peer##*:}/$(rproto "$cr") and firewall allows it"
+        hint " · Verify the entry server listens on :${peer##*:}/$(rproto "$cr") and firewall allows it"
       else
         hint " · Verify key, carrier, and open port/ICMP in cloud firewall"
       fi
@@ -7112,7 +7113,7 @@ test_tunnel() {
       timeout 4 bash -c "</dev/tcp/$host/$port" 2>/dev/null; e=$?
       spin_stop
       if [ "$e" -eq 0 ]; then ok "Reverse TCP $host:$port reachable"
-      else err "Reverse TCP $host:$port unreachable from Kharej"; fi
+      else err "Reverse TCP $host:$port unreachable from exit server"; fi
     fi
     if [ "$cr" = icmp ]; then
       sec_hdr "Local ICMP"
@@ -7123,18 +7124,18 @@ test_tunnel() {
       fi
       REPLY_V=''
       if is_reverse "$n"; then REPLY_V=$peer
-      elif [ -t 0 ]; then echo; ask "Iran IP to ping (Enter = skip)" ""; fi
+      elif [ -t 0 ]; then echo; ask "The entry IP to ping (Enter = skip)" ""; fi
       if [ -n "$REPLY_V" ]; then
         spin_start "Pinging $REPLY_V"
         ping -c 3 -W 2 -q "$REPLY_V" >/dev/null 2>&1; e=$?
         spin_stop
-        if [ "$e" -eq 0 ]; then ok "Kharej -> Iran ping ok ($REPLY_V)"
-        else err "Kharej -> Iran ping failed ($REPLY_V)"; fi
+        if [ "$e" -eq 0 ]; then ok "Exit server -> the entry server ping ok ($REPLY_V)"
+        else err "Exit server -> the entry server ping failed ($REPLY_V)"; fi
         if is_reverse "$n"; then
-          [ "$e" -eq 0 ] && hint " · Check reverse: true, key, and icmp-type on Iran"
-          [ "$e" -ne 0 ] && hint " · Reverse requires Kharej -> Iran ping (check Iran firewall)"
+          [ "$e" -eq 0 ] && hint " · Check reverse: true, key, and icmp-type on the entry server"
+          [ "$e" -ne 0 ] && hint " · Reverse requires the exit server -> the entry server ping (check the entry firewall)"
         else
-          [ "$e" -eq 0 ] && hint " · If Iran -> Kharej fails while this passes, use reverse ICMP (Adv -> d)"
+          [ "$e" -eq 0 ] && hint " · If the entry server -> the exit server fails while this passes, use reverse ICMP (Adv -> d)"
         fi
       fi
     fi
@@ -7156,7 +7157,7 @@ test_tunnel() {
     fi
   done < <(yml_maps "$n")
   if [ "$r" = Iran ] && [ "$(jget "$s" alive)" = true ]; then speed_test "$n"
-  elif [ "$r" = Kharej ]; then hint " · Speed test runs on Iran (press [v] there)"; fi
+  elif [ "$r" = Kharej ]; then hint " · Speed test runs on the entry server (press [v] there)"; fi
   e=$(journalctl -u "${WAT_PREFIX}@$n" -n 200 --no-pager -o cat 2>/dev/null | grep -iE "error|fail|denied|refused|restart needed" | tail -5)
   [ -n "$e" ] && { sec_hdr "Recent log errors"; printf '%s\n' "$e" | sed "s/^/  $GRY/; s/\$/$RST/"; }
   return 0
@@ -7169,7 +7170,7 @@ speed_test() { # name [mb]
   local n=$1 mb=${2:-10} m d label secs mbs mbit er s v cols sp_peak=200
   local -a sp_dir=() sp_ok=() sp_mbs=() sp_mbit=() sp_secs=() sp_err=()
   if [ "$(role "$n")" = Kharej ]; then
-    err "Speed test runs on Iran only (press [m] here for live monitor)"
+    err "Speed test runs on the entry server only (press [m] here for live monitor)"
     return
   fi
   m=$(cfg "$n" metrics); [ -n "$m" ] || { warn "Speed test needs metrics: in $n.yml"; return; }
@@ -7216,7 +7217,7 @@ speed_test() { # name [mb]
       fi
     else
       printf '  %s✘%s %-9s %sfailed%s  %s\n' "$RED" "$RST" "$label" "$RED" "$RST" "${sp_err[$idx]}"
-      [[ "${sp_err[$idx]}" == *"1.8.1"* ]] && warn "Kharej runs older wattun — run: $SELF update"
+      [[ "${sp_err[$idx]}" == *"1.8.1"* ]] && warn "The exit server runs older wattun — run: $SELF update"
     fi
   done
 }
@@ -7364,13 +7365,13 @@ unmute_cmd() { carrier_toggle_cmd unmute "$@"; }
 status_all() { # plain, scriptable list
   local n any=0
   for n in $(listed_tunnels); do any=1; status_row "$n"; done
-  [ "$any" = 1 ] || { warn "No tunnels yet. Start with Kharej: run $SELF and press n."; return 1; }
+  [ "$any" = 1 ] || { warn "No tunnels yet. Start with the exit server: run $SELF and press n."; return 1; }
 }
 status_row() {
   local n=$1 r cr load
   r=$(role "$n"); cr=$(carrier_label "$n"); tinfo "$n"; state_cell "$r" "$TI_STATE"
   load=''; [ "$TI_STATE" != stopped ] && { [ "$r" = Kharej ] && load="clients $TI_SESS" || load="streams $TI_STREAMS"; }
-  printf '  %-12s %-6s %-5s %s%s %-12s%s %-6s %-11s %s\n' "${n:0:12}" "$r" "$cr" "$SC_COL" "$SC_DOT" "${SC_TXT^^}" "$RST" \
+  printf '  %-12s %-6s %-5s %s%s %-12s%s %-6s %-11s %s\n' "${n:0:12}" "$(role_label "$r")" "$cr" "$SC_COL" "$SC_DOT" "${SC_TXT^^}" "$RST" \
     "$([ "$TI_STATE" = up ] && printf '%.0fms' "$TI_RTT" || echo -)" "$load" "$(ports_summary "$n" 17)"
 }
 tunnel_card() {
@@ -7388,7 +7389,7 @@ tunnel_card() {
 
   local boot='boot off'; [ "$srv_en" = enabled ] && boot='boot on'
   [ -n "$TI_WHY" ] && box_row "${SC_COL}${TI_WHY}${RST}"
-  [ -f "$CONF/$n.repaste" ] && box_row "${YEL}new token: press t and paste it on Iran${RST}"
+  [ -f "$CONF/$n.repaste" ] && box_row "${YEL}new token: press t and paste it on the entry server${RST}"
   if [ "$srv_act" = active ]; then box_row "${GRY}active${srv_up:+ $srv_up} · $boot${RST}"
   else box_row "${GRY}$srv_act · $boot${RST}"; fi
   if is_auto_kharej "$n"; then
@@ -7404,10 +7405,10 @@ tunnel_card() {
   if [ -n "$par" ]; then
     box_row "$(kv reverse "to Iran $(cfg "$n" peer-icmp)")"
   elif is_auto_kharej "$n"; then
-    if [ -f "$CONF/$n.iranip" ]; then sub="Iran $(head -1 "$CONF/$n.iranip" 2>/dev/null)"
-    elif [ -f "$CONF/$n-r.yml" ]; then sub="Iran $(cfg "$n-r" peer-icmp)"
-    elif systemctl is-active -q "${WAT_PREFIX}-autowatch-$n.service" 2>/dev/null; then sub="waiting for Iran"
-    else sub="Iran IP pending ($SELF auto-ip $n IP)"; fi
+    if [ -f "$CONF/$n.iranip" ]; then sub="Entry server $(head -1 "$CONF/$n.iranip" 2>/dev/null)"
+    elif [ -f "$CONF/$n-r.yml" ]; then sub="Entry server $(cfg "$n-r" peer-icmp)"
+    elif systemctl is-active -q "${WAT_PREFIX}-autowatch-$n.service" 2>/dev/null; then sub="waiting for entry server"
+    else sub="The entry IP pending ($SELF auto-ip $n IP)"; fi
     [ -n "$AN_D$AN_R$AN_E" ] || box_row "$(kv auto "$sub")"
   elif [ "$cr" = icmp ] && is_reverse "$n"; then
     if [ "$r" = Iran ]; then box_row "$(kv reverse "pinged by ${peer:--}")"; else box_row "$(kv reverse "pings ${peer:--}")"; fi
@@ -7532,7 +7533,7 @@ show_token() {
   local n=$1
   [ "$(role "$n")" = Kharej ] && [ ! -f "$CONF/$n.token" ] && { rebuild_kharej_token "$n" || true; }
   if [ ! -f "$CONF/$n.token" ]; then
-    err "No token stored for '$n' (tokens exist only on Kharej tunnels)."; return 1
+    err "No token stored for '$n' (tokens exist only on the exit tunnels)."; return 1
   fi
   refresh_token "$n"
   if is_auto_kharej "$n" && auto_needs_reopen "$n"; then
@@ -7541,7 +7542,7 @@ show_token() {
   printf '  %s%s%s\n' "$BOLD$YEL" "$(cat "$CONF/$n.token")" "$RST"; token_qr "$(cat "$CONF/$n.token")"
   hint "Contains secret key — share privately."
   if [ -f "$CONF/$n.repaste" ]; then
-    warn "This token is new: paste it on Iran (Iran tunnel page, key t) or Iran's auto test keeps failing."
+    warn "This token is new: paste it on the entry server (the entry tunnel page, key t) or the entry server's auto test keeps failing."
     rm -f "$CONF/$n.repaste"
   fi
 }
@@ -7576,21 +7577,21 @@ change_peer() {
   if is_reverse "$n"; then
     if [ "$r" = Kharej ]; then
       # reverse: this server dials Iran, so its peer is the address that must be repointed here
-      if [ "$cr" = icmp ]; then ask_ok "New Iran address (IPv4)" "$oh" v_ipv4 || return 1; v=$REPLY_V
+      if [ "$cr" = icmp ]; then ask_ok "New the entry address (IPv4)" "$oh" v_ipv4 || return 1; v=$REPLY_V
       else
-        ask_ok "New Iran address (host or host:port)" "$old" v_host || return 1
+        ask_ok "New the entry address (host or host:port)" "$old" v_host || return 1
         split_hp "$REPLY_V"
         v=$(join_hp "$HP_HOST" "${HP_PORT:-$op}")
       fi
       set_value "$n" peer "$v"
       step "Restarting ${WAT_PREFIX}@$n" systemctl restart "${WAT_PREFIX}@$n" || return 1
       wait_link "$n" 20 && ok "CONNECTED (RTT ${LINK_RTT} ms)" || warn "Not connected yet."
-      [ "$cr" != icmp ] && hint "If the carrier port changed too, set the same listen port on Iran (tunnel page, h)."
+      [ "$cr" != icmp ] && hint "If the carrier port changed too, set the same listen port on the entry server (tunnel page, h)."
       return 0
     fi
     # reverse on Iran: this server is the listener, so only its own port is local
     [ "$cr" = icmp ] && { hint "Reverse ICMP has no port to change: this server only answers ping."; return 0; }
-    ask_ok "New carrier listen port on this server (the same port on Kharej)" "$op" v_port || return 1
+    ask_ok "New carrier listen port on this server (the same port on the exit server)" "$op" v_port || return 1
     np=$((10#$REPLY_V))
     if listen_blocked "$(rproto "$cr")" "$np" && [ "$np" != "$op" ]; then
       err "Port $np/$(rproto "$cr") is already in use here by $(listen_conflict_desc "$(rproto "$cr")" "$np")."; return 1
@@ -7600,11 +7601,11 @@ change_peer() {
     fw_open "$np/$(rproto "$cr")"
     step "Restarting ${WAT_PREFIX}@$n" systemctl restart "${WAT_PREFIX}@$n" || return 1
     wait_link "$n" 20 && ok "CONNECTED (RTT ${LINK_RTT} ms)" || warn "Not connected yet."
-    hint "On Kharej set the same port as its peer target (tunnel page, h)."
+    hint "On the exit server set the same port as its peer target (tunnel page, h)."
     return 0
   fi
   # normal: Iran dials Kharej
-  ask_ok "New Kharej address (host or host:port)" "$old" v_host || return 1
+  ask_ok "New the exit address (host or host:port)" "$old" v_host || return 1
   split_hp "$REPLY_V"
   if is_raw_carrier "$cr"; then # raw-IP carriers take a bare host; a typed port would break the raw socket
     [ -n "$HP_PORT" ] && hint "Raw-IP carrier: dropped the port, the peer is a bare address."
@@ -7614,7 +7615,7 @@ change_peer() {
       [ -n "$op" ] || { err "This carrier needs host:port (for example example.com:443)."; return 1; }
       HP_PORT=$op; hint "No port given: keeping port $op."
     fi
-    v_port "$HP_PORT" >/dev/null 2>&1 || { err "The Kharej address needs a valid port, like host:443."; return 1; }
+    v_port "$HP_PORT" >/dev/null 2>&1 || { err "The exit address needs a valid port, like host:443."; return 1; }
     np=$((10#$HP_PORT))
     v=$(join_hp "$HP_HOST" "$np")
   fi
@@ -7625,7 +7626,7 @@ change_peer() {
 change_key() {
   local n=$1 k t u
   if [ "$(role "$n")" = Kharej ]; then
-    warn "Every Iran server on this tunnel disconnects until it gets the new token."
+    warn "Every entry server on this tunnel disconnects until it gets the new token."
     confirm "Make a new key and token?" n || return 0
     [ -f "$CONF/$n.token" ] || rebuild_kharej_token "$n" || true
     k=$(new_key); ( umask 077; printf '%s\n' "$k" >"$CONF/$n.key" )
@@ -7640,11 +7641,11 @@ change_key() {
       systemctl is-enabled -q "${WAT_PREFIX}@$u" 2>/dev/null || continue
       step "Restarting extended listener ${WAT_PREFIX}@$u" systemctl restart "${WAT_PREFIX}@$u"
     done
-    echo; ok "New token. Paste it on each Iran server (tunnel page, t):"; echo
+    echo; ok "New token. Paste it on each entry server (tunnel page, t):"; echo
     show_token "$n"
   else
     local f="$CONF/$n.yml" oldrev=0 oldlisten='' oldproto='' keepres='' rport=''
-    ask_ok "Token from Kharej" "" v_token || return 1
+    ask_ok "Token from exit server" "" v_token || return 1
     t=$REPLY_V; read_token "$t"
     if [ "$T_CARRIER" = auto ]; then # auto token: the type is chosen by testing, so test now and apply the winner
       local oldkey oldauto=0
@@ -7652,7 +7653,7 @@ change_key() {
       oldkey=$(cat "$CONF/$n.key" 2>/dev/null || true)
       ( umask 077; printf '%s\n' "$T_KEY" >"$CONF/$n.key" )
       ( umask 077; printf '%s\n' "$t" >"$CONF/$n.auto" ); chmod 600 "$CONF/$n.auto"
-      ok "Token accepted: Kharej ${T_PEER%%[:,]*}. The running tunnel stays up while the types are tested."
+      ok "Token accepted: the exit server ${T_PEER%%[:,]*}. The running tunnel stays up while the types are tested."
       if [ "$NONINTERACTIVE" = 1 ]; then
         hint "Now pick the type that works: $SELF auto-test $n"
         return 0
@@ -7660,13 +7661,13 @@ change_key() {
       AT_APPLIED=0
       auto_test_cmd "$n" || true
       if [ "$AT_APPLIED" = 1 ]; then
-        wait_link "$n" 10 && ok "Connected to the new Kharej." || warn "Switched, not connected yet. Press d to diagnose."
+        wait_link "$n" 10 && ok "Connected to the new exit server." || warn "Switched, not connected yet. Press d to diagnose."
         return 0
       fi
       # nothing was chosen: put the old key back, or the next restart would use a key the old Kharej rejects
       [ -n "$oldkey" ] && ( umask 077; printf '%s\n' "$oldkey" >"$CONF/$n.key" )
       [ "$oldauto" = 1 ] || rm -f "$CONF/$n.auto"
-      hint "Nothing changed: '$n' still uses its old Kharej."
+      hint "Nothing changed: '$n' still uses its old exit server."
       return 0
     fi
     v_carrier_list "$T_CARRIER" || return 1 # D7: a shaped carrier cannot be a bond leg (engine refuses it)
@@ -7718,7 +7719,7 @@ change_key() {
     for it in ${MAPS[@]+"${MAPS[@]}"}; do
       allowed_has "$(spec_T "$it")" "$(spec_P "$it")" || missing="$missing $(spec_T "$it")/$(spec_P "$it")"
     done
-    [ -n "$missing" ] && warn "Kharej does not allow:${missing//\/tcp/} — those ports will be refused until you list them on Kharej (tunnel page, p)."
+    [ -n "$missing" ] && warn "The exit server does not allow:${missing//\/tcp/} — those ports will be refused until you list them on the exit server (tunnel page, p)."
   fi
 }
 delete_tunnel() {
@@ -7793,7 +7794,7 @@ set_direction() { # name
   reverse_hint "$cr"
   if is_rpool "$cr"; then
     if is_reverse "$n"; then
-      confirm "Switch '$n' back to the normal direction (Iran connects to Kharej)?" n || return 1
+      confirm "Switch '$n' back to the normal direction (the entry server connects to the exit server)?" n || return 1
       if [ "$r" = Kharej ]; then
         split_hp "$(cfg "$n" peer)"; pp=$HP_PORT
         v_port "$pp" >/dev/null 2>&1 || { err "Cannot read the carrier port from peer."; return 1; }
@@ -7805,11 +7806,11 @@ set_direction() { # name
       fi
       unset_value "$n" reverse
     else
-      confirm "Switch '$n' to reverse (Kharej connects out to Iran)?" n || return 1
+      confirm "Switch '$n' to reverse (the exit server connects out to the entry server)?" n || return 1
       if [ "$r" = Kharej ]; then
         split_hp "$(cfg "$n" listen)"; pp=$HP_PORT
         v_port "$pp" >/dev/null 2>&1 || { err "Cannot read the carrier port from listen."; return 1; }
-        ask_ok "Iran server IP address (IPv4 or IPv6)" "" v_ip || return 1; ip=$REPLY_V
+        ask_ok "Entry server IP address (IPv4 or IPv6)" "" v_ip || return 1; ip=$REPLY_V
         set_value "$n" peer "$(join_hp "$ip" "$pp")"
         [ "$cr" = udp ] || unset_value "$n" listen # reverse udp keeps it: the source port of the punches
         if [ -f "$CONF/$n.token" ] && read_token "$(cat "$CONF/$n.token")" && [ -n "$T_SNI" ]; then
@@ -7830,13 +7831,13 @@ set_direction() { # name
       esac
     fi
   elif is_reverse "$n"; then
-    confirm "Switch '$n' back to the normal direction (Iran sends the pings)?" n || return 1
+    confirm "Switch '$n' back to the normal direction (the entry server sends the pings)?" n || return 1
     unset_value "$n" reverse
     [ "$r" = Kharej ] && unset_value "$n" peer
   else
-    confirm "Switch '$n' to reverse (Kharej sends the pings)?" n || return 1
+    confirm "Switch '$n' to reverse (the exit server sends the pings)?" n || return 1
     if [ "$r" = Kharej ]; then
-      ask_ok "Iran server IPv4 address" "" v_ipv4 || return 1; ip=$REPLY_V
+      ask_ok "Entry server IPv4 address" "" v_ipv4 || return 1; ip=$REPLY_V
       set_value "$n" peer "$ip"
     fi
     set_value "$n" reverse true
@@ -8045,11 +8046,11 @@ adv_menu() { # name : max-mbps, fec, bind, icmp-type, direction, state files, FE
          esac; changed=1 ;;
       a) [ "$r" = Iran ] || continue; echo; ask_ok "Bind address" "$(cfg "$n" bind | sed 's/^$/0.0.0.0/')" v_bind || continue
          if [ "$REPLY_V" = 0.0.0.0 ]; then unset_value "$n" bind; else set_value "$n" bind "$REPLY_V"; fi; changed=1 ;;
-      i) [ "$cr" = icmp ] || continue; echo; hint "Must match Kharej."; ask_ok "ICMP type" "$(cfg "$n" icmp-type | sed 's/^$/echo/')" v_icmp || continue
+      i) [ "$cr" = icmp ] || continue; echo; hint "Must match the exit server."; ask_ok "ICMP type" "$(cfg "$n" icmp-type | sed 's/^$/echo/')" v_icmp || continue
          if [ "$REPLY_V" = echo ]; then unset_value "$n" icmp-type; else set_value "$n" icmp-type "$REPLY_V"; fi; changed=1 ;;
       h) hop_ok "$n" || continue
          [ -n "$(bin_ver_ok 3.3.9)" ] || { err "udp hop needs wattun 3.3.9+ on this server (run: $SELF update)."; sleep 1; continue; }
-         echo; hint "Sends from a new UDP source port every N-1.5N packets: passes a filter that cuts each flow after ~30 packets. 12 = field setting. Any Kharej connects; Kharej 3.3.9+ downloads at full speed."
+         echo; hint "Sends from a new UDP source port every N-1.5N packets: passes a filter that cuts each flow after ~30 packets. 12 = field setting. Any exit server connects; the exit server 3.3.9+ downloads at full speed."
          ask_ok "Packets per source port (0 = off)" "$(cfg "$n" udp-hop)" v_udp_hop || continue
          case "$REPLY_V" in ''|-|default|0) unset_value "$n" udp-hop ;; *) set_value "$n" udp-hop "$REPLY_V" ;; esac; changed=1 ;;
       y) case "$cr" in icmp|udp) ;; *) continue ;; esac
@@ -8395,8 +8396,8 @@ spoofhelp_page() { # [name]
   printf '  %sSpoof%s    fake-sni          decoy TLS hello (peer drops it)\n' "$CYN" "$RST"
   printf '  %sShape%s    tcp-mimic, tls-frag, ech, hdr-mask, udp-dns, pool-rotate, shape-data, noise\n' "$CYN" "$RST"
   printf '  %sOther%s    fec (loss parity) · governor (ICMP pacing)\n\n' "$CYN" "$RST"
-  hint "Auto mode can also test the 13 F19 shaped carriers: --extended on Kharej (both ends 3.3.0)."
-  hint "Does not hide server IPs, traffic volume/timing, or Iran↔user plaintext (no VLESS/Trojan handshake mimicry)."
+  hint "Auto mode can also test the 13 F19 shaped carriers: --extended on the exit server (both ends 3.3.0)."
+  hint "Does not hide server IPs, traffic volume/timing, or the entry server↔user plaintext (no VLESS/Trojan handshake mimicry)."
   echo
   printf '  %s%-30s %s%s\n' "$BOLD" "Symptom" "Use" "$RST"
   printf '  %-30s %s\n' "SNI allowlist cuts flow" "rst/synrst mode"
@@ -8456,7 +8457,7 @@ blackout_cmd() { # name [sni_or_preset] : turn the resilience kit on when a cens
   [ "$(uname -s)" = Linux ] || { err "The resilience kit is a Linux feature (fake-SNI needs CAP_NET_RAW, like the icmp carrier)."; return 1; }
   [ -f "$CONF/$n.yml" ] || { err "No tunnel named '$n'."; return 1; }
   ac_dialer "$n" || {
-    err "'$n' does not dial the carrier, so anti-censorship runs on its other end (Iran normally, Kharej when reverse)."; return 1; }
+    err "'$n' does not dial the carrier, so anti-censorship runs on its other end (the entry server normally, the exit server when reverse)."; return 1; }
 
   if [ -z "$sni" ] && [ "$NONINTERACTIVE" != 1 ]; then
     echo
@@ -8477,7 +8478,7 @@ blackout_cmd() { # name [sni_or_preset] : turn the resilience kit on when a cens
 
   # Custom SNI domain
   [ "$(role "$n")" = Iran ] && is_pool "$(cfg "$n" carrier)" && ! is_reverse "$n" || {
-    err "'$n' is not a direct Iran tunnel on a pool carrier (tcp, tls, ws, wss, h2, h2c, grpc); the kit is client-only and only attaches there."; return 1; }
+    err "'$n' is not a direct entry tunnel on a pool carrier (tcp, tls, ws, wss, h2, h2c, grpc); the kit is client-only and only attaches there."; return 1; }
   v_sni_name "$sni" || return 1
   [ "$(bin_ver_ok 2.7.0)" = 1 ] || { err "fake-sni needs wattun 2.7.0 or newer on this server (run: $SELF update)."; return 1; }
   set_value "$n" fake-sni "$sni"
@@ -8500,7 +8501,7 @@ arm_blackout_cmd() { # name
   [ -f "$CONF/$n.yml" ] || { err "No tunnel named '$n'."; return 1; }
   r=$(role "$n")
   if [ "$r" = Kharej ]; then
-    say "  ${BOLD}Arming Kharej '$n' in Fortress Mode for Blackout Resilience${RST}"
+    say "  ${BOLD}Arming exit server '$n' in Fortress Mode for Blackout Resilience${RST}"
     if [ "$(uname -s)" = Linux ]; then
       sysctl -w net.ipv4.icmp_echo_ignore_all=0 >/dev/null 2>&1 || true
       sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1 || true
@@ -8526,17 +8527,17 @@ arm_blackout_cmd() { # name
     [ -n "$(cfg "$n" dns-relay-upstream)" ] || set_value "$n" dns-relay-upstream "1.1.1.1:53"
     fw_open "$ptcp/tcp $ptls/tcp $pwss/tcp $pudp/udp" >/dev/null 2>&1 || true
     systemctl restart "${WAT_PREFIX}@$n" >/dev/null 2>&1 || true
-    ok "Kharej '$n' armed in Fortress Mode (ICMP, TCP:$ptcp, TLS:$ptls, WSS:$pwss, UDP:$pudp)."
-    say "  Emergency blackout token for Iran distribution:"
+    ok "Exit server '$n' armed in Fortress Mode (ICMP, TCP:$ptcp, TLS:$ptls, WSS:$pwss, UDP:$pudp)."
+    say "  Emergency blackout token for the entry server distribution:"
     refresh_token "$n" fortress
     show_token "$n"
   else
-    say "  ${BOLD}Arming Iran '$n' for Autonomous Blackout Failover${RST}"
+    say "  ${BOLD}Arming entry server '$n' for Autonomous Blackout Failover${RST}"
     set_value "$n" path-probe-max "6s"
     set_value "$n" governor true
     heal_enable >/dev/null 2>&1 || true
     systemctl restart "${WAT_PREFIX}@$n" >/dev/null 2>&1 || true
-    ok "Iran '$n' armed for Autonomous Failover (fast silence detection, auto-heal timer active)."
+    ok "Entry server '$n' armed for Autonomous Failover (fast silence detection, auto-heal timer active)."
   fi
   return 0
 }
@@ -8631,7 +8632,7 @@ preset_cmd() { # name [preset]
   local n=$1 p=${2:-}
   [ "$(uname -s)" = Linux ] || { err "Anti-censorship presets are a Linux feature."; return 1; }
   [ -f "$CONF/$n.yml" ] || { err "No tunnel named '$n'."; return 1; }
-  ac_dialer "$n" || { err "'$n' does not dial the carrier, so presets run on its other end (Iran normally, Kharej when reverse)."; return 1; }
+  ac_dialer "$n" || { err "'$n' does not dial the carrier, so presets run on its other end (the entry server normally, the exit server when reverse)."; return 1; }
   if [ -z "$p" ] && [ "$NONINTERACTIVE" != 1 ]; then
     pick_preset "cloudflare" || return 1; p=$REPLY_V
   fi
@@ -8729,9 +8730,9 @@ profile_cmd() { # profile save|list|show|del|apply NAME [tunnel]
         [ -n "$tun" ] || tun=$(prof_only_tunnel)
         [ -n "$tun" ] || { err "Name the tunnel explicitly (profile apply $name TUNNEL)."; return 1; }
         [ -f "$CONF/$tun.yml" ] || { err "No tunnel named '$tun'."; return 1; }
-        [ "$(role "$tun")" = Iran ] || { err "'$tun' is not an Iran tunnel; these keys are client-only."; return 1; }
+        [ "$(role "$tun")" = Iran ] || { err "'$tun' is not an entry tunnel; these keys are client-only."; return 1; }
         if [ -f "$(prof_path "$name")" ]; then
-          [ "$(role "$tun")" = Iran ] && is_pool_list "$(cfg "$tun" carrier)" || { err "'$tun' is not an Iran tunnel on a pool carrier (tcp, tls, ws, wss, h2, h2c, grpc, alone or bonded); these keys are client-only."; return 1; }
+          [ "$(role "$tun")" = Iran ] && is_pool_list "$(cfg "$tun" carrier)" || { err "'$tun' is not an entry tunnel on a pool carrier (tcp, tls, ws, wss, h2, h2c, grpc, alone or bonded); these keys are client-only."; return 1; }
           prof_apply "$name" "$tun" || return 1
         else
           err "No profile named '$name'."
@@ -8815,16 +8816,16 @@ change_type() { # name : one place to change how the two servers connect, whatev
     if [ -f "$CONF/$n.auto" ]; then
       auto_test_cmd "$n"; return
     fi
-    say "  In use: $c. Kharej fixed this type when it made the token."
-    hint "To choose freely: on Kharej press n, then paste the new token here with t."
+    say "  In use: $c. The exit server fixed this type when it made the token."
+    hint "To choose freely: on the exit server press n, then paste the new token here with t."
     return 0
   fi
   if is_auto_kharej "$n"; then
-    say "  In use: $(in_use "$n" | sed 's/^$/none yet/'). Iran chooses the type: on Iran, tunnel page, c."
+    say "  In use: $(in_use "$n" | sed 's/^$/none yet/'). The entry server chooses the type: on the entry server, tunnel page, c."
     return 0
   fi
   say "  In use: $c, fixed when the tunnel was made."
-  hint "To let Iran choose: press n here, paste the token on Iran with t, then delete this tunnel."
+  hint "To let the entry server choose: press n here, paste the token on the entry server with t, then delete this tunnel."
 }
 # ======================================================================================
 #  Kernel Speed Boost (/boost)
@@ -9056,7 +9057,7 @@ bond_retest_set() { # name value : store the setting and install/remove its time
   local n=$1 v
   v=$(bondretest_ok "$2") || { err "Use off, 30m, 1h, 6h or daily-offpeak."; return 1; }
   bond_retest_visible "$(role "$n")" "$(cfg "$n" carrier)" \
-    || { err "Bond auto-retest applies to a bonded tunnel on Iran (carrier list with '+'), not '$n'."; return 1; }
+    || { err "Bond auto-retest applies to a bonded tunnel on the entry server (carrier list with '+'), not '$n'."; return 1; }
   bondretest_set_file "$n" "$v" || { err "Could not write $CONF/$n.bondretest."; return 1; }
   if [ "$v" = off ]; then bond_retest_disable "$n"; ok "Bond auto-retest off for '$n'."
   elif bond_retest_enable "$n" "$v"; then ok "Bond auto-retest for '$n': $v."
@@ -9136,10 +9137,10 @@ bond_retest_job() { # name : probe the bond's carriers + the last failures, add 
   local n=$1 cur cur_sp prev pd='' auto=0 pair pairs=() budget nfit c peer path sni icmp fp ech frag fs fm
   local best=0 score added='' failed='' tested=' ' total=0 i=0 npairs
   [ -f "$CONF/$n.yml" ] || { err "No tunnel named '$n'."; return 1; }
-  [ "$(role "$n")" = Iran ] || { err "Bond auto-retest runs on Iran (the side that dials the bond), not on Kharej."; return 1; }
+  [ "$(role "$n")" = Iran ] || { err "Bond auto-retest runs on the entry server (the side that dials the bond), not on the exit server."; return 1; }
   cur=$(cfg "$n" carrier)
   bond_retest_visible Iran "$cur" || { err "'$n' is not bonded (carrier '$cur' has no '+'); nothing to re-test."; return 1; }
-  is_reverse "$n" && { err "Bond auto-retest does not support a reverse bond: Kharej is the dialing side there."; return 1; }
+  is_reverse "$n" && { err "Bond auto-retest does not support a reverse bond: the exit server is the dialing side there."; return 1; }
   cur_sp=${cur//+/ }
   prev=$(bondfail_get "$n")
   sni=$(cfg "$n" sni)
@@ -9392,9 +9393,9 @@ bonding_menu() { # name
         # the plan, and the per-carrier port comes from it. A fixed/hand-made bond needs peer-<carrier>
         # and listen-<carrier> in Advanced YAML, so this menu must not guess them.
         if [ "$isauto" != 1 ]; then
-          warn "Adding a carrier here is for auto tunnels on Iran: the plan already made Kharej listen on every type."
+          warn "Adding a carrier here is for auto tunnels on the entry server: the plan already made the exit server listen on every type."
           hint "A hand-made bond needs peer-<carrier> and listen-<carrier> in Advanced YAML (tunnel page, o)."
-          hint "To get a bond the easy way: make an auto tunnel on Kharej, then join the tested types on Iran (tunnel page, m)."
+          hint "To get a bond the easy way: make an auto tunnel on the exit server, then join the tested types on the entry server (tunnel page, m)."
           pause; continue
         fi
         local pd=$(plan_part "$T_AUTO" d)
@@ -9416,7 +9417,7 @@ bonding_menu() { # name
         else
           p=$(plan_port "$pd" "$ncar")
           if [ -z "$p" ]; then
-            err "Carrier '$ncar' is not in this tunnel's auto plan, so Kharej does not listen for it."
+            err "Carrier '$ncar' is not in this tunnel's auto plan, so the exit server does not listen for it."
           else
             set_value "$n" "peer-$ncar" "$(join_hp "$T_PEER" "$p")"
             set_value "$n" carrier "$cur_car+$ncar"
@@ -9431,7 +9432,7 @@ bonding_menu() { # name
       d)
         echo
         if [ "$isauto" != 1 ]; then
-          warn "Removing a carrier here is for auto tunnels on Iran; for a hand-made bond edit the YAML (tunnel page, o)."
+          warn "Removing a carrier here is for auto tunnels on the entry server; for a hand-made bond edit the YAML (tunnel page, o)."
           pause; continue
         fi
         ask_ok "Carrier name to remove" "" v_nonempty || continue
@@ -9490,7 +9491,7 @@ auto_menu() { # name
         echo
         if [ "$isauto" != 1 ]; then
           warn "The selection policy is read only by auto tunnels; this one was made with a fixed type."
-          hint "For an auto tunnel: make one on Kharej, paste its token here (t), run auto-test."
+          hint "For an auto tunnel: make one on the exit server, paste its token here (t), run auto-test."
           pause; continue
         fi
         say "  Choose carrier selection policy:"
@@ -9698,15 +9699,15 @@ tunnel_menu_build() { # name role run boot carrier z_ok reverse auto_kharej has_
   tmenu_radd o Advanced '' 'MTU, FEC, batching, sessions, bind, direction'
   tmenu_rhdr Identity
   if [ "$r" = Kharej ]; then
-    tmenu_radd t Token '' "Show token for Iran setup"
+    tmenu_radd t Token '' "Show token for the entry server setup"
     tmenu_radd k 'New key' '' 'Rotate PSK and regenerate token'
-    [ "$rev" = 1 ] && [ "$comp" = 0 ] && tmenu_radd h 'Iran IP' '' 'Change Iran peer address (reverse tunnel)'
+    [ "$rev" = 1 ] && [ "$comp" = 0 ] && tmenu_radd h 'Entry IP' '' 'Change the entry peer address (reverse tunnel)'
   else
-    tmenu_radd t 'New token' '' 'Replace Kharej, key and carrier (ports stay)'
+    tmenu_radd t 'New token' '' 'Replace the exit server, key and carrier (ports stay)'
     if [ "$rev" = 1 ]; then
       [ "$car" != icmp ] && tmenu_radd h 'Listen port' '' 'Change reverse carrier listen port'
     else
-      tmenu_radd h 'Kharej IP' '' 'Change Kharej peer address'
+      tmenu_radd h 'Exit IP' '' 'Change the exit peer address'
     fi
     tmenu_radd a 'Auto mode' '' 'Probe carriers and pick fastest route'
   fi
@@ -9925,18 +9926,18 @@ tunnel_page() {
       c|C) page "Connection type" "$n"; run_flow change_type "$n"; pause ;;
       b|B) run_flow bonding_menu "$n" ;;
       a|A) [ "$r" = Iran ] && run_flow auto_menu "$n" ;;
-      h|H) if [ "$r" = Kharej ] && is_reverse "$n" && [ -z "$(companion_of "$n")" ]; then page "Iran address" "$n"; echo; run_flow change_peer "$n"; pause
+      h|H) if [ "$r" = Kharej ] && is_reverse "$n" && [ -z "$(companion_of "$n")" ]; then page "Entry address" "$n"; echo; run_flow change_peer "$n"; pause
            elif [ "$r" = Iran ]; then
              if is_reverse "$n"; then
                [ "$(cfg "$n" carrier)" != icmp ] && { page "Carrier listen port" "$n"; echo; run_flow change_peer "$n"; pause; }
-             else page "Kharej address" "$n"; echo; run_flow change_peer "$n"; pause; fi
+             else page "Exit address" "$n"; echo; run_flow change_peer "$n"; pause; fi
            fi ;;
       t|T) if [ "$r" = Kharej ]; then
            par=$(companion_of "$n")
            page "Token" "$n"
            show_token "${par:-$n}"
          else page "New token" "$n"
-               hint "Replaces Kharej, key and carrier; ports stay."
+               hint "Replaces the exit server, key and carrier; ports stay."
                echo; run_flow change_key "$n"; fi
          pause ;;
       k|K) if [ "$r" = Kharej ]; then
@@ -10299,7 +10300,7 @@ bundle_cmd() { # [amd64|arm64] [dest.tar.gz] : build a signed offline install/up
   fi
   rm -rf "$bdir"; BDIR_TMP=''
   ok "Verified offline bundle written: ${BOLD}$out${RST}"
-  hint "1. Copy to Iran:   scp \"$out\" root@IRAN_IP:/root/"
+  hint "1. Copy to the entry server:   scp \"$out\" root@IRAN_IP:/root/"
   hint "2. Fresh install:  tar xzf /root/${out##*/} -C /root && bash /root/wattun-offline-$arch/install.sh"
   hint "3. Offline update: wattun update --from /root/${out##*/}"
   return 0
@@ -10368,7 +10369,7 @@ update() { # [--from <dir|tar.gz>] [installer args...]
   else
     # Release assets are immutable: verify the installer against the release's RSA-signed SHA256SUMS, then run it.
     local base got verified=0 dl_ok=0 pre pres
-    local refusal="Cannot verify the installer against the signed release; refusing to run it unverified. On filtered Iran hosts, build a signed bundle on Kharej ($SELF bundle) and run: $SELF update --from wattun-offline-amd64.tar.gz"
+    local refusal="Cannot verify the installer against the signed release; refusing to run it unverified. On filtered the entry hosts, build a signed bundle on the exit server ($SELF bundle) and run: $SELF update --from wattun-offline-amd64.tar.gz"
     # no mirror or proxy set: direct first, then public GitHub mirrors (4.0.5); the pinned-key signature still
     # checks every file, so a mirror can only fail, not change what is installed
     pres="$U_URL_PREFIX"
@@ -10401,7 +10402,7 @@ update() { # [--from <dir|tar.gz>] [installer args...]
     if [ "$verified" != 1 ]; then
       if [ "$dl_ok" = 0 ] && [ "$IS_TTY" = 1 ] && [ "$NONINTERACTIVE" != 1 ] && [ "${U_RETRIED:-0}" = 0 ]; then
         warn "Could not reach GitHub from this server."
-        hint "Tip: on Kharej run '$SELF bundle', scp wattun-offline-<arch>.tar.gz here, or enter an HTTP/SOCKS5 proxy / mirror."
+        hint "Tip: on the exit server run '$SELF bundle', scp wattun-offline-<arch>.tar.gz here, or enter an HTTP/SOCKS5 proxy / mirror."
         ask "Proxy/mirror URL or path to offline .tar.gz (Enter = cancel)" ""
         if [ -n "$REPLY_V" ]; then
           rm -rf "$udir"; UDIR_TMP=''
@@ -10534,7 +10535,7 @@ settings_menu() {
       r|R) echo; if confirm "Restart all tunnels? Open connections drop." n; then restart_all; sleep 1; fi ;;
       a|A) if [ "$(conf_get anim 1)" = 1 ]; then conf_set anim 0; ANIM=0; else conf_set anim 1; [ "$IS_TTY" = 1 ] && [ "${WAT_NO_ANIM:-0}" != 1 ] && ANIM=1; fi ;;
       b|B) boost_menu ;;
-      c|C) { [ "$sd" = kharej ] || [ -z "$sd" ] || pairing_active; } || { warn "Pairing is managed on Kharej."; sleep 1; continue; }
+      c|C) { [ "$sd" = kharej ] || [ -z "$sd" ] || pairing_active; } || { warn "Pairing is managed on the exit server."; sleep 1; continue; }
            echo; scepter_menu ;;
       p|P)
         echo
@@ -10564,7 +10565,7 @@ main_menu() {
     [ -n "$st" ] && printf '\n  %s!%s old binary running on %s — open and press %s to load v%s\n' \
       "$YEL" "$RST" "${st% }" "$(key_label r)" "$VER"
     st=''; for rp in "$CONF"/*.repaste; do [ -e "$rp" ] && { rp=${rp##*/}; st="$st${rp%.repaste} "; }; done
-    [ -n "$st" ] && printf '\n  %s!%s new token on %s — open, press %s and paste it on Iran\n' \
+    [ -n "$st" ] && printf '\n  %s!%s new token on %s — open, press %s and paste it on the entry server\n' \
       "$YEL" "$RST" "${st% }" "$(key_label t)"
     dash_actions
     while :; do

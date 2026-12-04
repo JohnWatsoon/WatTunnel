@@ -87,7 +87,7 @@ func (o *fileScepterOps) deniedTargets() map[int]string {
 	}
 	for _, s := range strings.Split(o.denyExtra, ",") {
 		if p := portOf(s); p > 0 {
-			d[p] = "denied by the Kharej owner"
+			d[p] = "denied by the exit server owner"
 		}
 	}
 	return d

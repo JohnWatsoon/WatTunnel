@@ -17,7 +17,7 @@ func MovePorts(from, to string, specs []string) error {
 		return fmt.Errorf("pick another tunnel")
 	}
 	if !cfgFileExists(from) || !cfgFileExists(to) || Role(from) != "Iran" || Role(to) != "Iran" {
-		return fmt.Errorf("ports move between Iran tunnels")
+		return fmt.Errorf("ports move between the entry tunnels")
 	}
 	a, b := YmlMaps(from), YmlMaps(to)
 	move := map[string]bool{}
@@ -71,7 +71,7 @@ func allowOnKharej(n string, maps []string) error {
 	if paired {
 		doc, err := scepterFetchDocOr(n)
 		if err != nil {
-			return fmt.Errorf("cannot reach Kharej for %s: %v", n, err)
+			return fmt.Errorf("cannot reach the exit server for %s: %v", n, err)
 		}
 		names := []string{}
 		for _, r := range doc.Tunnels {
@@ -85,7 +85,7 @@ func allowOnKharej(n string, maps []string) error {
 			}
 		}
 		if !found {
-			return fmt.Errorf("could not tell which tunnel on Kharej is %s's other side", n)
+			return fmt.Errorf("could not tell which tunnel on the exit server is %s's other side", n)
 		}
 	} else if tok, err := ReadToken(TokenOf(n)); err == nil {
 		cur = tok.Ports
@@ -100,7 +100,7 @@ func allowOnKharej(n string, maps []string) error {
 		return nil
 	}
 	if !paired {
-		return fmt.Errorf("Kharej's side of %s does not allow port %s; add it there first (Kharej console: the tunnel's ports)", n, strings.Join(add, ", "))
+		return fmt.Errorf("The exit server's side of %s does not allow port %s; add it there first (the exit console: the tunnel's ports)", n, strings.Join(add, ", "))
 	}
 	_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin, "ports": strings.Join(append([]string{cur}, add...), ",")})
 	if err != nil {

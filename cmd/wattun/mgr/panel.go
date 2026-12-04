@@ -331,7 +331,7 @@ func panelMenu() {
 				Item{Key: "x", Label: "Turn 2FA off", Desc: "if the phone is lost"},
 				Item{Key: "o", Label: RED + "Turn off" + RST, Desc: "stops it and closes its port; the address is kept"})
 		} else {
-			d := "manage tunnels and Kharej from a browser"
+			d := "manage tunnels and the exit server from a browser"
 			if cerr == nil {
 				d = "set up before; comes back at the same address"
 			}

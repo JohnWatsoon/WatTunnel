@@ -29,7 +29,7 @@ func blackoutKit() {
 		return
 	}
 	items := []Item{
-		{Key: "a", Label: "Arm", Desc: "prepare this side now (Kharej: extra listeners; Iran: fast failover)"},
+		{Key: "a", Label: "Arm", Desc: "prepare this side now (the exit server: extra listeners; the entry server: fast failover)"},
 		{Key: "s", Label: "Switch on", Desc: "fake-SNI with an allowlisted name or an operator preset"},
 		{Key: "c", Label: "Check readiness", Desc: "capabilities, sysctls, ports, DNS relay"},
 		{Key: "t", Label: "Test the link", Desc: "is the tunnel up with its current settings"},
@@ -38,7 +38,7 @@ func blackoutKit() {
 	sel := 0
 	for {
 		ClearScreen()
-		i, k := Choose(func(w io.Writer) { Title(w, "Blackout kit", n+" · "+Role(n)) }, items, &sel,
+		i, k := Choose(func(w io.Writer) { Title(w, "Blackout kit", n+" · "+RoleLabel(Role(n))) }, items, &sel,
 			[]string{"⏎", "run", "esc", "back"}, 0)
 		if i >= 0 {
 			ClearScreen()

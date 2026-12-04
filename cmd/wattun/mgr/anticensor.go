@@ -236,7 +236,7 @@ func pickPoolRotateBytes(def string) string {
 
 func pickEch(def string) string {
 	return pickValue("ECH", "hides the real server name inside the TLS hello", []acOpt{
-		{"ladder", "looks up ECH through Kharej (2.9.0+)"},
+		{"ladder", "looks up ECH through the exit server (2.9.0+)"},
 		{"auto", "looks up ECH directly (Cloudflare, Google, Quad9)"},
 		{"off", ""},
 	}, def, "NI_ECH", "ECH config (ladder, auto, off, or base64)", vEch)
@@ -319,7 +319,7 @@ func kreplyOffer() {
 		Warn("Sandbox: this changes GLOBAL kernel settings (net.ipv4.icmp_ratemask |= 16385, icmp_ratelimit = 100) via " + kreplyConf() + "; original values saved in " + P.Conf + "/.kreply.orig.")
 	}
 	if step("Limiting the kernel's ping replies (normal pings keep working)", kreplyApply) {
-		Hint("Undo: remove " + kreplyConf() + " and run: sysctl --system (it is also undone when the last reverse Iran tunnel is deleted).")
+		Hint("Undo: remove " + kreplyConf() + " and run: sysctl --system (it is also undone when the last reverse the entry tunnel is deleted).")
 	}
 }
 
@@ -357,7 +357,7 @@ func setDirection(n string) bool {
 	reverseHint(cr)
 	switch {
 	case isRpool(cr) && IsReverse(n):
-		if !Confirm("Switch '"+n+"' back to the normal direction (Iran connects to Kharej)?", false) {
+		if !Confirm("Switch '"+n+"' back to the normal direction (the entry server connects to the exit server)?", false) {
 			return false
 		}
 		if r == "Kharej" {
@@ -376,7 +376,7 @@ func setDirection(n string) bool {
 		}
 		UnsetValue(n, "reverse")
 	case isRpool(cr):
-		if !Confirm("Switch '"+n+"' to reverse (Kharej connects out to Iran)?", false) {
+		if !Confirm("Switch '"+n+"' to reverse (the exit server connects out to the entry server)?", false) {
 			return false
 		}
 		if r == "Kharej" {
@@ -385,7 +385,7 @@ func setDirection(n string) bool {
 				Err("Cannot read the carrier port from listen.")
 				return false
 			}
-			if !AskOK("Iran server IP address (IPv4 or IPv6)", "", vIP) {
+			if !AskOK("Entry server IP address (IPv4 or IPv6)", "", vIP) {
 				return false
 			}
 			SetValue(n, "peer", JoinHP(ReplyV, pp))
@@ -416,7 +416,7 @@ func setDirection(n string) bool {
 			Warn("fake-mode " + fm + " changed to rst: checksum markers are refused on a reverse tunnel.")
 		}
 	case IsReverse(n):
-		if !Confirm("Switch '"+n+"' back to the normal direction (Iran sends the pings)?", false) {
+		if !Confirm("Switch '"+n+"' back to the normal direction (the entry server sends the pings)?", false) {
 			return false
 		}
 		UnsetValue(n, "reverse")
@@ -424,11 +424,11 @@ func setDirection(n string) bool {
 			UnsetValue(n, "peer")
 		}
 	default:
-		if !Confirm("Switch '"+n+"' to reverse (Kharej sends the pings)?", false) {
+		if !Confirm("Switch '"+n+"' to reverse (the exit server sends the pings)?", false) {
 			return false
 		}
 		if r == "Kharej" {
-			if !AskOK("Iran server IPv4 address", "", vIPv4) {
+			if !AskOK("Entry server IPv4 address", "", vIPv4) {
 				return false
 			}
 			SetValue(n, "peer", ReplyV)
@@ -452,9 +452,9 @@ func setDirection(n string) bool {
 			_ = writeFile0600(filepath.Join(P.Conf, n+".token"), MakeToken(t.Carrier, t.Peer, t.Key, t.Path, t.SNI, t.Icmp, t.Ports, rev, t.Auto, t.Pair)+"\n")
 		}
 	}
-	other := "Kharej"
+	other := "exit"
 	if r == "Kharej" {
-		other = "Iran"
+		other = "entry"
 	}
 	Warn("Change it on the " + other + " server too (Advanced, d), or the link stays down.")
 	return true
@@ -480,8 +480,8 @@ func spoofHelp(n string) {
 	fmt.Fprintf(Stdout, "  %sSpoof%s    fake-sni          decoy TLS hello (peer drops it)\n", CYN, RST)
 	fmt.Fprintf(Stdout, "  %sShape%s    tcp-mimic, tls-frag, ech, hdr-mask, udp-dns, pool-rotate, shape-data, noise\n", CYN, RST)
 	fmt.Fprintf(Stdout, "  %sOther%s    fec (loss parity) · governor (ICMP pacing)\n\n", CYN, RST)
-	Hint("Auto mode can also test the 13 F19 shaped carriers: --extended on Kharej (both ends 3.3.0).")
-	Hint("Does not hide server IPs, traffic volume/timing, or Iran↔user plaintext (no VLESS/Trojan handshake mimicry).")
+	Hint("Auto mode can also test the 13 F19 shaped carriers: --extended on the exit server (both ends 3.3.0).")
+	Hint("Does not hide server IPs, traffic volume/timing, or the entry server↔user plaintext (no VLESS/Trojan handshake mimicry).")
 	fmt.Fprintln(Stdout)
 	fmt.Fprintf(Stdout, "  %s%-30s %s%s\n", BOLD, "Symptom", "Use", RST)
 	for _, r := range [][2]string{
@@ -514,9 +514,9 @@ func anticensorMenu(n string) {
 	if !AcDialer(n) { // the listening end has nothing to configure
 		ClearScreen()
 		Title(Stdout, "Anti-censor", n+" · "+cr)
-		other, dir := "Kharej", "normal"
+		other, dir := "exit", "normal"
 		if r != "Iran" {
-			other = "Iran"
+			other = "entry"
 		}
 		if IsReverse(n) {
 			dir = "reverse"
@@ -548,9 +548,9 @@ func anticensorMenu(n string) {
 		if acOn(n) {
 			state = GRN + "on" + RST + " · " + DetectPreset(n)
 		}
-		dir := "normal " + GRY + "Iran dials Kharej" + RST
+		dir := "normal " + GRY + "Entry server dials exit server" + RST
 		if IsReverse(n) {
-			dir = "reverse " + GRY + "Kharej dials Iran" + RST
+			dir = "reverse " + GRY + "Exit server dials entry server" + RST
 		}
 		type row struct {
 			it  Item
@@ -834,7 +834,7 @@ func blackoutCmd(n, sni string) bool {
 		return false
 	}
 	if !AcDialer(n) {
-		Err("'" + n + "' does not dial the carrier, so anti-censorship runs on its other end (Iran normally, Kharej when reverse).")
+		Err("'" + n + "' does not dial the carrier, so anti-censorship runs on its other end (the entry server normally, the exit server when reverse).")
 		return false
 	}
 	if sni == "" && !NonInteractive {
@@ -859,7 +859,7 @@ func blackoutCmd(n, sni string) bool {
 		return true
 	}
 	if Role(n) != "Iran" || !IsPool(Cfg(n, "carrier")) || IsReverse(n) {
-		Err("'" + n + "' is not a direct Iran tunnel on a pool carrier (tcp, tls, ws, wss, h2, h2c, grpc); the kit is client-only and only attaches there.")
+		Err("'" + n + "' is not a direct entry tunnel on a pool carrier (tcp, tls, ws, wss, h2, h2c, grpc); the kit is client-only and only attaches there.")
 		return false
 	}
 	if !vSNIName(sni) {
@@ -902,15 +902,15 @@ func armBlackoutCmd(n string) bool {
 		return false
 	}
 	if Role(n) != "Kharej" {
-		Say("  " + BOLD + "Arming Iran '" + n + "' for autonomous blackout failover" + RST)
+		Say("  " + BOLD + "Arming entry server '" + n + "' for autonomous blackout failover" + RST)
 		SetValue(n, "path-probe-max", "6s")
 		SetValue(n, "governor", "true")
 		healEnable()
 		_ = Restart(Unit(n))
-		Ok("Iran '" + n + "' armed for autonomous failover (fast silence detection, auto-heal timer active).")
+		Ok("Entry server '" + n + "' armed for autonomous failover (fast silence detection, auto-heal timer active).")
 		return true
 	}
-	Say("  " + BOLD + "Arming Kharej '" + n + "' in fortress mode for blackout resilience" + RST)
+	Say("  " + BOLD + "Arming exit server '" + n + "' in fortress mode for blackout resilience" + RST)
 	if isLinuxHost() {
 		for _, kv := range []string{"net.ipv4.icmp_echo_ignore_all=0", "net.core.default_qdisc=fq",
 			"net.ipv4.tcp_congestion_control=bbr", "net.core.rmem_max=67108864", "net.core.wmem_max=67108864"} {
@@ -948,8 +948,8 @@ func armBlackoutCmd(n string) bool {
 	}
 	fwOpen(ptcp+"/tcp", ptls+"/tcp", pwss+"/tcp", pudp+"/udp")
 	_ = Restart(Unit(n))
-	Ok(fmt.Sprintf("Kharej '%s' armed in fortress mode (ICMP, TCP:%s, TLS:%s, WSS:%s, UDP:%s).", n, ptcp, ptls, pwss, pudp))
-	Say("  Emergency blackout token for Iran:")
+	Ok(fmt.Sprintf("The exit server '%s' armed in fortress mode (ICMP, TCP:%s, TLS:%s, WSS:%s, UDP:%s).", n, ptcp, ptls, pwss, pudp))
+	Say("  Emergency blackout token for the entry server:")
 	_ = refreshToken(n, true)
 	showToken(n)
 	return true

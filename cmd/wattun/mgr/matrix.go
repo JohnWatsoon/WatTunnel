@@ -583,11 +583,11 @@ func newProbeBoard(w io.Writer, n int, vs []variant, rs []result) *probeBoard {
 func MatrixCmd(name string, w io.Writer, startProbes bool) bool {
 	n := name
 	if roleName(n) != "Iran" {
-		errLine(w, fmt.Sprintf("'%s' is not an Iran tunnel (the matrix runs client-side).", n))
+		errLine(w, fmt.Sprintf("'%s' is not an entry tunnel (the matrix runs client-side).", n))
 		return false
 	}
 	if IsReverse(n) {
-		errLine(w, fmt.Sprintf("'%s' is a reverse tunnel; the desync matrix needs a normal Iran tunnel.", n))
+		errLine(w, fmt.Sprintf("'%s' is a reverse tunnel; the desync matrix needs a normal entry tunnel.", n))
 		return false
 	}
 	cr := p1Cfg(n, "carrier")

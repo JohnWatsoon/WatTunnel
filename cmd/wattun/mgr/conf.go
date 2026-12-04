@@ -144,6 +144,18 @@ func Cfg(name, key string) string {
 	return ""
 }
 
+// RoleLabel is what a role is called on screen (4.1.2): the entry server users connect to, the exit server that
+// forwards to its own services. The role values stay "Iran"/"Kharej" in code, configs and /stats.
+func RoleLabel(r string) string {
+	switch r {
+	case "Iran":
+		return "Entry server"
+	case "Kharej":
+		return "Exit server"
+	}
+	return r
+}
+
 // Role mirrors role(): "Kharej" for a server config, "Iran" otherwise.
 func Role(name string) string {
 	if Cfg(name, "mode") == "server" {

@@ -341,24 +341,24 @@ func scepterFollowLocal(pair, remote, carrier string, params map[string]string, 
 		// The cockpit may serve remote tunnels whose Iran side lives on another
 		// server or under another name: ask which local tunnel follows, esc = none.
 		local = pickTunnel("Follow the change locally",
-			"the local tunnel that dials "+orStr(host, "this pair's Kharej")+" (now "+carrier+")",
+			"the local tunnel that dials "+orStr(host, "this pair's exit server")+" (now "+carrier+")",
 			func(n string) bool { return Role(n) == "Iran" && (host == "" || scepterPeerHost(n) == host) })
 		if local == "" {
-			Warn("No local tunnel changed — Kharej's '" + remote + "' is on " + carrier + ".")
-			Hint("Its Iran side lives elsewhere or under another name; point it at the new shape there.")
+			Warn("No local tunnel changed — the exit server's '" + remote + "' is on " + carrier + ".")
+			Hint("Its entry side lives elsewhere or under another name; point it at the new shape there.")
 			return true
 		}
 	}
 	saved := scepterSaveLocal(local, "carrier", "peer", "path", "sni")
 	if err := scepterApplyLocalCarrier(local, carrier, params, listenPort); err != nil {
 		Err("Rewriting " + local + ".yml failed: " + err.Error())
-		Hint("Kharej's '" + remote + "' is on " + carrier + "; fix the file by hand or change it back there.")
+		Hint("Exit server's '" + remote + "' is on " + carrier + "; fix the file by hand or change it back there.")
 		return false
 	}
 	fmt.Fprintln(Stdout)
-	Hint("Restarting " + Unit(local) + " — the Iran side follows the change…")
+	Hint("Restarting " + Unit(local) + " — the entry side follows the change…")
 	if !scepterRestartAndCheck(local) {
-		Hint("Kharej's '" + remote + "' stays on " + carrier + " — change its carrier back to undo it there.")
+		Hint("Exit server's '" + remote + "' stays on " + carrier + " — change its carrier back to undo it there.")
 		if Confirm("Revert "+local+" to its previous settings and restart?", true) {
 			if err := scepterRestoreLocal(local, saved); err != nil {
 				Err("Revert write failed: " + err.Error())
@@ -618,17 +618,17 @@ func scepterProbeTest(pair string, cl ScepterClient, caps ScepterCaps) {
 	}
 	Page("Probe carrier test", pair)
 	GradBand(Stdout, uiW()) // the screen's one bright moment
-	Hint("Opens a probe listener on Kharej for one shape, measures it from here with")
+	Hint("Opens a probe listener on the exit server for one shape, measures it from here with")
 	Hint("a throw-away client, closes it. Probes are rate-limited per pair (3 at once,")
 	Hint("then 1 per 30 s) and expire on their own at the ttl.")
 	host := scepterPeerHost(pair)
 	if host == "" {
 		fmt.Fprintln(Stdout)
-		Err("No peer address in " + pair + ".yml — the probe test dials Kharej from here.")
+		Err("No peer address in " + pair + ".yml — the probe test dials the exit server from here.")
 		return
 	}
 	if IsReverse(pair) { // honest heads-up, not a refusal: some reverse paths still dial fine
-		Warn("This tunnel is reverse — a probe dialed from here may not reach Kharej.")
+		Warn("This tunnel is reverse — a probe dialed from here may not reach the exit server.")
 	}
 	head := func(w io.Writer) { Title(w, "Probe carrier test", pair+" · dials "+host+" · test.open") }
 	cr := pickProbeCarrier(head)
@@ -643,7 +643,7 @@ func scepterProbeTest(pair string, cl ScepterClient, caps ScepterCaps) {
 		ttl = atoi(ReplyV)
 	}
 	fmt.Fprintln(Stdout)
-	Hint("test.open " + cr + " — Kharej writes a throw-away server unit and reports what to dial.")
+	Hint("test.open " + cr + " — the exit server writes a throw-away server unit and reports what to dial.")
 	res, ok := scepterActSpin(cl, "test.open", scepterTestOpenArgs(cr, ttl, scepterNewID()))
 	if !ok {
 		return
@@ -661,7 +661,7 @@ func scepterProbeTest(pair string, cl ScepterClient, caps ScepterCaps) {
 	if pr.Path != "" {
 		probeRows = append(probeRows, KV(9, "path", pr.Path))
 	}
-	Panel(Stdout, "Probe on Kharej", probeRows...)
+	Panel(Stdout, "Probe on exit server", probeRows...)
 	fmt.Fprintln(Stdout)
 	Hint("Measuring from here with the throw-away client — waiting for the link, then 4 MB down.")
 	var down float64
@@ -681,7 +681,7 @@ func scepterProbeTest(pair string, cl ScepterClient, caps ScepterCaps) {
 	// "probe", not "id": the -scepter-call CLI lifts a top-level args["id"] as the command id and
 	// deletes it, so the probe id would never reach the engine (lane H finding, fixed 2026-11-22).
 	if _, okC := scepterAct(cl, "test.close", map[string]any{"probe": pr.ID}); okC {
-		Ok("Probe closed — nothing was left on Kharej.")
+		Ok("Probe closed — nothing was left on the exit server.")
 	} else {
 		Hint(fmt.Sprintf("The probe expires on its own at ttl %d s.", pr.TTL))
 	}
@@ -699,11 +699,11 @@ func scepterRemoteCarrierChange(pair string, cl ScepterClient, caps ScepterCaps,
 		Warn("Changing the carrier needs the 'manage' capability on the pairing line.")
 		return false
 	}
-	head := func(w io.Writer) { Title(w, "Carrier of "+name, "on Kharej "+pair) }
-	Page("Carrier change", name+" · on Kharej "+pair)
+	head := func(w io.Writer) { Title(w, "Carrier of "+name, "on exit server "+pair) }
+	Page("Carrier change", name+" · on exit server "+pair)
 	GradBand(Stdout, uiW()) // the screen's one bright moment
-	Hint("Kharej patches its yml, restarts the unit and link-checks the new shape;")
-	Hint("a failure rolls Kharej back before the answer. After an OK this tunnel")
+	Hint("The exit server patches its yml, restarts the unit and link-checks the new shape;")
+	Hint("a failure rolls the exit server back before the answer. After an OK this tunnel")
 	Hint("follows: rewrite, restart, link check — reverted if the link stays dead.")
 	fmt.Fprintln(Stdout)
 	cr := pickCarrier(false, head)
@@ -712,7 +712,7 @@ func scepterRemoteCarrierChange(pair string, cl ScepterClient, caps ScepterCaps,
 	}
 	params := map[string]string{}
 	if carrierWriteListen(cr) {
-		if !AskOK("Listen port on Kharej (empty = keep the current bind)", "", vPortOpt) {
+		if !AskOK("Listen port on the exit server (empty = keep the current bind)", "", vPortOpt) {
 			return false
 		}
 		if ReplyV != "" {
@@ -735,7 +735,7 @@ func scepterRemoteCarrierChange(pair string, cl ScepterClient, caps ScepterCaps,
 		}
 	}
 	var sum wizSummary
-	sum.add("Tunnel", name+" (on Kharej "+pair+")")
+	sum.add("Tunnel", name+" (on exit server "+pair+")")
 	sum.add("Carrier", cr)
 	ks := make([]string, 0, len(params))
 	for k := range params {
@@ -747,7 +747,7 @@ func scepterRemoteCarrierChange(pair string, cl ScepterClient, caps ScepterCaps,
 	}
 	Box(Stdout, "Summary", sum...)
 	fmt.Fprintln(Stdout)
-	if !Confirm("Change the carrier on Kharej now?", true) {
+	if !Confirm("Change the carrier on the exit server now?", true) {
 		Warn("Cancelled.")
 		return false
 	}
@@ -762,7 +762,7 @@ func scepterRemoteCarrierChange(pair string, cl ScepterClient, caps ScepterCaps,
 		newCar = cr
 	}
 	lp := int(scepterU64(res.Params["listen"]))
-	Ok("Kharej switched '" + name + "' to " + newCar + " (its link check passed).")
+	Ok("Exit server switched '" + name + "' to " + newCar + " (its link check passed).")
 	return scepterFollowLocal(pair, name, newCar, params, lp)
 }
 
@@ -778,11 +778,11 @@ func scepterFleetAuto(pair string, cl ScepterClient, caps ScepterCaps, doc scept
 		Warn("The fleet auto-test needs the 'manage' capability on the pairing line.")
 		return
 	}
-	Page("Fleet auto-test", pair+" · what Kharej can serve")
+	Page("Fleet auto-test", pair+" · what the exit server can serve")
 	GradBand(Stdout, uiW()) // the screen's one bright moment
-	Hint("Kharej opens one probe per shape, measures what it can SERVE and ranks the")
+	Hint("The exit server opens one probe per shape, measures what it can SERVE and ranks the")
 	Hint("table (plain: udp tcp ws h2c · tls adds tls wss h2 grpc). The DPI verdict")
-	Hint("stays here: probe-test the winner from Iran. A run takes about a minute;")
+	Hint("stays here: probe-test the winner from the entry server. A run takes about a minute;")
 	Hint("rate-limited per pair: 2 at once, then 1 per 60 s.")
 	fmt.Fprintln(Stdout)
 	MenuLine(Stdout, "p", "plain shapes", "t", "tls shapes too", "0", "cancel")
@@ -823,7 +823,7 @@ func scepterFleetAuto(pair string, cl ScepterClient, caps ScepterCaps, doc scept
 // that follows the data (anim off: frame 0 every poll, byte-stable).
 func scepterAutoWait(cl ScepterClient) {
 	fmt.Fprintln(Stdout)
-	Hint("Waiting for Kharej's results — esc to skip the wait.")
+	Hint("Waiting for the exit server's results — esc to skip the wait.")
 	var sp Spinner
 	for i := 0; i < 150; i++ { // 150 x 2 s: a run takes ~1 min; the ceiling bounds a wedged channel
 		res, err := cl.Call("auto.rows", nil)
@@ -943,7 +943,7 @@ func scepterAutoHead(w io.Writer, pair string, t scepterAutoTable, tunnels int) 
 		hintLine(w, "No rows yet — the run fills the table as shapes are measured.")
 	}
 	if tunnels == 0 {
-		hintLine(w, "No tunnels on this Kharej to apply a row to (create one first).")
+		hintLine(w, "No tunnels on this exit server to apply a row to (create one first).")
 	}
 	fmt.Fprintln(w)
 }
@@ -977,7 +977,7 @@ func scepterAutoApplyRow(pair string, cl ScepterClient, doc scepterDoc, r scepte
 		carrier = r.Carrier // the ops echo the carrier; the row is the fallback
 	}
 	lp := int(scepterU64(res.Params["listen"]))
-	Ok(fmt.Sprintf("Row %d applied on Kharej: '%s' is on %s (its link check passed).", r.Rank, name, carrier))
+	Ok(fmt.Sprintf("Row %d applied on the exit server: '%s' is on %s (its link check passed).", r.Rank, name, carrier))
 	scepterFollowLocal(pair, name, carrier, nil, lp)
 }
 
@@ -992,7 +992,7 @@ func scepterCarrierFromLocal(n string) bool {
 	cl, err := scepterDial(n)
 	if err != nil {
 		Warn(err.Error())
-		Hint("Until the pair answers, the old way works: on Kharej make a new tunnel, paste its token here (tunnel page, t).")
+		Hint("Until the pair answers, the old way works: on the exit server make a new tunnel, paste its token here (tunnel page, t).")
 		return false
 	}
 	helloErr := ""

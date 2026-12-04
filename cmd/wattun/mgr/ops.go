@@ -369,7 +369,7 @@ func update(args []string) bool {
 		if !verified {
 			if dlErr != nil && IsTTY && !NonInteractive && os.Getenv("WAT_U_RETRIED") == "" {
 				Warn("Could not reach GitHub from this server.")
-				Hint("Tip: on Kharej run '" + P.Self + " bundle', copy wattun-offline-<arch>.tar.gz here, or enter an HTTP/SOCKS5 proxy or mirror.")
+				Hint("Tip: on the exit server run '" + P.Self + " bundle', copy wattun-offline-<arch>.tar.gz here, or enter an HTTP/SOCKS5 proxy or mirror.")
 				if v := Ask("Proxy/mirror URL or path to offline .tar.gz (Enter = cancel)", ""); v != "" {
 					os.Setenv("WAT_U_RETRIED", "1")
 					defer os.Unsetenv("WAT_U_RETRIED")
@@ -386,7 +386,7 @@ func update(args []string) bool {
 				}
 			}
 			Hint("The latest release must ship install.sh with SHA256SUMS and SHA256SUMS.sig signed by the pinned key.")
-			Err("Cannot verify the installer against the signed release; refusing to run it unverified. On filtered Iran hosts, build a signed bundle on Kharej (" + P.Self + " bundle) and run: " + P.Self + " update --from wattun-offline-amd64.tar.gz")
+			Err("Cannot verify the installer against the signed release; refusing to run it unverified. On filtered the entry hosts, build a signed bundle on the exit server (" + P.Self + " bundle) and run: " + P.Self + " update --from wattun-offline-amd64.tar.gz")
 			return false
 		}
 		Ok("Installer verified against the signed release")
@@ -604,7 +604,7 @@ func bundleCmd(arch, out string) bool {
 		return false
 	}
 	Ok("Verified offline bundle written: " + BOLD + out + RST)
-	Hint("1. Copy to Iran:   scp \"" + out + "\" root@IRAN_IP:/root/")
+	Hint("1. Copy to the entry server:   scp \"" + out + "\" root@IRAN_IP:/root/")
 	Hint("2. Fresh install:  tar xzf /root/" + filepath.Base(out) + " -C /root && bash /root/wattun-offline-" + arch + "/install.sh")
 	Hint("3. Offline update: wattun update --from /root/" + filepath.Base(out))
 	return true
@@ -643,7 +643,7 @@ func uninstallAll() bool {
 	if len(list) > 0 {
 		Warn("These tunnels will be stopped:")
 		for _, n := range list {
-			fmt.Fprintf(Stdout, "      %s%-14s%s %s · %s\n", BOLD, n, RST, Role(n), Cfg(n, "carrier"))
+			fmt.Fprintf(Stdout, "      %s%-14s%s %s · %s\n", BOLD, n, RST, RoleLabel(Role(n)), Cfg(n, "carrier"))
 		}
 	} else {
 		Hint("No tunnels are configured.")

@@ -2160,7 +2160,7 @@ EOF
   DASH_N=(t_leg)
   chk "3.3.8 WS1: main menu has no [o] open/close carriers toggle" "$(strip_ansi "$(dash_actions 2>/dev/null)" | grep -c '\[o\] open/close carriers' || true)" "0"
   chk "rebuilt auto token leaves a .repaste marker" "$([ -f "$WAT_CONF/t_leg.repaste" ] && echo y || echo n)" "y"
-  chk "card shows the repaste notice" "$(strip_ansi "$(tunnel_card t_leg 2>/dev/null)" | grep -c 'paste it on Iran' || true)" "1"
+  chk "card shows the repaste notice" "$(strip_ansi "$(tunnel_card t_leg 2>/dev/null)" | grep -c 'paste it on the entry server' || true)" "1"
   show_token t_leg >/dev/null 2>&1
   chk "show_token clears .repaste" "$([ -e "$WAT_CONF/t_leg.repaste" ] && echo y || echo n)" "n"
   rm -f "$WAT_CONF"/t_revfin* "$WAT_CONF"/t_leg* "$WAT_RUN"/t_revfin* "$WAT_RUN"/fw338
@@ -2211,7 +2211,7 @@ EOF
 
   # WS6: Iran port editor warns when panel inbound is unencrypted
   MAPS=("8443:443/tcp"); PE_ROLE=Iran; PE_TUNNEL=t_pe; PE_ALLOW=(); PE_OWNED=(); PE_MSG=''
-  chk "3.3.8 WS6: Iran port editor shows inbound encryption reminder" "$(strip_ansi "$(pe_draw)" | grep -c 'encrypts Iran <-> Kharej only')" "1"
+  chk "3.3.8 WS6: Iran port editor shows inbound encryption reminder" "$(strip_ansi "$(pe_draw)" | grep -c 'encrypts entry server <-> exit server only')" "1"
 
   # WS7: IPv6 helpers, validators, and companion_create
   split_hp '[2001:db8::1]:8443'; chk "3.3.8 WS7: split_hp bracketed IPv6:port" "$HP_HOST|$HP_PORT" "2001:db8::1|8443"

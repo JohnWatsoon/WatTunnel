@@ -291,7 +291,7 @@ $('#gh').appendChild(ico('github'));
 function placeInd(){const b=$('.nav button[aria-current]'),i=$('#navInd');if(!b||!b.offsetParent){i.classList.remove('on');return}i.style.setProperty('--y',b.offsetTop+'px');i.style.setProperty('--x',b.offsetLeft+'px');i.style.setProperty('--w',b.offsetWidth+'px');i.style.height=b.offsetHeight+'px';i.classList.add('on')}
 addEventListener('resize',placeInd);
 addEventListener('hashchange',()=>{if(!$('#app').hidden)setView(location.hash.slice(1))});
-const VIEWS={overview:['#vOverview','Overview'],tunnels:['#vTunnels','Tunnels'],kharej:['#vKharej','Kharej servers'],settings:['#vSettings','Settings']};
+const VIEWS={overview:['#vOverview','Overview'],tunnels:['#vTunnels','Tunnels'],kharej:['#vKharej','Exit servers'],settings:['#vSettings','Settings']};
 function setView(v){
   if(!VIEWS[v])v='overview';S.view=v;
   const order=Object.keys(VIEWS),prev=S.prevView;S.prevView=v;
@@ -359,7 +359,7 @@ function render(){
   const ov=S.ov;if(!ov)return;if(modal()){S.stale=true;return}
   syncDrawer();
   $('#hName').textContent=ov.host.name||'server';
-  const side={iran:'Iran',kharej:'Kharej',mixed:'Iran and Kharej'}[ov.host.role]||(ov.tunnels.some(t=>t.role==='Iran')?'Iran':ov.tunnels.length?'Kharej':'');
+  const side={iran:'Entry server',kharej:'Exit server',mixed:'Entry and exit server'}[ov.host.role]||(ov.tunnels.some(t=>t.role==='Iran')?'Entry server':ov.tunnels.length?'Exit server':'');
   $('#hMeta').textContent=(side?side+' · ':'')+ov.host.version;
   sideBar(ov);
   // headline: what is wrong, in words
@@ -397,10 +397,10 @@ function heads(down,lossy){
 function quick(){
   const P=window.PANEL,ov=S.ov;if(!ov)return [];const enc=encodeURIComponent;const st=$('#stBtn');
   const down=ov.tunnels.find(t=>statusOf(t)[0]==='p-down'&&(t.enabled||t.active));
-  return [['plus','New tunnel','on Kharej and here',()=>P.newTunnel()],
+  return [['plus','New tunnel','on the exit server and here',()=>P.newTunnel()],
     st&&st.dataset.name&&['gauge','Speed test',st.dataset.name,()=>st.click()],
     down?['restart',(down.active?'Restart ':'Start ')+down.name,statusOf(down)[1].toLowerCase(),()=>P.act('tunnels/'+enc(down.name)+'/'+(down.active?'restart':'start')).then(r=>{if(r)loadOverview()})]
-      :['link','Add Kharej','with its pairing token',()=>P.addKharej()],
+      :['link','Add exit server','with its pairing token',()=>P.addKharej()],
     ['list','Logs and health','System page',()=>setView('system')]].filter(Boolean);
 }
 function openQuick(){const qa=$('#qa'),box=$('#qaTiles');box.textContent='';
@@ -431,7 +431,7 @@ function renderTables(){
       const l=S.live[t.name]||{};const [cls,word]=statusOf(t);const tr=el('tr');tr.dataset.name=t.name;tr.tabIndex=0;
       const td=(c,txt)=>{const d=el('td',c,txt);tr.appendChild(d);return d};
       td('id',t.name);
-      tr.firstChild.appendChild(el('span','sub',t.role==='Iran'?(t.peer?'to '+t.peer:'Iran side'):'Kharej side'));
+      tr.firstChild.appendChild(el('span','sub',t.role==='Iran'?(t.peer?'to '+t.peer:'Entry side'):'Exit side'));
       const car=td(null,t.carrier||'–');if(t.reverse)car.appendChild(el('span','sub','reverse'));
       const st=td();const p=el('span','pill '+cls);p.append(el('i'),word);st.appendChild(p);
       td('r n',l.metrics?fmtRate(l.down)+' MB/s':'–').dataset.k='down';
@@ -496,7 +496,7 @@ function khCard(k){
 function renderKharej(){
   const kh=S.ov.kharej;$('#khSub').textContent=kh.length?kh.length+' paired':'';
   const l=$('#khList');l.textContent='';
-  if(!kh.length){l.appendChild(el('div','empty','No Kharej server is paired yet. Kharej servers, then Add Kharej, with the pairing token Kharej shows.'));return}
+  if(!kh.length){l.appendChild(el('div','empty','No exit server is paired yet. Exit servers, then Add the exit server, with the pairing token the exit server shows.'));return}
   kh.forEach(k=>l.appendChild(khCard(k)));
 }
 
@@ -505,10 +505,10 @@ function kTun(k){const n=k.via.filter(v=>v!==k.link).length;return n?n+' tunnel'
 function hostRate(k){let d=0;k.via.forEach(n=>{const l=S.live[n];if(l)d+=l.down});return d}
 function renderRoutes(){
   const ov=S.ov;const kh=ov.kharej;
-  $('#mapSub').textContent=ov.tunnels.length+' tunnels · '+kh.length+' Kharej';
+  $('#mapSub').textContent=ov.tunnels.length+' tunnels · '+kh.length+' exit';
   const chips=$('#mapChips');chips.textContent='';
   const ch=(cls,t)=>{const c=el('span','chip');const i=el('i');i.style.background=cls;c.append(i,t);chips.appendChild(c)};
-  ch('var(--violet)','this server');if(kh.length)ch('var(--green)','Kharej, up');if(kh.some(k=>!k.online))ch('var(--red)','unreachable');
+  ch('var(--violet)','this server');if(kh.length)ch('var(--green)','Exit server, up');if(kh.some(k=>!k.online))ch('var(--red)','unreachable');
   const r=$('#routes');r.textContent='';
   const geo=ov.geo||{};const busy=kh.slice().sort((a,b)=>hostRate(b)-hostRate(a));
   busy.slice(0,2).forEach(k=>{const g=geo[k.host];const b=el('div','rt');b.appendChild(el('div','lab','to '+(g&&g.city||k.host)+' · '+kTun(k)));const v=el('div','mid n');v.dataset.host=k.host;v.append(fmtRate(hostRate(k)));v.appendChild(el('span','unit','MB/s'));b.appendChild(v);r.appendChild(b)});
@@ -671,10 +671,10 @@ function startMap(){
 // drawerHead fills the parts of the open drawer that follow the tunnel's state; S.dKey remembers what the action
 // buttons were built for, so a start or stop (here, from the quick menu or by the watchdog) rebuilds them
 function drawerHead(t){
-  $('#dName').textContent=t.name;$('#dSub').textContent=[t.role,t.carrier,t.reverse?'reverse':'',t.uptime?'up '+t.uptime:''].filter(Boolean).join(' · ');
+  $('#dName').textContent=t.name;$('#dSub').textContent=[{Iran:'Entry server',Kharej:'Exit server'}[t.role]||t.role,t.carrier,t.reverse?'reverse':'',t.uptime?'up '+t.uptime:''].filter(Boolean).join(' · ');
   const info=$('#dInfo');info.textContent='';
   const kv=(k,v)=>{const d=el('div','kv');d.append(el('span',null,k),el('span','n',v));info.appendChild(d)};
-  if(t.peer)kv('Kharej',t.peer);kv('Ports',(t.ports||[]).join(', ')||'–');kv('Paired',t.paired?'yes':'no');kv('Starts at boot',t.enabled?'yes':'no');
+  if(t.peer)kv('Exit server',t.peer);kv('Ports',(t.ports||[]).join(', ')||'–');kv('Paired',t.paired?'yes':'no');kv('Starts at boot',t.enabled?'yes':'no');
   const [pc,pw]=statusOf(t);const pl=$('#dPill');pl.textContent='';const pp=el('span','pill '+pc);pp.append(el('i'),pw);pl.appendChild(pp);
   const key=[t.active,t.enabled,t.paired,t.carrier].join('/');
   if(S.dKey!==key){S.dKey=key;if(window.PANEL&&PANEL.onDrawer)PANEL.onDrawer(t.name,t)}

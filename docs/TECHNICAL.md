@@ -1,6 +1,6 @@
 # WatTunnel
 
-WatTunnel (`wattun`) is a tunnel. It forwards TCP and UDP ports from one server (Iran) to another (Kharej)
+WatTunnel (`wattun`) is a tunnel. It forwards TCP and UDP ports from one server (the entry server) to another (the exit server)
 over a link that is filtered. It is one static Go binary, one process, and it needs no other tool.
 
 It speaks over **ICMP echo** (the only thing the Iran filter lets through today) or over ordinary
@@ -42,7 +42,7 @@ Version: see `wat/version.go` (`wattun -version`).
 
 ## Why it exists
 
-Since October 2026 the Iran to Kharej path cuts TCP, UDP, GRE, IPIP, SCTP and ESP after a few packets. Only ICMP echo
+Since October 2026 the entry server to the exit server path cuts TCP, UDP, GRE, IPIP, SCTP and ESP after a few packets. Only ICMP echo
 passes: at first only payloads up to about 640 bytes (full 1500-byte packets again since at least 2026-10-12, see
 [ICMP path limits](#icmp-path-limits-and-pacing)), about 0.2 to 2 % random loss, about 40 ms. Every ready-made engine we tried
 was built for another problem (a TCP stream over a clean link) and failed in a measured way on this path. WatTunnel is
@@ -56,7 +56,7 @@ repair, and interactive traffic sent before bulk.
 | Real xray vless download | about 6 MB/s | 1.6 to 5.4 MB/s |
 | Real xray vless upload | about 3.7 MB/s | not measured |
 | Parallel TLS requests through it | 120 of 120 ok | - |
-| CPU per MB moved (Iran) | 0.05 to 0.06 CPU-s | 0.15 to 0.20 CPU-s |
+| CPU per MB moved (the entry server) | 0.05 to 0.06 CPU-s | 0.15 to 0.20 CPU-s |
 | Small-request latency, idle | p50 40 to 45 ms | about 51 ms |
 | RAM | about 40 MB | 50 to 70 MB |
 
@@ -81,17 +81,17 @@ Link: 20 ms each way, 0.2 % loss, 100 Mbit. Median of 2 to 3 rounds. Harness:
 Read this honestly: on a clean link GOST uses less CPU and WatTunnel's pool carriers match its throughput. The
 small-request latency is lower with WatTunnel because it sends interactive streams first. The ICMP numbers above are
 where WatTunnel wins, because GOST cannot repair loss as fast. The h2, h2c, wss and grpc carriers are covered by unit
-tests but are not in this benchmark. TCP and UDP to Kharej are blocked on the production path, so those carriers are
+tests but are not in this benchmark. TCP and UDP to the exit server are blocked on the production path, so those carriers are
 proven on loopback and simulated links only.
 
 ## Field numbers
 
-Everything here was measured on real Iran ⇄ Europe servers (2 vCPU each), except where marked emulated. Run
+Everything here was measured on real the entry server ⇄ Europe servers (2 vCPU each), except where marked emulated. Run
 `wattun test NAME` to measure your own route.
 
 ### TCP tunnels (tcp, tls, reverse)
 
-Reverse `tcp` (Kharej dials Iran), October 2026, 200 MB speed tests unless noted.
+Reverse `tcp` (The exit server dials the entry server), October 2026, 200 MB speed tests unless noted.
 
 Ping through the tunnel:
 
@@ -115,23 +115,23 @@ Ping through the tunnel:
 | **2.5.1, production tunnel, 16 streams** | **157.0 MB/s** | **276.1 MB/s** |
 | **2.5.1, production tunnel, 16 streams, 2 GB** | **194.6 MB/s** | |
 
-- **2.5.0:** the download was limited by the Iran server's CPU, not the route. The receiving tunnel used 103-117 % of one of its two cores.
+- **2.5.0:** the download was limited by the entry server's CPU, not the route. The receiving tunnel used 103-117 % of one of its two cores.
 - **2.5.1:** removed a large part of that CPU cost (see [Cheaper stream buffers](#cheaper-stream-buffers-251)). Its download reaches 80 % of what plain, unencrypted TCP gets on the same route with 16 connections.
 
 ### Production pair: kernel tuning and an emulated network card (3.3.3, 2026-11-08)
 
-Iran 2 vCPU / 1.9 GB with an emulated `e1000` network card, Kharej 2 vCPU / 3.8 GB with `virtio`, 88 ms apart, reverse `ws`,
-measured beside about 350 live user connections. Direct Iran -> Kharej connections are blocked on this route, so the upload
-was measured with Kharej connecting and Iran sending. Speed tests ran with 16 streams and 1500 MB each way.
+Entry server 2 vCPU / 1.9 GB with an emulated `e1000` network card, the exit server 2 vCPU / 3.8 GB with `virtio`, 88 ms apart, reverse `ws`,
+measured beside about 350 live user connections. Direct the entry server -> the exit server connections are blocked on this route, so the upload
+was measured with the exit server connecting and the entry server sending. Speed tests ran with 16 streams and 1500 MB each way.
 
 | | Raw TCP, 16 connections | Tunnel down | Tunnel up |
 |---|---|---|---|
-| Iran untuned (cubic, `pfifo_fast`, 212 KB `rmem_max`) | down 112 MB/s, up 7 MB/s | 83 MB/s | 49 MB/s |
-| Iran after `boost` (bbr, `fq`, 64 MB buffers) | up 68 MB/s | 82-87 MB/s | 66-72 MB/s |
+| the entry server untuned (cubic, `pfifo_fast`, 212 KB `rmem_max`) | down 112 MB/s, up 7 MB/s | 83 MB/s | 49 MB/s |
+| entry server after `boost` (bbr, `fq`, 64 MB buffers) | up 68 MB/s | 82-87 MB/s | 66-72 MB/s |
 
-- **Upload:** the untuned Iran kernel was the limit. Since 3.3.4 the installer and `wattun update` apply `boost` by default on both
+- **Upload:** the untuned entry server kernel was the limit. Since 3.3.4 the installer and `wattun update` apply `boost` by default on both
   ends (see [Kernel boost](#kernel-boost)).
-- **Download:** the Iran network card was the limit. One core ran at 95 % softirq, because the emulated `e1000` has one receive queue
+- **Download:** the entry server network card was the limit. One core ran at 95 % softirq, because the emulated `e1000` has one receive queue
   and costs a VM exit per packet. Spreading it with RPS, or turning on its receive checksum offload, did not raise the rate. No
   tunnel setting fixes this. A `virtio` card, which the provider has to switch, is what this server needs for 1 Gbit/s.
   `wattun-manager boost --status` names an emulated card.
@@ -147,8 +147,8 @@ and clears that marker.
 
 ### Fast pair: every carrier and anti-censor variant (3.1.0, 2026-10-27)
 
-Iran 2 vCPU / 1.9 GB, Kharej 2 vCPU / 3.8 GB, 81 ms apart, host buffers raised to 16 MB with BBR, 16 streams, 1024 MB each way,
-auto-tuned defaults (Iran standard tier: 16 connections, 2 sessions; Kharej highperf). Raw TCP between the two without a tunnel:
+Entry server 2 vCPU / 1.9 GB, the exit server 2 vCPU / 3.8 GB, 81 ms apart, host buffers raised to 16 MB with BBR, 16 streams, 1024 MB each way,
+auto-tuned defaults (the entry server standard tier: 16 connections, 2 sessions; the exit server highperf). Raw TCP between the two without a tunnel:
 1500 Mbit/s received with 16 and 1509 with 32 streams; delivered UDP about 1280. One run per cell, and this pair's run-to-run spread is
 about 20 % (`tcp` download measured 1057, 1177 and 1320 in three runs), so read differences under 20 % as noise.
 
@@ -182,7 +182,7 @@ from version 1.8.0.
 | Peak throughput | **~33 MB/s**, the route's maximum | 1.6 - 5.4 MB/s |
 | Single connection | **~25 MB/s** | 1.0 - 1.6 MB/s |
 | Latency p50 (route's raw RTT is ~40 ms) | **40 - 45 ms**, close to zero added | ~51 ms |
-| CPU per MB moved (Iran side) | **0.026 CPU-s** | 0.15 - 0.20 CPU-s (**6 - 7x more**) |
+| CPU per MB moved (the entry side) | **0.026 CPU-s** | 0.15 - 0.20 CPU-s (**6 - 7x more**) |
 | RAM | **~40 MB** | 50 - 70 MB |
 | 120 short TLS requests, 24 parallel | **120 / 120 ok** | - |
 
@@ -216,7 +216,7 @@ Against other ICMP tunnels on the same route (WatTunnel 1.8.0):
 
 ### CDN (Cloudflare)
 
-Iran → Cloudflare → Kharej, `wss` + ECH. The rows come from three sets of runs:
+Entry server → Cloudflare → the exit server, `wss` + ECH. The rows come from three sets of runs:
 
 - 2.3.0 and 2.4.0 rows: 2026-10-11, a tunnel with no users.
 - 2.4.6 row: production with real users, 2026-10-12.
@@ -275,7 +275,7 @@ Competitors' CDN speeds were not measured on this route, so there is only a feat
 | Adaptive FEC | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Per-port traffic stats and quotas | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Reverse mode (TCP-based carriers) | ✅ | ✅ | ❌ | ❌ | ❌ |
-| Reverse ICMP (Kharej pings, Iran keeps the ports) | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Reverse ICMP (the exit server pings, the entry server keeps the ports) | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Single static binary, no dependencies | ✅ | ✅ | ✅ | ❌ | ❌ |
 | Guided manager, token pairing, auto-heal | ✅ | ❌ | ❌ | ❌ | ❌ |
 
@@ -294,10 +294,10 @@ configurations were run. Each one: tunnel up, `/speedtest` down and up (15-40 MB
 TCP port (sha256 checked), 30 UDP datagrams of 800 B echoed through a forwarded UDP port. One run per configuration
 on small VMs; identical runs differed by about 2x, so compare orders of magnitude.
 
-**What the pair does to plain traffic** (measured with raw sockets, no wattun): Iran to Kharej, every UDP flow is cut
+**What the pair does to plain traffic** (measured with raw sockets, no wattun): the entry server to the exit server, every UDP flow is cut
 after its first 3 datagrams and every TCP flow after about 3 KB, on all ports and with every payload tried (random,
 TLS with any SNI, QUIC-shaped). The exceptions: UDP to port 53 when the payload starts like a DNS message, and UDP to
-port 123 when it looks like NTP. Kharej to Iran is completely open, and ICMP echo passes both ways.
+port 123 when it looks like NTP. The exit server to the entry server is completely open, and ICMP echo passes both ways.
 
 | Setup | Download | Upload |
 |---|---|---|
@@ -316,8 +316,8 @@ fail here because of the virtual NIC's checksum offload (identically with 2.10.1
 `tcp-mimic` on or off, speeds were the same within noise. Interoperation with 2.10.12 on one end worked on `icmp`,
 reverse `tcp` and reverse `tls` in both directions.
 
-On the wire (tcpdump on the Iran box): with the defaults every datagram has a different first 8 bytes (359 of 359
-from Kharej, 41 of 41 from Iran), against one repeated session id with `hdr-mask: false`; idle packets use about 40
+On the wire (tcpdump on the entry box): with the defaults every datagram has a different first 8 bytes (359 of 359
+from the exit server, 41 of 41 from the entry server), against one repeated session id with `hdr-mask: false`; idle packets use about 40
 sizes between 20 and 143 bytes against 20 sizes between 29 and 76; 16 raw-`tcp` connections opened with 16 different
 517-byte hellos. The test found one bug, fixed in 3.0.0: a client that started before its server stayed on the plain
 header for the whole session.
@@ -330,9 +330,9 @@ Not tested on this pair: carriers through a CDN, `ech`, the manager's auto mode,
 
 These figures are for a connected tunnel with no users and no traffic. They come from a 5-minute run of 2.5.1 on a
 local udp pair and a local tcp pair, measured on 2026-10-17. Both pairs showed the same session-level numbers. These local pairs ran on Windows. The engine is the same Go code on
-Linux, where an idle Iran tunnel measured 32 MB of RSS after a load test (see RAM in production below).
+Linux, where an idle entry tunnel measured 32 MB of RSS after a load test (see RAM in production below).
 
-| | Iran (client) | Kharej (server) |
+| | the entry server (client) | the exit server (server) |
 |---|---|---|
 | Packets sent | 0.5 per second | 1.5 per second |
 | Tunnel bytes sent | 16 B/s | 61 B/s |
@@ -341,9 +341,9 @@ Linux, where an idle Iran tunnel measured 32 MB of RSS after a load test (see RA
 
 The idle traffic comes from three sources:
 
-- **Iran:** a keepalive ping goes out after 2 seconds with nothing else sent.
-- **Kharej:** it acknowledges each ping. It also sends a restart marker once a second, so that Iran notices quickly
-  when Kharej restarts.
+- **the entry server:** a keepalive ping goes out after 2 seconds with nothing else sent.
+- **the exit server:** it acknowledges each ping. It also sends a restart marker once a second, so that entry server notices quickly
+  when the exit server restarts.
 - **Both:** every packet carries 32 bytes of header and authentication tag.
 
 Wire bytes per carrier, computed from the measured packet rate (2 packets per second in total) and each carrier's
@@ -367,11 +367,11 @@ timeout and the reconnect logic need no extra traffic.
 | Tunnel | Load | RSS |
 |---|---|---|
 | ICMP, 1.8.0 | 250-300 real clients | ~40 MB |
-| ICMP, 2.4.8, Iran | ~200 connections | 76 MB |
-| CDN (`wss`), 2.4.6 | ~250 user connections | Iran 79-100 MB, Kharej 75-103 MB |
-| CDN test tunnel, 2.4.17, Iran | 50-connection load, then idle | 33-43 MB, 32 MB after |
-| Reverse tcp, 2.5.0, Iran | 455 streams plus a 16-stream download | 113 MB, rising to 280 MB during the download |
-| Reverse tcp, 2.5.1, Iran | 16-stream download on a test tunnel | 149-161 MB, flat |
+| ICMP, 2.4.8, the entry server | ~200 connections | 76 MB |
+| CDN (`wss`), 2.4.6 | ~250 user connections | the entry server 79-100 MB, the exit server 75-103 MB |
+| CDN test tunnel, 2.4.17, the entry server | 50-connection load, then idle | 33-43 MB, 32 MB after |
+| Reverse tcp, 2.5.0, the entry server | 455 streams plus a 16-stream download | 113 MB, rising to 280 MB during the download |
+| Reverse tcp, 2.5.1, the entry server | 16-stream download on a test tunnel | 149-161 MB, flat |
 
 If you set `GOMEMLIMIT`, give it at least twice the tunnel's normal memory. See [Memory with slow readers](#memory-with-slow-readers-243).
 
@@ -379,10 +379,10 @@ If you set `GOMEMLIMIT`, give it at least twice the tunnel's normal memory. See 
 
 | Tunnel | Load | CPU (percent of one core) |
 |---|---|---|
-| ICMP, 1.8.0, Iran | per MB moved | 0.026 CPU-s (GOST ICMP: 0.15-0.20) |
-| Reverse tcp, 2.5.1 | 195 MB/s download (2 GB run) | Iran 128 %, Kharej 59 % |
-| Reverse tcp, 2.5.1 | 276 MB/s upload | Iran 132 %, Kharej 72 % |
-| Reverse tcp, 2.5.1 | 122 MB/s download, 8 streams | Iran 94 %, Kharej 44 % |
+| ICMP, 1.8.0, the entry server | per MB moved | 0.026 CPU-s (GOST ICMP: 0.15-0.20) |
+| Reverse tcp, 2.5.1 | 195 MB/s download (2 GB run) | the entry server 128 %, the exit server 59 % |
+| Reverse tcp, 2.5.1 | 276 MB/s upload | the entry server 132 %, the exit server 72 % |
+| Reverse tcp, 2.5.1 | 122 MB/s download, 8 streams | the entry server 94 %, the exit server 44 % |
 
 ### Bandwidth overhead under load
 
@@ -401,8 +401,8 @@ packet and the frame headers.
 - **Computed:** the `icmp` rows. They use the same ~40 bytes per packet measured on `udp` (32 header and tag, plus the
   frame header) and 28 bytes of IP and ICMP header.
 
-On a lossy route, add the resent packets. `/stats` counts them in `retrans`; at `mtu: 1400` on the Iran ⇄ Europe ICMP
-route, Kharej resent 0.3-0.8 % of its packets.
+On a lossy route, add the resent packets. `/stats` counts them in `retrans`; at `mtu: 1400` on the entry server ⇄ Europe ICMP
+route, the exit server resent 0.3-0.8 % of its packets.
 
 To check your own tunnel, compare `bytes_out` in `/stats` with the user traffic in `/ports`.
 
@@ -420,9 +420,9 @@ install. When `install.sh` finds `wattun-linux-<arch>`, `wattun-manager`, `SHA25
 folder (or in `WAT_OFFLINE_DIR`), it verifies the RSA signature offline and installs without network access (a local
 `dist/` build without `SHA256SUMS.sig` installs as a local developer build). If GitHub is unreachable during an
 interactive `install.sh` run, it prompts for a proxy/mirror URL (`WAT_PROXY` / `WAT_CURL_PROXY`) or a local offline
-`.tar.gz` bundle/directory and still verifies the RSA signature. On a connected host (for example Kharej),
+`.tar.gz` bundle/directory and still verifies the RSA signature. On a connected host (for example the exit server),
 `wattun bundle [amd64|arm64] [OUT.tar.gz]` downloads those five files from the latest release, verifies the RSA
-signature and SHA-256 digests, and packs `wattun-offline-<arch>.tar.gz`. On an Iran server where GitHub is blocked,
+signature and SHA-256 digests, and packs `wattun-offline-<arch>.tar.gz`. On an entry server where GitHub is blocked,
 extract and run `bash install.sh` for a fresh install, or run `wattun update --from wattun-offline-<arch>.tar.gz` to
 update an existing install. For proxy/mirror updates, Settings → `p` saves `update-proxy` in `/etc/wattun/.manager.conf`
 (a URL prefix such as `https://ghproxy.net/` sets `WAT_PROXY`; a `socks5h://` or `http://host:port` proxy sets
@@ -470,17 +470,17 @@ EOF
 systemctl enable --now wattun@iran
 ```
 
-Check: `curl -s 127.0.0.1:19700/stats` on Kharej shows `"alive": true` once Iran connects.
+Check: `curl -s 127.0.0.1:19700/stats` on exit server shows `"alive": true` once the entry server connects.
 Do not start a second instance on a port that a live one already uses (see [Troubleshooting](#troubleshooting)).
 
 ## Managing tunnels
 
-The status words mean the same on every screen. An auto Kharej tunnel aggregates its parent unit (`NAME`) and any
+The status words mean the same on every screen. An auto exit tunnel aggregates its parent unit (`NAME`) and any
 hidden background helpers (`NAME-r`, `NAME-e-*`) into one visible entry:
 
 - `up`: the link works (including when an auto tunnel connects through its hidden reverse or shaped carrier).
 - `partial`: the link works but a bond leg is down, and the page shows how many. Packet loss alone does not change it.
-- `waiting` (Kharej) or `down` (Iran): no link on any unit.
+- `waiting` (Exit server) or `down` (Entry server): no link on any unit.
 - `unknown`: a running unit's `/stats` did not answer two tries, so the state is not known.
 - `stopped`: the service is not running.
 
@@ -510,14 +510,14 @@ The tunnel page is a two-column action deck with a status header and the live ro
 The page explains the highlighted action in one line, so nothing has to be memorized. Its **Spoofing & shaping** page
 (the same taxonomy as this document, `shape-data` and `noise` included) is also reachable as `h` in the Anti-censor
 page. A fixed connection type — the 3.3.0 shaped carriers included — is set at creation through the unattended
-`wattun kharej --carrier ...` path or a token; the interactive Kharej wizard makes Auto tunnels only, and **c** shows
-the type in use (Iran changes it by pasting a new token).
+`wattun kharej --carrier ...` path or a token; the interactive exit server wizard makes Auto tunnels only, and **c** shows
+the type in use (the entry server changes it by pasting a new token).
 
 Advanced settings validate their values against the engine before writing them and restart the tunnel when you leave
 the page: `sessions` 1-16 (and above 1 only for a single udp/pool carrier, not a bond or a reverse tunnel), `conns`
 1-64 per pool, `mtu` 256-1400 (up to 16384 when every leg is a pool carrier; a bond keeps the bound of its smallest
 leg), `state-dir`/`state-save`, the FEC loss band (`fec-on-loss`/`fec-off-loss`, shown only with `fec: auto`),
-`shape-data`, `noise`/`noise-bps`/`noise-window`, and on a Kharej tunnel `allow-clients`/`allow-clients-file`. The page
+`shape-data`, `noise`/`noise-bps`/`noise-window`, and on an exit tunnel `allow-clients`/`allow-clients-file`. The page
 is grouped into Performance / Shaping & DPI / Safety / State & data; `win-max` (4-64) and `loss-ceiling` are in
 Performance. The FEC choice itself stays a one-key `off`/`auto`; answering `a` at that prompt opens the loss-band rows
 (3.3.0+). Keys with no UI path (`debug`, `ping-every`, `udp-idle`, `tcp-cc`, `slack-ms`, `hedge`, `lanes`,
@@ -576,16 +576,16 @@ ports:
   - 5353:53/udp
 ```
 
-On Kharej, `ports:` is an allowlist of target ports. Leave it out to allow any port. Every key: [Config file](#config-file).
+On exit server, `ports:` is an allowlist of target ports. Leave it out to allow any port. Every key: [Config file](#config-file).
 
-**Auto-heal.** A systemd timer (`wattun-heal`) restarts an Iran tunnel whose link has been down for 3 minutes.
+**Auto-heal.** A systemd timer (`wattun-heal`) restarts an entry tunnel whose link has been down for 3 minutes.
 
-- It turns on automatically for Iran tunnels. To turn it off: `wattun` → `s` → `h`.
+- It turns on automatically for the entry tunnels. To turn it off: `wattun` → `s` → `h`.
 - It never restarts a tunnel you stopped yourself.
-- It runs every minute and reads every unit's state in one `systemctl list-units` call. On an auto Kharej, the
-  slow half (legacy migration, and finding Iran's address from every helper's `/stats` for the reverse
+- It runs every minute and reads every unit's state in one `systemctl list-units` call. On an auto exit server, the
+  slow half (legacy migration, and finding the entry server's address from every helper's `/stats` for the reverse
   companion) runs every 5 minutes, or every minute for a tunnel made in the last 10 minutes. Before 3.6.1 a
-  pass on an auto Kharej with 75 units cost 45-52 s of CPU every minute on a 1-core server; now about 7 s,
+  pass on an auto exit server with 75 units cost 45-52 s of CPU every minute on a 1-core server; now about 7 s,
   and 33 s for the 5-minute pass.
 
 **Monitoring.** Each tunnel serves a small HTTP API on `127.0.0.1` only. Never expose it.
@@ -607,8 +607,8 @@ To judge a link's health, use `last_rx_age_ms` rather than ping. Fields: [Metric
 | Plain TCP works | `tcp` | A pool of connections. |
 | Traffic should look like HTTPS | `tls` | TLS 1.3. Set `tls-pin` to pin the certificate. |
 | Through a CDN | `wss` or `grpc` | See [CDN tuning](#cdn-tuning). `ws`/`h2c` are for a CDN on port 80 or a proxy that handles TLS. |
-| Iran can't ping Kharej, but Kharej can ping Iran | `icmp` + reverse | Kharej sends the pings, Iran answers. |
-| Iran can't reach Kharej's TCP port, but Kharej can reach Iran | TCP-type carrier + reverse | Iran listens, Kharej dials. |
+| the entry server can't ping the exit server, but the exit server can ping the entry server | `icmp` + reverse | the exit server sends the pings, the entry server answers. |
+| the entry server can't reach the exit server's TCP port, but the exit server can reach the entry server | TCP-type carrier + reverse | the entry server listens, the exit server dials. |
 | Don't know | `auto` | See [Auto mode](#auto-mode). |
 | Must survive any one carrier being blocked | Bonding, e.g. `carrier: icmp+udp+tcp` | See [Bonding](#bonding). |
 | The filter classifies by outer IP protocol number, UDP port or first header | A shaped carrier, e.g. `carrier: vxlan` | Both ends 3.3.0 and the same name; raw tier needs Linux + root. Wattun-internal shape, not the real protocol. See [Shaped carriers](#shaped-carriers-330). |
@@ -623,7 +623,7 @@ other carriers, including the shaped UDP tier, run as an ordinary user. The shap
 
 | Carrier | Use it when | Default datagram size | Needs root | Notes |
 |---|---|---|---|---|
-| `icmp` | Only ping passes (Iran today). | 640 bytes | yes (raw socket) | 4 lanes by default (`lanes`). Pacing is delay-based. 640 is the safe default. Raise `mtu` (up to 1400) only after checking that the path passes that size, see [ICMP path limits](#icmp-path-limits-and-pacing). |
+| `icmp` | Only ping passes (the entry server today). | 640 bytes | yes (raw socket) | 4 lanes by default (`lanes`). Pacing is delay-based. 640 is the safe default. Raise `mtu` (up to 1400) only after checking that the path passes that size, see [ICMP path limits](#icmp-path-limits-and-pacing). |
 | `udp` | UDP works and you want the lowest CPU and latency. | 1400 bytes | no | Server listens on `listen`; client dials `peer` as `host:port`. |
 | `tcp` | Plain TCP works. | 4096 bytes (up to 16384) | no | A pool of connections (`conns`, default auto: 8, 16 or 24-32 by host since 3.1.0). Reliable underneath, the session still repairs drops. |
 | `tls` | A middlebox must see HTTPS. | 4096 | no | The tcp pool inside TLS 1.3. Self-signed certificate if none is given. Pin the fingerprint with `tls-pin`. |
@@ -689,9 +689,9 @@ its own header and the UDP tier its own conventional port. `shape-data` is ignor
 versions 0.3-4.5 % below plain `udp`; one short run scatters much more (about -13 % to +9 % between runs), so read a
 single-row number as noise, not a per-shape ranking. There is no live filtered-pair bench for these carriers yet.
 
-**Manager support (3.3.0).** The manager can create and run these carriers from its unattended Kharej path
-(`wattun kharej --carrier NAME ...`, one shaped carrier at a time), from the interactive Kharej picker's **More
-transports (advanced)…** branch, and from a shaped token pasted on Iran (the Iran wizard, or **t** New token). Before
+**Manager support (3.3.0).** The manager can create and run these carriers from its unattended exit server path
+(`wattun kharej --carrier NAME ...`, one shaped carrier at a time), from the interactive exit server picker's **More
+transports (advanced)…** branch, and from a shaped token pasted on the entry server (the entry server wizard, or **t** New token). Before
 writing a config it checks that the local binary is 3.3.0+, refuses the raw tier on a non-Linux host, warns about
 root/CAP_NET_RAW and about allowing the raw tier's IP protocols in the cloud firewalls (41 for `sit` and `6to4`, 50
 for `xfrm-ipsec`, 97 for `etherip`, 115 for `l2tpv3`), and for the UDP tier writes and opens the conventional port
@@ -700,9 +700,9 @@ It refuses a `+` bond that contains a shaped carrier, matching the engine. Chang
 peer takes a bare host for the raw tier and `host:port` for the UDP tier.
 
 **Manager limits.** Where the type is shown (change connection type) the manager repeats the not-real warning but
-offers no picker: Kharej fixed the type, and Iran changes it by pasting a new token, which may be shaped. `sessions`
+offers no picker: the exit server fixed the type, and the entry server changes it by pasting a new token, which may be shaped. `sessions`
 above 1 is refused, the connection test skips the TCP probe for a shaped leg, and Auto mode reaches the shapes only
-through the opt-in extended mode (each one gets its own hidden single-carrier Kharej unit; see "Auto mode"). The MTU
+through the opt-in extended mode (each one gets its own hidden single-carrier the exit unit; see "Auto mode"). The MTU
 ceiling is per shape (1400 minus the header), and an explicit `-mtu` above it is clamped with a log line: raw tier
 `sit`/`6to4` 1360, `xfrm-ipsec` 1392, `etherip` 1384, `l2tpv3` 1396; UDP tier `dnscrypt-udp` 1326, `ntp-direct` 1352,
 `srtp-direct` 1388, `fou-gre`/`gue-ipip`/`vxlan`/`geneve` 1392, `openvpn-dco` 1396.
@@ -716,7 +716,7 @@ start. A DPI that reassembles flows without checking the TCP window reads that h
 "TLS to an allowed site"; the server's kernel sees an old duplicate and answers with a plain duplicate ACK, so
 the relay then carries the session's own encrypted datagrams as if they were that connection's application
 data. `fake-mode: ttl` instead gives the marker a TTL that expires at the filtering hop (`fake-ttl`), so it never
-leaves Iran's network at all.
+leaves the entry server's network at all.
 
 Since 2.7.0 the injector watches the wire (AF_PACKET) for every pool connection from the moment dial returns:
 it anchors the marker packet to the handshake's final ACK when it observed the SYN/SYN-ACK, to the first outbound data
@@ -734,7 +734,7 @@ once if no duplicate ACK came within 1.25 RTT. `WAT_DESYNC_FAIL_CLOSED=1` makes 
 confirmed fail its dial, so the pool redials instead of running a flow the filter may cut (off by default).
 2.10.12 fixes the `TCP_REPAIR` probe, which selected the wrong queues (`TCP_REPAIR_QUEUE` is 1 = receive, 2 = send;
 the old code used 0 and 1), so `tcpStreamBase` failed or read the wrong sequence number and the fake fired on only one
-of two pool connections. It also lets the dialing side of a `-reverse` tunnel (the Kharej server) run `fake-sni`: the
+of two pool connections. It also lets the dialing side of a `-reverse` tunnel (the exit server) run `fake-sni`: the
 injector tracks any outgoing handshake, so a reverse server dials with the same desync as a client. `/stats` `alive` and
 `filter_profile` are honest again (see the 2.10.12 changelog entry). Only the dialing end needs 2.10.12; the wire is unchanged.
 
@@ -746,7 +746,7 @@ normalizing ones — fall back to `tls` with `sni` set to an allowlisted name an
 
 ## Fake-SNI desync (whitelisting survival)
 
-For the SNI-checked whitelist regime (Iran 2026): the filter forwards TCP to an allowlisted IP only when the
+For the SNI-checked whitelist regime (the entry server 2026): the filter forwards TCP to an allowlisted IP only when the
 TLS ClientHello on that flow carries an allowlisted SNI, and it does not check TCP sequence numbers. Both facts
 together are the desync: the client opens its real pool connection, then injects ONE extra raw packet next to it that
 carries an extra ClientHello with an allowlisted SNI (`mci.ir` worked in the field) — crafted so the server never
@@ -800,7 +800,7 @@ the session's own encrypted datagrams ride the flow, classified as TLS applicati
   and tear the real connection down, which is exactly what this mode exists to avoid.
   `fake-mode: auto` tries it right after `none` (3.0.0). `synrst` adds a marker before the handshake completes.
 - The server needs NO changes and no update: it never sees the marker packet. Only the client needs 2.6.0.
-- The manager sets none of this up by default: the Iran wizard asks one explicit question (Enter =
+- The manager sets none of this up by default: the entry server wizard asks one explicit question (Enter =
   skip), Advanced settings → resilience (`k`) on the tunnel page changes the values of an existing
   tunnel, and `wattun-manager profile save NAME` keeps a working combination for the next install.
   Auto mode never offers these keys, and its type switches keep or strip them per the chosen type.
@@ -830,29 +830,29 @@ key-file: /etc/wattun/key
 
 ### Full restricted routing: the domestic relay chain (no new code)
 
-For the hard restricted-routing scenario (foreign IPs unreachable from Iran, only domestic traffic passes) the recipe is a
+For the hard restricted-routing scenario (foreign IPs unreachable from the entry server, only domestic traffic passes) the recipe is a
 two-hop chain of two normal tunnels — no WatTunnel changes needed, both hops are stock wattun since 2.0:
 
-1. **Get a domestic relay**: any Iranian VPS / a friend's server / a cheap "Iran location" cloud instance whose
+1. **Get a domestic relay**: any Iranian VPS / a friend's server / a cheap "the entry location" cloud instance whose
    IP is reachable from your users' ISPs while foreign IPs are cut. It only needs to be able to reach the
-   Kharej server; everything on it is private.
-2. **Hop 1 — Kharej side (mode: server)**: run the normal Kharej setup on the REAL server (as always), but
-   instead of giving Iran the Kharej token, run a second wattun as a CLIENT on the domestic relay, pointed at
-   Kharej over a carrier that still passes from the relay (the relay sits inside Iran and dials out — whatever
+   the exit server; everything on it is private.
+2. **Hop 1 — the exit side (mode: server)**: run the normal exit server setup on the REAL server (as always), but
+   instead of giving the entry server the exit token, run a second wattun as a CLIENT on the domestic relay, pointed at
+   the exit server over a carrier that still passes from the relay (the relay sits inside Iran and dials out — whatever
    passes from it: `tcp`, `tls`+`sni`, `wss`+CDN, or `icmp` when only ICMP passes).
    `/etc/wattun/relay-out.yml`: `mode: client`, `carrier: tls`, `peer: KHAREJ_IP:443`, the same `key-file` as
-   Kharej's config, `ports:` mirroring the services (or `ports: [0]`-style full maps as usual).
-3. **Hop 2 — Iran side (mode: server→client flip)**: on the domestic relay also run a wattun SERVER that accepts
+   the exit server's config, `ports:` mirroring the services (or `ports: [0]`-style full maps as usual).
+3. **Hop 2 — the entry side (mode: server→client flip)**: on the domestic relay also run a wattun SERVER that accepts
    the users' connections, whose `ports:`/forwarding targets point at `127.0.0.1` of the relay's client from
-   hop 1. Iran connects to the relay's IP with any carrier that passes Iran→relay (domestic traffic is rarely
+   hop 1. The entry server connects to the relay's IP with any carrier that passes entry server→relay (domestic traffic is rarely
    filtered).
-4. Iran users now reach Kharej through relay-in (server) → relay-out (client) → Kharej. The relay forwards
+4. The entry server users now reach the exit server through relay-in (server) → relay-out (client) → the exit server. The relay forwards
    encrypted datagrams twice; it never sees plaintext (both hops are AEAD sessions under your key).
 
 Costs and caveats: the relay's bandwidth caps the chain (double-encryption costs ~nothing CPU-wise on modern
-VPSes, but the relay's uplink is the bottleneck); each hop adds its RTT (~relay↔Kharej latency dominates);
+VPSes, but the relay's uplink is the bottleneck); each hop adds its RTT (~relay↔the exit server latency dominates);
 and the relay is a single point of failure — keep the direct token as a fallback and re-run `auto-test` on
-Iran when the restriction lifts. wattun-manager does not automate this chain yet: set both relay configs up by
+the entry server when the restriction lifts. wattun-manager does not automate this chain yet: set both relay configs up by
 hand (or run `wattun-manager` twice on the relay, with `WAT_PREFIX=relay1` / `WAT_PREFIX=relay2` sandboxes so
 the two installs do not collide).
 
@@ -934,7 +934,7 @@ stay up; traffic just moves to the remaining legs.
 A muted leg is an operator override, not a failure: the bond page shows it grey with `muted`, and in the `carriers`
 entry of `/stats` (a `:down` leg additionally reports `knocks` — its NAT-knock count, client side only, omitted when zero) a muted leg reports `alive: false` next to `"muted": true` — `alive` means "currently carrying",
 so the `muted` flag alone is what separates an operator override from a dead leg. The leg is still probed like any other and can be unmuted at any time. Each end mutes independently:
-Iran muting `udp` stops Iran's uplink on it; Kharej must mute its own view to stop the downlink.
+Entry server muting `udp` stops the entry server's uplink on it; the exit server must mute its own view to stop the downlink.
 
 PATH takes either the leg's carrier name exactly as `/stats` lists it (`udp`, or the suffixed leg `udp:up`) or
 its index from the bond page; muting an already-muted leg (and unmuting a live one) is a no-op — the manager sees
@@ -943,9 +943,9 @@ the wanted state and skips the call, so the flip endpoint never double-fires.
 ### Bond auto-retest (3.3.0)
 
 A censor can block one leg of a bond for hours and clear it later; the bond keeps working on its remaining legs, so
-the blocked leg is only re-dialed forever unless something tries it again. On Iran, a bonded tunnel (`carrier` with
+the blocked leg is only re-dialed forever unless something tries it again. On the entry server, a bonded tunnel (`carrier` with
 `+`) can re-test its legs on a schedule and add one back when it works again. This is a manager feature, no engine
-flag: the tunnel page's **auto-retest** row (bonded Iran tunnels only) writes `/etc/wattun/NAME.bondretest`, never
+flag: the tunnel page's **auto-retest** row (bonded the entry tunnels only) writes `/etc/wattun/NAME.bondretest`, never
 the YAML (the engine rejects unknown keys).
 
 | Value | Runs |
@@ -968,22 +968,22 @@ the YAML (the engine rejects unknown keys).
 - Writes its decisions to the journal (`logger -t wattun-bondretest`): which leg failed, which works now, what was
   added, and the total traffic spent.
 
-Limits: Iran side only (the side that dials the bond), and not a reverse bond (Kharej is the dialing side there).
+Limits: the entry side only (the side that dials the bond), and not a reverse bond (the exit server is the dialing side there).
 Setting the value to `off`, or deleting the tunnel, removes the timer.
 
 ### Fake-SNI field test (2.10.12)
 
-Measured on 2026-10-25 between the owner's Iran server (185.84.158.216) and Kharej (185.71.219.227), binary 2.10.12,
-test units only (`MemoryMax=300M`, `CPUQuota=60%`), removed afterwards. Iran's ICMP ping: 80.6 ms to the Cloudflare
-edge 104.21.20.209, 100 % loss to Kharej; Kharej's ping to Iran: 40.7 ms. Speeds come from the built-in `/speedtest`
-(8 streams, 20-100 MB down, 5-30 MB up), ping is the tunnel's `srtt_ms`. About 1.5 GB of Iran's traffic cap was used.
+Measured on 2026-10-25 between the owner's entry server (185.84.158.216) and the exit server (185.71.219.227), binary 2.10.12,
+test units only (`MemoryMax=300M`, `CPUQuota=60%`), removed afterwards. The entry server's ICMP ping: 80.6 ms to the Cloudflare
+edge 104.21.20.209, 100 % loss to the exit server; the exit server's ping to the entry server: 40.7 ms. Speeds come from the built-in `/speedtest`
+(8 streams, 20-100 MB down, 5-30 MB up), ping is the tunnel's `srtt_ms`. About 1.5 GB of the entry server's traffic cap was used.
 
-**The route.** Iran → Kharej direct (ports 47150 and 8443) is cut after the first exchange, about a second into every
-flow, with or without TLS and with or without a fake. Iran → a Cloudflare edge with real SNI `www.cloudflare.com` passes (HTTP 403); with SNI
+**The route.** the entry server → the exit server direct (ports 47150 and 8443) is cut after the first exchange, about a second into every
+flow, with or without TLS and with or without a fake. Entry server → a Cloudflare edge with real SNI `www.cloudflare.com` passes (HTTP 403); with SNI
 `cf.xoamrz.ir` (the real, proxied name) the TCP and TLS handshakes finish and then nothing comes back. So the filter
 here is an SNI allowlist for the Cloudflare route, which is the case `fake-sni` is built for.
 
-**Cloudflare edge, `wss`, Kharej origin on port 8443** (client: `peer` 104.21.20.209:8443, `sni`/`host` `cf.xoamrz.ir`,
+**Cloudflare edge, `wss`, the exit server origin on port 8443** (client: `peer` 104.21.20.209:8443, `sni`/`host` `cf.xoamrz.ir`,
 `path` /wat, `conns` 4, `fake-sni: www.cloudflare.com`):
 
 | `fake-mode` | Tries | Connected | Down / up (MB/s) | Tunnel ping |
@@ -1003,9 +1003,9 @@ picked `seqsum` and failed: its probe tests which marker kills a flow, not wheth
 `wattun-manager` anti-censor matrix (tunnel page `z`, then `m`) tests every mode the installed binary supports,
 `rst`, `synrst` and `paws` included, once per pool leg of a bond (3.1.1).
 
-**Reverse `tcp`** (Iran listens on 47151, Kharej dials, 4 connections, 60 MB down / 20 MB up):
+**Reverse `tcp`** (The entry server listens on 47151, the exit server dials, 4 connections, 60 MB down / 20 MB up):
 
-| Kharej `fake-mode` | Down | Up | Ping idle / under load |
+| exit server `fake-mode` | Down | Up | Ping idle / under load |
 |---|---|---|---|
 | none | 39.8 MB/s | 31.2 MB/s | 46 / 83 ms |
 | `seq` | 39.9 MB/s | 36.2 MB/s | 42 / 65 ms |
@@ -1047,7 +1047,7 @@ had the same sizes. None of that is encrypted content, so none of it needed to l
    ChaCha20 stream per direction, keyed from the same root. After the hello the stream is the usual encrypted packets;
    it is not a real TLS session and does not pretend to be one (no ServerHello). It defeats "first bytes are not
    TLS" and fixed-structure checks, not a classifier that waits for a real handshake; use `tls`/`wss` for that. Since 3.0.1 the hello is built with utls (Chrome 106 shuffle profile): extension order and GREASE vary per connection, so there is no single JA3/JA4 to match; it parses on 3.0.0 peers too, and falls back to the fixed Chrome template when the SNI is too long for 517 bytes.
-5. **Reverse udp.** [Iran starts nothing](#reverse-udp-300).
+5. **Reverse udp.** [the entry server starts nothing](#reverse-udp-300).
 
 **Compatibility.** Padding and jitter are invisible to older peers. A masked header is not. A receiver first reads the
 header as plain (a session id it knows), then as masked, and answers in the form it was addressed in. Since 3.3.8 the
@@ -1070,15 +1070,15 @@ the hello after 30 s); `tcp-mimic: false` sends the plain id at once. A new list
 
 **Why this release is not "more obfuscation".** The Backhaul tunnel (Musixal/Backhaul), which an operator reported running
 without an Iran-only restriction, has no padding, shaping or evasion at all: its README documents none. In the usual
-deployment its Iran end is the listener and the foreign end dials in, so an Iran VPS never starts a flow towards a foreign address. That is the
+deployment its entry end is the listener and the foreign end dials in, so an entry VPS never starts a flow towards a foreign address. That is the
 property `reverse` gives here, and 3.0.0 extends it to `udp`, the one carrier that could not do it. If a provider
 restricts a VPS after a tunnel starts, first check which address the tunnel leaves from (`src-ip`) and which direction
 it runs; a classifier cannot punish a flow that the VPS did not start. On a host with several public IPv4 addresses
 the tunnel leaves from the one the routing table picks, which may not be the address the customers use; pin it with
-`src-ip`. The manager shows it on the tunnel card ("leaves from") and offers the choice in the Iran wizard.
+`src-ip`. The manager shows it on the tunnel card ("leaves from") and offers the choice in the entry server wizard.
 
 **What other tunnels do (researched for 3.0.0).** Backhaul and rathole send plain TCP by default (rathole offers
-optional TLS or Noise); Backhaul's only protection is that the Iran end listens. GOST dials with a uTLS fingerprint and
+optional TLS or Noise); Backhaul's only protection is that the entry end listens. GOST dials with a uTLS fingerprint and
 offers probe resistance and obfuscation layers. obfs4 pads its handshake to a random length and masks frame lengths.
 Iran's national filter is a protocol whitelist (DNS, HTTP/80, HTTPS/443 pass; the rest is dropped) and resets TLS to
 blocked SNIs after the ClientHello (FOCI 2020, arXiv 2507.14183). That is why `tcp-mimic` copies the ClientHello shape
@@ -1110,7 +1110,7 @@ forwarded payload only.
   `med` about 1 KB/s (~88 MB/day) of real traffic, **per session** (see below).
 
 The noise budget is **per session**, not per tunnel: every session sends its own configured rate, so `-sessions 2`
-doubles the daily bytes and a Kharej serving N clients carries N times that rate. A normal 2-vCPU client defaults to
+doubles the daily bytes and an exit server serving N clients carries N times that rate. A normal 2-vCPU client defaults to
 two sessions, i.e. about 22 MB/day on `low` and 176 MB/day on `med` in total. The delivered rate tracks the configured
 budget (the pump now wakes at the filler deadline instead of the 100 ms idle tick), and noise alone does not keep the
 10-second stats line printing.
@@ -1157,7 +1157,7 @@ and field caveats stay in the sections each row links to.
 | Drops large ClientHellos (the hello stalls in `Send-Q`) | `tls-small-ch: true` (~250 B instead of ~1.5 KB). |
 | Flags "first bytes are not TLS" or a fixed header structure | `tcp-mimic` and `hdr-mask` (both on by default), or move to a real-TLS carrier (`tls`/`wss`). |
 | Cuts every UDP flow after a few datagrams, but passes DNS on 53 | `udp-dns: true` on both ends, carrier `udp`, server on port 53. |
-| Cuts each UDP flow after ~30 packets, whatever the port | `udp-hop: 12` on the Iran (client) side, carrier `udp`. Kharej stays a plain `udp` server. See [Source-port hopping](#source-port-hopping-udp-hop-wraith-339). |
+| Cuts each UDP flow after ~30 packets, whatever the port | `udp-hop: 12` on the entry server (client) side, carrier `udp`. The exit server stays a plain `udp` server. See [Source-port hopping](#source-port-hopping-udp-hop-wraith-339). |
 | Keeps per-flow state and reclassifies or clears it on RST | `fake-mode: rst` or `synrst`; `pool-rotate` for long-lived flows. |
 | Watches connection lifetime or bytes per flow | `pool-rotate` and/or `pool-rotate-bytes`. |
 | Reroutes or rate-limits sustained ICMP volume | `governor` plus a total `max-mbps` of about 30 or less per ICMP path; raise `mtu` only after proving the path passes it. |
@@ -1166,7 +1166,7 @@ and field caveats stay in the sections each row links to.
 | Classifies by outer IP protocol number, UDP port or first header | One of the 3.3.0 [shaped carriers](#shaped-carriers-330) (both ends 3.3.0, same name; the raw tier needs Linux + CAP_NET_RAW). The shape is a wattun-internal envelope, not interoperability with the real protocol. |
 
 If you do not know which check is killing the tunnel, measure instead of guessing: `wattun matrix NAME` tries the
-combinations from the Iran server and applies the best one, and `wattun blackout NAME [SNI]` writes the desync preset
+combinations from the entry server and applies the best one, and `wattun blackout NAME [SNI]` writes the desync preset
 (see [Fake-SNI desync](#fake-sni-desync-whitelisting-survival)).
 
 **What none of them hide.** Whatever combination runs, these stay visible; plan for them instead of around them:
@@ -1178,7 +1178,7 @@ combinations from the Iran server and applies the best one, and `wattun blackout
   changes the visibly contacted peer; the options above do not.
 - **The `icmp` carrier's echo structure.** No shipped option changes it: on a route where only ping passes, the tunnel
   looks like ping traffic by construction.
-- **The forwarded content between your users and the Iran server.** WatTunnel encrypts the Iran ↔ Kharej leg only.
+- **The forwarded content between your users and the entry server.** WatTunnel encrypts the entry server ↔ the exit server leg only.
 - **That the payload is not what the envelope implies.** Behind the DNS prefix or the TLS-shaped hello the bytes are
   a WatTunnel session, not a DNS message or a real application's traffic; a classifier that can see past the envelope,
   or blacklists traffic by end-to-end behaviour, still sees a tunnel.
@@ -1195,8 +1195,8 @@ requirement.
 
 ## Reverse mode
 
-Normally the Kharej server listens and the Iran client dials out. Some networks only allow outbound connections from
-Kharej to Iran, or only inbound to Iran. `reverse: true` swaps who listens and who dials. Nothing else changes: Iran
+Normally the exit server listens and the entry server client dials out. Some networks only allow outbound connections from
+the exit server to the entry server, or only inbound to the entry server. `reverse: true` swaps who listens and who dials. Nothing else changes: the entry server
 still opens the streams and listens on the public ports.
 
 Works with the pool carriers (`tcp`, `tls`, `ws`, `wss`, `h2`, `h2c`, `grpc`), since 2.0.0 with `icmp`, and since
@@ -1204,39 +1204,39 @@ Works with the pool carriers (`tcp`, `tls`, `ws`, `wss`, `h2`, `h2c`, `grpc`), s
 
 | Side | Without `reverse` | With `reverse` (pool carriers) | With `reverse` (`icmp`, 2.0.0) |
 |---|---|---|---|
-| Iran (client) | dials `peer` | listens on `listen` | answers with ICMP replies to `peer` (Kharej's IP) |
-| Kharej (server) | listens on `listen` | dials `peer` | sends ICMP requests; `peer` is Iran's IP |
+| the entry server (client) | dials `peer` | listens on `listen` | answers with ICMP replies to `peer` (Exit server's IP) |
+| the exit server (server) | listens on `listen` | dials `peer` | sends ICMP requests; `peer` is the entry server's IP |
 
 Anyone who connects to the listening side can only occupy a capped slot. Their packets fail authentication and are
 dropped, and since 3.2.1 the merged reverse pool also sends only to source addresses that delivered a packet the
 session authenticated (up to eight addresses, FIFO, so a peer whose egress address changes keeps working). A stranger
 who never holds the key therefore cannot receive the tunnel's packets or hold its slots.
 
-**With the manager.** For a new tunnel, pick reverse in the Kharej wizard's advanced settings: the token carries it.
-To switch an existing tunnel, update both servers first. On **Kharej** run `wattun`, open the tunnel, press `o`
-(advanced) and `d` (direction), enter Iran's IP and confirm the restart. On **Iran** use the same keys and confirm.
-Then run `wattun test NAME` on Kharej.
+**With the manager.** For a new tunnel, pick reverse in the exit server wizard's advanced settings: the token carries it.
+To switch an existing tunnel, update both servers first. On **the exit server** run `wattun`, open the tunnel, press `o`
+(advanced) and `d` (direction), enter the entry server's IP and confirm the restart. On **the entry server** use the same keys and confirm.
+Then run `wattun test NAME` on the exit server.
 
 ### Reverse ICMP
 
-Some Iran IPs get a one-way block: Iran's own pings to Kharej are dropped (`ping KHAREJ` from Iran shows 100 % loss),
-but `ping IRAN` from Kharej works. The block often comes and goes from day to day. Normal ICMP mode cannot work then,
-because the Iran client sends the requests. With `reverse: true` on both ends the ICMP direction is swapped: Kharej
-sends the requests (`echo` type 8, or the request type of `icmp-type`) and Iran answers with replies. Which side opens
+Some the entry IPs get a one-way block: the entry server's own pings to the exit server are dropped (`ping KHAREJ` from the entry server shows 100 % loss),
+but `ping IRAN` from the exit server works. The block often comes and goes from day to day. Normal ICMP mode cannot work then,
+because the entry server client sends the requests. With `reverse: true` on both ends the ICMP direction is swapped: the exit server
+sends the requests (`echo` type 8, or the request type of `icmp-type`) and the entry server answers with replies. Which side opens
 the streams and which ports are published do not change.
 
 - Both ends need wattun 2.0.0 or newer with `reverse: true`. A 1.9 peer, or one end without `reverse`, never
   connects: the two ends then listen for the same ICMP type.
-- On Kharej, set `peer` to Iran's IP. Kharej sends one empty request per lane every 5 s to it (the knock), so a
-  stateful firewall on either end, or on the route, sees Iran's replies as answers to requests it has seen. Without
-  `peer` Kharej still answers whatever address authenticates, but nothing is knocked.
-- Iran keeps `peer` = Kharej's IP, the address its replies go to.
-- Iran must receive pings from Kharej: do not block incoming ICMP there.
-- **Kernel copies on Iran.** Linux on Iran also answers every tunnel request with its own full-size reply, so Iran
-  uploads everything twice. Measured on the real path: `OutEchoReps` = 2 x `InEchos` in `/proc/net/snmp`. Kharej
-  drops the copies (they fail authentication), and since 2.0.1 they no longer count as activity from Iran (before
-  that, a dead Iran client's session never went idle on Kharej). To stop the copies, rate-limit the kernel's own
-  replies on Iran:
+- On the exit server, set `peer` to the entry server's IP. The exit server sends one empty request per lane every 5 s to it (the knock), so a
+  stateful firewall on either end, or on the route, sees the entry server's replies as answers to requests it has seen. Without
+  `peer` The exit server still answers whatever address authenticates, but nothing is knocked.
+- entry server keeps `peer` = the exit server's IP, the address its replies go to.
+- the entry server must receive pings from the exit server: do not block incoming ICMP there.
+- **Kernel copies on the entry server.** Linux on the entry server also answers every tunnel request with its own full-size reply, so the entry server
+  uploads everything twice. Measured on the real path: `OutEchoReps` = 2 x `InEchos` in `/proc/net/snmp`. Exit server
+  drops the copies (they fail authentication), and since 2.0.1 they no longer count as activity from the entry server (before
+  that, a dead entry server client's session never went idle on the exit server). To stop the copies, rate-limit the kernel's own
+  replies on the entry server:
 
   ```
   # /etc/sysctl.d/90-wattun-reverse.conf
@@ -1244,47 +1244,47 @@ the streams and which ports are published do not change.
   net.ipv4.icmp_ratelimit = 100    # kernel replies: 10 per second per sender (default 1000 ms)
   ```
 
-  wattun's replies are raw-socket sends and are not limited. Ordinary pings to Iran are still answered. Measured
-  after the change: 15.9 – 18.2 MB/s each way. Since 2.1.1 the manager applies this by itself, without a question, when reverse is turned on for an Iran
+  wattun's replies are raw-socket sends and are not limited. Ordinary pings to the entry server are still answered. Measured
+  after the change: 15.9 – 18.2 MB/s each way. Since 2.1.1 the manager applies this by itself, without a question, when reverse is turned on for an entry server
   tunnel and restores the old values when the last one is gone. `icmp_ratelimit` applies to every type in the
   mask, so destination-unreachable and time-exceeded messages also go from 1 to 10 per second per destination.
-  `net.ipv4.icmp_echo_ignore_all=1` also works (the tunnel still receives its packets), but then Iran answers no
+  `net.ipv4.icmp_echo_ignore_all=1` also works (the tunnel still receives its packets), but then the entry server answers no
   ping at all, which breaks monitoring that pings it.
-  **Since 3.0.0 the manager does the same on Kharej** for a normal (not reverse) ICMP tunnel with type `echo` or
-  `timestamp`, because there Kharej receives the requests and uploads every tunnel packet twice. This is a behaviour
-  change on Kharej: ordinary pings are still answered, but at most 10 per second per sender, and Kharej's
+  **Since 3.0.0 the manager does the same on the exit server** for a normal (not reverse) ICMP tunnel with type `echo` or
+  `timestamp`, because there the exit server receives the requests and uploads every tunnel packet twice. This is a behaviour
+  change on the exit server: ordinary pings are still answered, but at most 10 per second per sender, and the exit server's
   destination-unreachable and time-exceeded messages are limited the same way. The old values come back when the
   last such tunnel is removed.
-- **Don't judge Iran by ping from Kharej under load.** The kernel limit is per sender, and in reverse mode every
-  tunnel request comes from Kharej's IP, so a plain `ping` from Kharej competes with the tunnel for that budget and
+- **Don't judge the entry server by ping from the exit server under load.** The kernel limit is per sender, and in reverse mode every
+  tunnel request comes from the exit server's IP, so a plain `ping` from the exit server competes with the tunnel for that budget and
   loses packets while traffic flows (measured 4/6 and 1/3 received during a speed test). Use `last_rx_age_ms` from
   `/stats` instead (see Metrics).
-- In `wattun`: Kharej setup → advanced settings → reverse, or for an existing tunnel Advanced settings →
-  `d` on both sides. The token carries the flag (field 8), so a fresh Iran setup picks it up.
+- In `wattun`: the exit server setup → advanced settings → reverse, or for an existing tunnel Advanced settings →
+  `d` on both sides. The token carries the flag (field 8), so a fresh entry server setup picks it up.
 
 ### Reverse pool carriers
 
-For `tcp`, `tls`, `ws`, `wss`, `h2`, `h2c` and `grpc`. Use it when Iran cannot reach a port on Kharej but Kharej can
-open connections to Iran. Iran listens on `listen`, Kharej dials Iran's `IP:port` as `peer`. The session roles do not
-change: users still connect to Iran, and traffic still goes to Kharej's `127.0.0.1:PORT`. Put `reverse: true` and the
-same `key`, `carrier` and `path` on both ends. Needs a port that Iran's firewall allows in; Kharej needs no open port.
+For `tcp`, `tls`, `ws`, `wss`, `h2`, `h2c` and `grpc`. Use it when the entry server cannot reach a port on the exit server but the exit server can
+open connections to the entry server. The entry server listens on `listen`, the exit server dials the entry server's `IP:port` as `peer`. The session roles do not
+change: users still connect to the entry server, and traffic still goes to the exit server's `127.0.0.1:PORT`. Put `reverse: true` and the
+same `key`, `carrier` and `path` on both ends. Needs a port that entry server's firewall allows in; the exit server needs no open port.
 
 The TLS and HTTP flags swap sides along with the roles:
 
 | Key | Set on | Used for |
 |---|---|---|
-| `listen` | Iran (listener) | Address to accept Kharej on, e.g. `:8443`. |
-| `peer` | Kharej (dialer) | Iran's `IP:port`, the same port as Iran's `listen`. |
-| `tls-cert`, `tls-key` | Iran (listener) | Certificate to present. Empty = an in-memory self-signed certificate generated at start. |
-| `sni`, `host`, `header` | Kharej (dialer) | TLS server name, Host/authority and extra headers of the outgoing connections. |
-| `tls-pin` | Kharej (dialer) | Hex sha256 of Iran's certificate. |
-| `conns` | Kharej (dialer) | Number of connections dialed to Iran. |
+| `listen` | the entry server (listener) | Address to accept the exit server on, e.g. `:8443`. |
+| `peer` | the exit server (dialer) | the entry server's `IP:port`, the same port as the entry server's `listen`. |
+| `tls-cert`, `tls-key` | the entry server (listener) | Certificate to present. Empty = an in-memory self-signed certificate generated at start. |
+| `sni`, `host`, `header` | the exit server (dialer) | TLS server name, Host/authority and extra headers of the outgoing connections. |
+| `tls-pin` | the exit server (dialer) | Hex sha256 of the entry server's certificate. |
+| `conns` | the exit server (dialer) | Number of connections dialed to the entry server. |
 | `plain` | both | grpc without TLS. |
 | `path` | both | URL path. Must match. |
 
-**Certificates.** Without `tls-pin` the dialer (Kharej) does not verify Iran's certificate. This is intended: the
+**Certificates.** Without `tls-pin` the dialer (the exit server) does not verify the entry server's certificate. This is intended: the
 pre-shared key (the ChaCha20-Poly1305 session) already stops an impostor, and TLS only shapes the traffic. For strict
-checking, give Iran a real certificate (`tls-cert`, `tls-key`) and set `tls-pin` on Kharej to its sha256 fingerprint
+checking, give the entry server a real certificate (`tls-cert`, `tls-key`) and set `tls-pin` on the exit server to its sha256 fingerprint
 (hex).
 
 Example, `wss`:
@@ -1317,17 +1317,17 @@ ports:
 
 In `wattun`:
 
-- New tunnel: Kharej setup → advanced settings → reverse. It asks for Iran's IPv4, and the carrier port P you chose
-  becomes the port Iran listens on. The token carries the flag, so Iran picks it up when you paste it.
-- Existing tunnel: open it → `o` (advanced settings) → `d` (direction), on Kharej first, then on Iran.
-- On Iran the manager opens P/tcp in the firewall. Kharej needs no open port.
-- Diagnose: on Kharej it tests a TCP connection Kharej → Iran on P. On Iran it checks that P is listening.
+- New tunnel: the exit server setup → advanced settings → reverse. It asks for the entry server's IPv4, and the carrier port P you chose
+  becomes the port entry server listens on. The token carries the flag, so the entry server picks it up when you paste it.
+- Existing tunnel: open it → `o` (advanced settings) → `d` (direction), on the exit server first, then on the entry server.
+- On the entry server the manager opens P/tcp in the firewall. The exit server needs no open port.
+- Diagnose: on the exit server it tests a TCP connection the exit server → the entry server on P. On the entry server it checks that P is listening.
 
 **When it does not help.** Reverse only changes who dials. If the route cuts TCP in both directions, it does not
-matter who opens the connection. Field result on one real Iran-Kharej path (measured 2026-10-10): reverse `tcp`
-stalled after 192 B, reverse `tls` was reset before any data, and a plain TCP socket from Kharej to Iran connected,
+matter who opens the connection. Field result on one real the entry server-the exit server path (measured 2026-10-10): reverse `tcp`
+stalled after 192 B, reverse `tls` was reset before any data, and a plain TCP socket from the exit server to the entry server connected,
 received 3528 B and then stalled (3 out of 3 tries). That filter cuts TCP both ways, and only reverse ICMP worked
-there. If a plain TCP connection from Kharej to Iran's port already stalls, use reverse `icmp` or the normal `icmp`
+there. If a plain TCP connection from the exit server to the entry server's port already stalls, use reverse `icmp` or the normal `icmp`
 instead.
 
 Since 2.1.0 the reverse dialers back off up to 30 s between attempts. They log the first failure, then at most one
@@ -1335,18 +1335,18 @@ failure line every 5 minutes, and a `connected` line when a dial succeeds.
 
 ### Reverse udp (3.0.0)
 
-With `carrier: udp` and `reverse: true` the Iran client binds `listen` and **never sends first**. The Kharej server sends
+With `carrier: udp` and `reverse: true` the entry server client binds `listen` and **never sends first**. The exit server sends
 it a small authenticated datagram (a "punch": 8 random bytes, a 12-byte HMAC of them under a key derived from the PSK,
-and 0-40 random pad bytes, so no byte is constant) from its own bound socket to `peer` (Iran's `IP:port`), about once a
+and 0-40 random pad bytes, so no byte is constant) from its own bound socket to `peer` (Entry server's `IP:port`), about once a
 second. The client answers every datagram to the source address of the latest valid punch, so a NAT or a firewall sees
-a flow that Kharej started and Iran only answers, and the punches keep its state alive. Datagrams from any other
-address are dropped, and the session still authenticates everything. Since 3.0.0 Kharej skips the punch while it has
+a flow that exit server started and the entry server only answers, and the punches keep its state alive. Datagrams from any other
+address are dropped, and the session still authenticates everything. Since 3.0.0 the exit server skips the punch while it has
 heard the client within the last two punch intervals, so a busy tunnel sends no extra datagrams.
 
 | Side | Config |
 |---|---|
-| Iran (client) | `reverse: true`, `listen: ":4443"` (open `4443/udp`), `peer` is not used |
-| Kharej (server) | `reverse: true`, `listen: ":4443"` (the source port of the punches and of every reply), `peer: "IRAN_IP:4443"` |
+| the entry server (client) | `reverse: true`, `listen: ":4443"` (open `4443/udp`), `peer` is not used |
+| the exit server (server) | `reverse: true`, `listen: ":4443"` (the source port of the punches and of every reply), `peer: "IRAN_IP:4443"` |
 
 Both ends need 3.0.0. An older peer cannot answer or send a punch, so the link stays down; set the same on both sides
 or leave both in the normal direction. The manager does this in the wizard and under Advanced settings, direction (`d`),
@@ -1355,7 +1355,7 @@ with the right `udp` firewall rule.
 ### DNS-shaped udp (`udp-dns`, 3.0.0)
 
 Some routes cut every UDP flow after its first datagrams, whatever the port and payload, and pass only traffic that
-looks like an allowed protocol. Measured on a fresh Iran/Kharej pair (2026-10-25): from Iran, the first 3 datagrams of any
+looks like an allowed protocol. Measured on a fresh entry server/the exit server pair (2026-10-25): from the entry server, the first 3 datagrams of any
 UDP flow pass and the rest are dropped, except UDP to **port 53** whose payload starts like a DNS message. That flow
 passes sustained, at full datagram size, in both directions. A tunnel on port 4443 with the same framing is cut; the
 filter looks at the port as well as the bytes.
@@ -1375,8 +1375,8 @@ listen: "KHAREJ_IP:53"                     peer: "KHAREJ_IP:53"
 ```
 
 Bind the server to its own address, not `:53`: `systemd-resolved` holds `127.0.0.53:53`, and a wildcard bind would
-fail. Nothing else on the server may listen on UDP 53. The manager offers it in the Kharej wizard for `udp` (the token
-carries `dns` in its path field; the Iran wizard then writes `udp-dns: true`). Unattended: `wattun-manager kharej --carrier udp --udp-dns --name NAME --yes`. Both ends must enable it: a plain peer
+fail. Nothing else on the server may listen on UDP 53. The manager offers it in the exit server wizard for `udp` (the token
+carries `dns` in its path field; the entry server wizard then writes `udp-dns: true`). Unattended: `wattun-manager kharej --carrier udp --udp-dns --name NAME --yes`. Both ends must enable it: a plain peer
 cannot read the frame and a framed peer never connects to it. Measured on the pair above (one run, 1 vCPU each, 82 ms):
 21 MB/s down, 19 MB/s up; with `sessions: 4`, 32 and 24; a 400 MB transfer held 36 and 29 with no cut. This is
 what a DNS-only whitelist lets through; it does not hide that a very busy UDP 53 flow is not ordinary DNS.
@@ -1384,7 +1384,7 @@ what a DNS-only whitelist lets through; it does not hide that a very busy UDP 53
 ### Source-port hopping (`udp-hop`, Wraith, 3.3.9)
 
 Some routes cut each UDP flow (one 5-tuple) after a fixed number of packets. Measured on iran2/kharej (2026-11-14):
-from Iran, a flow dies after ~29-34 packets, at 300 B and at 1400 B alike, on any port; Kharej to Iran is not cut.
+from the entry server, a flow dies after ~29-34 packets, at 300 B and at 1400 B alike, on any port; the exit server to the entry server is not cut.
 Sending the same traffic from a new source port every few packets passed 99.7 % (spray probe, 39k datagrams over 19.5k
 flows), and a raw-socket sender rotating every 12-20 packets delivered ~98.7 % at every rate tried (2026-11-20).
 
@@ -1410,13 +1410,13 @@ a packet-count loss rule resends what was only reordered (field, first build: 98
 and 1-4 MB/s up). So the hopping client judges delay by the fastest sample of each 50 ms tick and declares loss by
 age only. The server cannot see the client's setting: a 3.3.9 server switches to the same rules once a session's
 source port has changed 8 times (a NAT rebinding changes it once or twice). An older server still connects but keeps
-cutting its downlink on the spread: update Kharej to 3.3.9 for full download speed.
+cutting its downlink on the spread: update the exit server to 3.3.9 for full download speed.
 
-It works in a bond (`udp+tcp`: only the udp leg hops) and with `udp-dns`; it is off on `reverse` (Iran does not send
+It works in a bond (`udp+tcp`: only the udp leg hops) and with `udp-dns`; it is off on `reverse` (The entry server does not send
 first there). Cost: one new socket per N packets (about 1200 per second at 20 MB/s with `N = 12`) and sendmmsg/recvmmsg
 batching is off on a hopping socket. On the 2-core iran2 a raw-socket sprayer topped out near 27 MB/s, so expect this to
-be CPU-bound on small Iran hosts, below reverse tcp where reverse works. The manager offers it under Advanced settings
-(`h`, Iran udp tunnels), and the Iran auto test adds a `udp hop` row after `udp` when the engine is 3.3.9 or newer.
+be CPU-bound on small the entry hosts, below reverse tcp where reverse works. The manager offers it under Advanced settings
+(`h`, the entry server udp tunnels), and the entry server auto test adds a `udp hop` row after `udp` when the engine is 3.3.9 or newer.
 
 ### Carrier matrix
 
@@ -1427,8 +1427,8 @@ be CPU-bound on small Iran hosts, below reverse tcp where reverse works. The man
 | `tcp`, `tls`, `ws`, `wss`, `h2`, `h2c`, `grpc` | yes | yes | direct: 1.3.0; reverse: 1.8.0 |
 | `gre`, `ipip` | yes | no | 3.2.0 (Linux + root) |
 | shaped raw tier (`sit`, `6to4`, `xfrm-ipsec`, `etherip`, `l2tpv3`) | yes | no | 3.3.0 (Linux + root) |
-| `ptcp` (Phantom) | yes (Linux + root, IPv4) | no (`-reverse` refused: the Kharej->Iran direction is unfiltered, a plain `tcp` carrier passes there) | 3.4.3. Fake-TCP segments on a raw socket: Linux-shaped SYN/SYN-ACK/ACK handshake with timestamps, the mimic ClientHello as the first flight, datagrams as PSH+ACK data. The client hops to a fresh source port and handshake every `-ptcp-hop`..1.5x packets (default 12; the 2026-11-14 field run measured a ~30-packet cut per 5-tuple). Server: `-listen` is the fake TCP port (default 443 when `-peer host[:port]` omits it). The engine's own RSTs for the carrier's ports are dropped with an iptables rule written at startup and removed at exit; every rule is comment-tagged `wattun-ptcp` (3.4.3) so `wattun-manager` doctor can spot a crash's leftovers by tag — a crash leaves the rule; the next start cleans it. Caveat: the server-side RST drop matches every destination (many peers), so do NOT run the ptcp server on a port a real TCP service also uses — its legitimate RSTs would be dropped too; pick a dedicated -listen port. Not in the auto-test set. The probe shape is field-proven; the carrier itself is NOT field-measured yet. |
-| `spray` | yes (Linux + root, IPv4) | no (`-reverse` refused: the downlink's rotation rides the client's hops; the field run measured no cut on Kharej->Iran) | 3.4.3. Raw-UDP 5-tuple rotation: one raw UDP socket per end, the client rotates BOTH ports (fresh tuple every `-spray-hop`..1.5x packets, default 16), the server is one BPF-filtered raw socket on a dport range. No handshake, no iptables. Server: `-listen` is `41000-41999`, or a base port (`41000` means 41000-41999); the range's low port is the server's downlink source port. Client: `-peer host[:port or lo-hi]` deriving the same range (default 41000). Replies go to the newest observed client source port, so downlink tuples rotate with the client's hops. Rotation field-proven 2026-11-20 (98.7% delivery, no tuple over 20 packets, 15k tuples, no block); the carrier itself is not field-measured yet. |
+| `ptcp` (Phantom) | yes (Linux + root, IPv4) | no (`-reverse` refused: the exit server->the entry server direction is unfiltered, a plain `tcp` carrier passes there) | 3.4.3. Fake-TCP segments on a raw socket: Linux-shaped SYN/SYN-ACK/ACK handshake with timestamps, the mimic ClientHello as the first flight, datagrams as PSH+ACK data. The client hops to a fresh source port and handshake every `-ptcp-hop`..1.5x packets (default 12; the 2026-11-14 field run measured a ~30-packet cut per 5-tuple). Server: `-listen` is the fake TCP port (default 443 when `-peer host[:port]` omits it). The engine's own RSTs for the carrier's ports are dropped with an iptables rule written at startup and removed at exit; every rule is comment-tagged `wattun-ptcp` (3.4.3) so `wattun-manager` doctor can spot a crash's leftovers by tag — a crash leaves the rule; the next start cleans it. Caveat: the server-side RST drop matches every destination (many peers), so do NOT run the ptcp server on a port a real TCP service also uses — its legitimate RSTs would be dropped too; pick a dedicated -listen port. Not in the auto-test set. The probe shape is field-proven; the carrier itself is NOT field-measured yet. |
+| `spray` | yes (Linux + root, IPv4) | no (`-reverse` refused: the downlink's rotation rides the client's hops; the field run measured no cut on the exit server->the entry server) | 3.4.3. Raw-UDP 5-tuple rotation: one raw UDP socket per end, the client rotates BOTH ports (fresh tuple every `-spray-hop`..1.5x packets, default 16), the server is one BPF-filtered raw socket on a dport range. No handshake, no iptables. Server: `-listen` is `41000-41999`, or a base port (`41000` means 41000-41999); the range's low port is the server's downlink source port. Client: `-peer host[:port or lo-hi]` deriving the same range (default 41000). Replies go to the newest observed client source port, so downlink tuples rotate with the client's hops. Rotation field-proven 2026-11-20 (98.7% delivery, no tuple over 20 packets, 15k tuples, no block); the carrier itself is not field-measured yet. |
 | shaped UDP tier (`fou-gre`, `gue-ipip`, `vxlan`, `geneve`, `dnscrypt-udp`, `ntp-direct`, `openvpn-dco`, `srtp-direct`) | yes | no | 3.3.0 |
 
 The reverse pool carriers are in the first release of this repository's history (1.8.0). An earlier release may
@@ -1437,10 +1437,10 @@ shaped carriers are direct only: the server answers the source address a session
 
 ## Auto mode
 
-The manager only (`wattun`, no engine flag). It needs `wattun` 2.1.0 on Kharej and `systemd-run`. It finds the carrier that
+The manager only (`wattun`, no engine flag). It needs `wattun` 2.1.0 on the exit server and `systemd-run`. It finds the carrier that
 works on a route by testing all of them, so the operator does not have to guess.
 
-**Kharej.** In the new-tunnel wizard the first carrier option is `auto`. It creates one unified tunnel `NAME` that
+**The exit server.** In the new-tunnel wizard the first carrier option is `auto`. It creates one unified tunnel `NAME` that
 keeps all test carriers open automatically in the background and prints one token.
 
 - **Direct carriers** (`udp`, `tcp`, `tls`, `ws`, `wss`, `h2`, `h2c`, `grpc`): `wattun-manager` picks verified-free
@@ -1452,17 +1452,17 @@ keeps all test carriers open automatically in the background and prints one toke
   HTTP — falling back to a random open port with an Origin Rules note if all Cloudflare ports are busy).
   The Go manager of 3.3.9-4.0.2 left `wss`, `h2` and `grpc` out of this list and ignored `--cdn-domain` when it picked
   ports, so an auto tunnel had no direct rows for them and the test never had a CDN row, domain or not (4.0.3 fixes
-  both; re-create such a tunnel on Kharej with the domain). The CDN rows need the domain at creation on Kharej: a
-  domain given only on Iran cannot help, because the CDN carriers then sit on random ports Cloudflare does not proxy.
-  The panel's *On Kharej and here* form has a *Cloudflare domain* field for auto tunnels (sent as `params.sni` of
-  `tunnel.create`; an older Kharej ignores it and makes the tunnel without CDN ports).
+  both; re-create such a tunnel on the exit server with the domain). The CDN rows need the domain at creation on the exit server: a
+  domain given only on the entry server cannot help, because the CDN carriers then sit on random ports Cloudflare does not proxy.
+  The panel's *On the exit server and here* form has a *Cloudflare domain* field for auto tunnels (sent as `params.sni` of
+  `tunnel.create`; an older exit server ignores it and makes the tunnel without CDN ports).
 - **Raw-IP carriers** (`icmp`, `gre`, `ipip`): bare carrier entries with no listen port (`gre`/`ipip` arrived in 3.2.0).
 
 **Token.** `wat1:` + base64 of `carrier|peer|key|path|sni|icmp-type|allowed-ports|reverse|plan`. Field 9 (`plan`) looks
 like `d=udp:18421,tcp:23104,...,gre,ipip;r=tcp:14902,tls:27511,ws:19240,wss:31088,h2:26705,h2c:15830,grpc:29412`.
-`d` is the Kharej listen port per carrier (bare name for raw-IP carriers). `r` lists the verified-free random open
-ports (`10000..32767`) Iran listens on during reverse probes and reverse tunnels, so several Kharej servers can run
-reverse tunnels to the same Iran server without port collisions (older `24431..24437` and `30000..39990` tokens keep
+`d` is the exit server listen port per carrier (bare name for raw-IP carriers). `r` lists the verified-free random open
+ports (`10000..32767`) the entry server listens on during reverse probes and reverse tunnels, so several exit servers can run
+reverse tunnels to the same entry server without port collisions (older `24431..24437` and `30000..39990` tokens keep
 working). Tokens with 7 or 8 fields (older managers, non-auto tunnels) still work. An extended token appends `;e=1`,
 which older managers and `plan_part` ignore.
 
@@ -1474,22 +1474,22 @@ still the clean fix. The same managers also kept the probe key only for the firs
 re-measure of the best variants and the tuning pass failed with `no link` and the slower first-pass winner was
 used; and they reported every RTT as 0.
 
-**Reverse side.** A transient unit `wattun-autowatch-NAME` (`systemd-run`, 1 hour at most) polls the Kharej tunnel's
+**Reverse side.** A transient unit `wattun-autowatch-NAME` (`systemd-run`, 1 hour at most) polls the exit tunnel's
 `/stats` `clients` list for fast initial discovery, and `heal()` (`auto_sync_companion`) keeps watching continuously
-every minute after that so late connections, reboots, and Iran IP changes are picked up automatically. When Iran's
-client connects, Kharej writes and starts the hidden companion `NAME-r` (reverse ICMP on IPv4 plus reverse dials to
-Iran's `r` ports). Non-CDN `clients` (`icmp`, `udp`, `tcp`, `tls`) are preferred so a CDN proxy IP is not mistaken for
-Iran's IP. Manual fallback on Kharej: `wattun auto-ip NAME IRAN_IP`. `NAME-r` is strictly hidden from tunnel lists and
+every minute after that so late connections, reboots, and the entry IP changes are picked up automatically. When the entry server's
+client connects, the exit server writes and starts the hidden companion `NAME-r` (reverse ICMP on IPv4 plus reverse dials to
+the entry server's `r` ports). Non-CDN `clients` (`icmp`, `udp`, `tcp`, `tls`) are preferred so a CDN proxy IP is not mistaken for
+the entry server's IP. Manual fallback on the exit server: `wattun auto-ip NAME IRAN_IP`. `NAME-r` is strictly hidden from tunnel lists and
 aggregated into `NAME` for status, stats, traffic, start/stop/restart, ports, key rotation, and deletion.
 
-**Iran test.** Pasting an auto token runs the test (re-run later with `wattun auto-test NAME`). Phases: direct,
+**The entry server test.** Pasting an auto token runs the test (re-run later with `wattun auto-test NAME`). Phases: direct,
 then CDN (if a domain was given), then reverse. Each variant is a throw-away client that runs its own `/speedtest`
 (screening: an 8 MB probe each way with 8 streams, grown to 16 MB when the measured rate would move it in under
 1.5 s). Since 2.1.1 the reverse variants are started all at once and get up to 45 s to
-connect (Kharej's reverse dialer backoff made most of them fail with "no link in 8 s" before). Nothing is published;
+connect (the exit server's reverse dialer backoff made most of them fail with "no link in 8 s" before). Nothing is published;
 temp files are in `/run/wattun-auto`. Reverse test ports are opened in the
-firewall only during their probe. Since 2.1.1 the manager opens ufw/firewalld ports without a confirm, Kharej does not
-ask which ports Iran may reach (all are allowed; restrict later in the port editor), and Iran enables auto-heal by
+firewall only during their probe. Since 2.1.1 the manager opens ufw/firewalld ports without a confirm, the exit server does not
+ask which ports the entry server may reach (all are allowed; restrict later in the port editor), and the entry server enables auto-heal by
 itself (off: `wattun` → `s` → `h`). The table is ranked by download plus upload (ties: lower RTT) and accepts Enter (best), `b` (bond all working direct
 carriers, or all working reverse carriers when fewer than two direct carriers pass), `c` (join rows you pick — either
 2+ direct/CDN rows or 2+ reverse rows, separated by spaces, commas or `+`; direct and reverse cannot be mixed), `1`-`N`
@@ -1506,7 +1506,7 @@ curated SNIs and `www.cloudflare.com`, and on the TLS carriers `tls-frag` -1 and
 domain is set (about 195 variants for a full plan, 30-60 minutes). *Reverse only* (`r`) probes just the plan's `r=` variants — the `icmp reverse` row
 plus the reverse pool legs, about 8 probes (roughly 1-2 minutes, estimate) — for routes where nothing but reverse passes; direct, CDN and anti-censor
 rows are skipped entirely. Reverse tunnels have no anti-censor variants here: the desync runs on the dialing
-side, which is Kharej for a reverse tunnel. During the test `s` skips the running variant, `g` (anti-censor preset) skips the rest of that carrier's
+side, which is the exit server for a reverse tunnel. During the test `s` skips the running variant, `g` (anti-censor preset) skips the rest of that carrier's
 anti-censor variants and `q` stops the test; the table then ranks what was measured and the usual choice (Enter, `1`-`N`, `c`, `f`, `q`) follows.
 An anti-censor variant has to beat the plain type by 8 % to rank above it, cannot be joined into a bond, and is written with its `fake-sni`,
 `fake-mode`, `fp`, `ech` and `tls-frag` lines. Unattended runs (`wattun iran --token ... --yes`, `auto-test NAME --yes`) use
@@ -1524,23 +1524,23 @@ Screening runs a throw-away client per variant with 8 streams: the probe starts 
 and a sustained run sized to at least 1.5 s each way at their screening rate, clamped to 20-40 MB each way. A
 finalist that fails the longer run keeps its screening numbers. The table is ranked by download plus upload.
 
-**Extended transports (3.3.0; always on since 3.6.0).** Since 3.6.0 every auto Kharej whose engine runs the shapes
+**Extended transports (3.3.0; always on since 3.6.0).** Since 3.6.0 every auto exit server whose engine runs the shapes
 (3.3.0+) plans and opens them without asking (owner decision: about 10 MB RAM per idle listener, 130-200 MB for all 13);
-Iran tests them only with the *+ Extended* preset. `wattun kharej --extended` remains the explicit form that fails on an
+the entry server tests them only with the *+ Extended* preset. `wattun kharej --extended` remains the explicit form that fails on an
 older engine. Extended creates one hidden single-carrier server unit
 per shape (`NAME-e-<shape>`, shared `NAME.key`, own metrics port, the parent's `ports:` allowlist, per-port `limits:`
 and `allow-clients`/`allow-clients-file`; `listen` on verified-free random UDP ports `10000..32767` for the eight UDP
-shapes, bare entries for the five raw shapes) and appends the shapes to the plan. Iran tests them like any other
+shapes, bare entries for the five raw shapes) and appends the shapes to the plan. The entry server tests them like any other
 direct variant (a bare peer for the raw tier, `addr:port` for the UDP tier) and can pick one; an extended plan needs
 3.3.0 on **both** ends, and the raw tier needs Linux + root/CAP_NET_RAW plus the cloud firewall allowing protocols
 41/50/97/115. Anti-censor still adds variants only for the direct pool carriers (the shapes have no desync layer); there
 are no reverse or count-based tuning variants for them. The extended listeners are hidden from the tunnel list and
 aggregated into `NAME`: heal restarts a down one, port/key/limit changes propagate from `NAME`, and delete/uninstall
-remove them with their state files and UDP firewall rules. An older Iran ignores their plan entries.
+remove them with their state files and UDP firewall rules. An older entry server ignores their plan entries.
 Since 4.0.2 the same helpers also carry **ptcp** (one random TCP port, `ptcp:P`) and **spray** (`spray:P`, the 1000 UDP
-ports P..P+999, opened as one range) when Kharej's engine is 3.4.3+. The engine refuses to bond either, so they are
-never legs of the main unit. Iran tests them in every preset (they are not shapes); like any carrier they need Linux
-and root on both ends. An auto tunnel made before 4.0.2 has no such entries: re-create it on Kharej to gain them.
+ports P..P+999, opened as one range) when the exit server's engine is 3.4.3+. The engine refuses to bond either, so they are
+never legs of the main unit. The entry server tests them in every preset (they are not shapes); like any carrier they need Linux
+and root on both ends. An auto tunnel made before 4.0.2 has no such entries: re-create it on the exit server to gain them.
 The bash manager of 4.0.2-4.0.4 did not know this: its heal reopened ptcp and spray into the main bond, which the
 engine refuses at start (`ptcp is a shaped carrier and works as a single carrier`), so the main unit crash-looped and
 every direct carrier answered "no link" in a test or a switch. Since 4.0.5 both managers treat a main bond with ptcp
@@ -1560,13 +1560,13 @@ field evidence:
 | bond (datagram or pool legs) | `conns` 4/8/32/64 |
 
 `sessions` is never tuned on a bond or a reverse tunnel (the engine refuses it there), and `max-mbps`/`fec` are not
-tuned (`icmp` keeps its 16 MB/s reroute guard, and `fec: auto` must match on Kharej). `mtu`, `win-max`, `batch` and
+tuned (`icmp` keeps its 16 MB/s reroute guard, and `fec: auto` must match on the exit server). `mtu`, `win-max`, `batch` and
 `loss-ceiling` are no longer probed: their effect on the test pair sat inside the run-to-run noise. A value given on
 the command line (`--sessions`, `--conns`, `--mtu`) or in a preset wins over the tuner. The manager reports the
 traffic the tuning moved afterwards: 20 MB each way per probe, so up to about 400 MB for the widest (pool) grid,
 160 MB for `udp` or a reverse tunnel and 200 MB for a bond. The unattended re-test by auto-heal does not tune.
 
-**Bandwidth of the test.** The Iran test moves real data, and the printed budget now counts all three phases. Screening
+**Bandwidth of the test.** The entry server test moves real data, and the printed budget now counts all three phases. Screening
 starts at 8 MB each way per variant and grows to 16 MB when the rate calls for it, so a normal plan (17 variants: 9
 direct + 8 reverse; 19 with a CDN domain) has a worst case of 544 MB (17 × 2 × 16). The 3 finalists add up to 240 MB
 (3 × 2 × 40), and tuning adds up to 400 MB (10 probes, baseline included, × 2 × 20 MB). The manager prints that total
@@ -1575,23 +1575,23 @@ minutes assume a conservative 8 MB/s aggregate, so a fast link finishes sooner a
 figure is the exact cap. A variant that does not connect sends almost nothing, so on a filtered route where few
 carriers connect expect far less. The anti-censor preset moves more because it tries about 195 variants. An extended
 token adds up to 13 shaped-carrier variants to the screening phase (about 416 MB extra worst case at 16 MB each way);
-the printed variant count and budget include them, and an Iran that cannot run them skips them before counting. Re-tests by
+the printed variant count and budget include them, and an entry server that cannot run them skips them before counting. Re-tests by
 auto-heal or the off-peak optimizer run the screening phase (8-16 MB each way per connecting variant; up to 544 MB for
 a normal plan if every variant connects); auto-heal runs one at most every 30 minutes and only after the tunnel
 failed. If your server is billed by traffic, pick a fixed carrier instead of Auto.
 
-**Always-open background carriers & migration (3.3.8).** Since 3.3.8 an auto Kharej tunnel keeps every planned
+**Always-open background carriers & migration (3.3.8).** Since 3.3.8 an auto exit tunnel keeps every planned
 carrier open automatically in the background and stays **one unified entry** (`NAME`) on the dashboard, `status`,
 `monitor`, and pickers (`NAME-r` and `NAME-e-*` helpers are always hidden, aggregated into `NAME`'s status, traffic,
 and client counts, and follow `NAME`'s start, stop, restart, port edits, key rotation, and deletion). Because nothing
-is pruned or closed after Iran picks, Iran can run `wattun auto-test NAME`, switch carriers, build bonds, or auto-heal
+is pruned or closed after the entry server picks, the entry server can run `wattun auto-test NAME`, switch carriers, build bonds, or auto-heal
 failover at any time without needing manual `[o]`/`[c]` toggles or hitting closed ports. Existing 3.3.3–3.3.7 tunnels
 that were narrowed or finalized (including without a `.token` file) automatically recover their token and reopen all
 planned carriers on `heal` or dashboard open (`auto_reopen`), while preserving `ports:` allowlists and respecting
 intentionally stopped tunnels. `wattun delete NAME` deletes `NAME` and all hidden helpers unconditionally.
 
-**Costs and limits.** Several verified-free random high ports stay open on Kharej in the background for failover and
-re-testing. An interactive test prints its worst-case traffic and a rough time before it starts. Kharej must be 2.1.0 or
+**Costs and limits.** Several verified-free random high ports stay open on the exit server in the background for failover and
+re-testing. An interactive test prints its worst-case traffic and a rough time before it starts. The exit server must be 2.1.0 or
 newer (the `clients` field and the reverse dial backoff). The wire format did not change, so 2.1.0 peers work with
 2.0.x ones for normal tunnels.
 
@@ -1601,20 +1601,20 @@ newer (the `clients` field and the reverse dial backoff). The wire format did no
 
 1. Put a domain on Cloudflare with the proxy on (orange cloud) and SSL mode **Full**. For `grpc`, also turn on gRPC
    in Cloudflare's Network settings, if your plan shows that switch.
-2. In the Kharej wizard, choose `wss` (or `grpc`) and enter the domain.
+2. In the exit server wizard, choose `wss` (or `grpc`) and enter the domain.
    - `h2` does not work through Cloudflare.
    - Plain `ws` on HTTP ports can hang at the upgrade.
    - Always use the domain, not the server's IP. With the IP, the tunnel skips Cloudflare and works only where
      that IP is reachable. The manager warns about this.
-3. On Iran, the manager finds the ECH config by itself and scans Cloudflare edge IPs for ones that work for your
+3. On the entry server, the manager finds the ECH config by itself and scans Cloudflare edge IPs for ones that work for your
    domain. It then tests the Chrome fingerprint, ECH, plain TLS and ClientHello fragmentation, and writes the
    winner to the config.
 4. Use several `sessions` (default 4) to fill the pipe. Re-tune any time with `wattun cdn-tune NAME`. Auto-heal
    replaces dead edges.
 
-Since 2.2.0, client (Iran) side only. Kharej and the wire format are unchanged, so any 2.x Kharej works.
+Since 2.2.0, client (the entry server) side only. The exit server and the wire format are unchanged, so any 2.x the exit server works.
 
-**Why.** Field findings from a real Iran server (October 2026): the filter lets the TLS handshake through and then
+**Why.** Field findings from a real entry server (October 2026): the filter lets the TLS handshake through and then
 black-holes the flow by the SNI of the user's own domain. The edges DNS returns for the Cloudflare zone were
 degraded while other edges (for example 162.159.140.220) worked. Domain fronting (another SNI, your Host) gets a 403
 from Cloudflare. Plain `ws` on HTTP ports through Cloudflare hung at the Upgrade. So the tuning picks edges and
@@ -1628,7 +1628,7 @@ TLS behaviour, and does not rely on fronting.
   back to no ECH if the record is missing. `tls-frag: N` splits the ClientHello.
 - ALPN: `ws` and `wss` force `http/1.1`; `h2` and `grpc` require `h2`.
 
-**What the manager does.** When Iran sets up a CDN tunnel (`wss`, `h2`, `grpc`, `ws`, `h2c` through a Cloudflare
+**What the manager does.** When the entry server sets up a CDN tunnel (`wss`, `h2`, `grpc`, `ws`, `h2c` through a Cloudflare
 domain) it runs, without questions:
 
 1. Scan about 22 Cloudflare edge IPs, with the domain's own A records first. One test client dials all the candidate
@@ -1644,7 +1644,7 @@ In Auto mode this is part of the CDN phase; the table labels look like `wss · c
 `wattun cdn-tune NAME [full]` repeats the tuning at any time. Auto-heal refreshes dead edges.
 
 **DoH behaviour (2.2.1).** `ech: auto` looks up the domain's HTTPS record by racing all four DoH servers (1.1.1.1,
-1.0.0.1, 8.8.8.8, 9.9.9.9) and takes the first answer; from Iran 1.1.1.1 was blocked while 8.8.8.8 worked. The lookup
+1.0.0.1, 8.8.8.8, 9.9.9.9) and takes the first answer; from the entry server 1.1.1.1 was blocked while 8.8.8.8 worked. The lookup
 happens before the dial. If DoH fails, the last good config is kept, and after a rejection the config is refreshed in
 the background.
 
@@ -1653,7 +1653,7 @@ the background.
 When EVERY direct DoH server is unreachable (a full DoH IP block, not just one), `ech: ladder` adds a second
 rung, modelled on the speed test's reserved target port: a stream whose 2-byte target header is 53 goes to the
 server's built-in DNS relay instead of a local service. The client writes one raw DNS query (length-prefixed),
-the relay forwards it as one UDP exchange to a recursive resolver on the Kharej side and writes the answer back.
+the relay forwards it as one UDP exchange to a recursive resolver on the exit side and writes the answer back.
 The ladder in full: direct DoH (the raced public servers) → the tunnel relay → no ECH, retry in 30 s. So a
 `wss`+ECH tunnel bootstraps on a route where only the tunnel itself passes and DNS is hijacked.
 
@@ -1665,7 +1665,7 @@ The ladder in full: direct DoH (the raced public servers) → the tunnel relay �
   forwarding is untouched.
 - `ech-cache` still applies: a config from before the DoH block is used at once while the ladder refreshes.
 
-**Field result (v2.2.0, real Iran server through Cloudflare).** Only ECH got through; every non-ECH variant failed.
+**Field result (v2.2.0, real the entry server through Cloudflare).** Only ECH got through; every non-ECH variant failed.
 With ECH: `wss` 8.0 MB/s down and 7.5 MB/s up, `grpc` 6.7 MB/s down and 9.9 MB/s up.
 
 **Cloudflare settings.** Use `wss` or `grpc` on a Cloudflare HTTPS port (443, 2053, 2083, 2087, 2096, 8443),
@@ -1685,13 +1685,13 @@ Cloudflare: it speaks HTTP/1.1 to the origin except for gRPC. Avoid plain `ws` o
 | `ws` hangs at the Upgrade | Plain ws on an HTTP port. Move to `wss` on an HTTPS port. |
 | 403 from Cloudflare | A fronted SNI/Host mismatch. Keep `sni` and `host` the same domain. |
 | One entry in `edges` has `up: false` | That edge is dead. Auto-heal replaces it, or run `wattun cdn-tune NAME`. |
-| Works from some Iran servers or networks, fails on others | `peer` is the Kharej server's own IP, so the tunnel never goes through Cloudflare. It works only where that IP is reachable. Proxy a domain to Kharej (orange cloud), enter the domain as the Kharej address, or run `wattun cdn-tune NAME` to write Cloudflare edges into `peer`. Also check that `sni`/`host` is spelled exactly like the domain. |
+| Works from some entry servers or networks, fails on others | `peer` is the exit server's own IP, so the tunnel never goes through Cloudflare. It works only where that IP is reachable. Proxy a domain to the exit server (orange cloud), enter the domain as the exit address, or run `wattun cdn-tune NAME` to write Cloudflare edges into `peer`. Also check that `sni`/`host` is spelled exactly like the domain. |
 | `-fake-sni` connects but the filter still kills the flow | The ISP's NAT validates sequence numbers/checksums before the DPI (seq mode), or normalizes TTL (ttl mode). Try the other `fake-mode`, another allowlisted SNI, or fall back to ICMP / CDN routes. See [Fake-SNI desync](#fake-sni-desync-whitelisting-survival). |
 | TLS carrier works on short probes but the tunnel never comes up, and `ss` shows the ClientHello stuck in `Send-Q` | The DPI drops large ClientHellos. Set `tls-small-ch: true` (2.10.4): it drops the post-quantum key share and shrinks the hello from ~1.5 KB to ~250 B. |
 
 **Direct-IP warning (manager).** The `wss`, `grpc` and `h2` carriers dial `peer` and send `sni` as the TLS name, so
-with `peer` set to the origin's IP the connection goes straight to Kharej, not through Cloudflare, even when `sni`
-is the domain. When an Iran tunnel on one of those carriers is created with a bare IPv4 `peer` (not reverse, not set
+with `peer` set to the origin's IP the connection goes straight to the exit server, not through Cloudflare, even when `sni`
+is the domain. When an entry tunnel on one of those carriers is created with a bare IPv4 `peer` (not reverse, not set
 up through CDN tuning), the manager warns before creating it and suggests the domain or `cdn-tune`.
 
 ## UDP forwarding
@@ -1744,7 +1744,7 @@ ports:
   - 5353:53/udp # listen udp 5353 -> server udp 53
 ```
 
-The server allowlist is the **target** ports, so Kharej's list contains `443` and `53/udp` for the example above (not
+The server allowlist is the **target** ports, so the exit server's list contains `443` and `53/udp` for the example above (not
 `8443` or `5353`). `-map` and `-udp listenPort:serverPort` on the command line behave as before.
 
 ### Keys
@@ -1756,16 +1756,16 @@ The server allowlist is the **target** ports, so Kharej's list contains `443` an
 | `key-file` | | both | File with the key (whitespace trimmed). Same on both ends. |
 | `carrier` | `icmp` | both | One of the carriers above (including the 3.3.0 [shaped carriers](#shaped-carriers-330)), or several joined with `+` (see Bonding). A shaped carrier must be alone: a `+` list that contains one stops startup. A bonded leg may carry a `:up` / `:down` suffix (3.3.9): `udp:up` carries only the uplink, `udp:down` only the downlink (`:down` is udp-only; both ends 3.3.9). See [Directional bond legs](#directional-bond-legs-updown). |
 | `peer-NAME`, `listen-NAME` | = `peer`, `listen` | client / server | Bonded carriers only: per-carrier address (`peer-udp`, `listen-tcp`, ...). A shaped raw-tier carrier has no `listen-NAME`. |
-| `peer` | | client (server with `reverse`) | icmp, udp: server IP. Pool carriers: `host:port`. Shaped raw tier: the server's bare IP (`sit`, `6to4`, `xfrm-ipsec`, `etherip`, `l2tpv3`). Shaped UDP tier: `host[:port]`, a bare host using the protocol's conventional port. `ptcp`: `host[:port]` (default port 443). `spray`: `host[:port or lo-hi]` (default port 41000, spanning 41000-41999; both ends must derive the same range). Reverse pool carriers: Kharej sets Iran's `IP:port`. Reverse icmp: Kharej sets Iran's IP, Iran keeps Kharej's. |
-| `listen` | `:4443` | server (client with `reverse`) | Address for non-ICMP carriers. With `reverse` Iran listens here and Kharej's `peer` must point to it. A shaped UDP-tier carrier defaults to the protocol's conventional port instead of `:4443`; the shaped raw tier has no `listen`. |
-| `reverse` | false | both | Swap who listens and who dials. With `icmp` (2.0.0): Kharej sends the requests, Iran replies. With `udp` (3.0.0): Iran binds `listen` and only answers, Kharej punches to `peer`. Not supported on the 3.3.0 shaped carriers (or `gre`/`ipip`). |
+| `peer` | | client (server with `reverse`) | icmp, udp: server IP. Pool carriers: `host:port`. Shaped raw tier: the server's bare IP (`sit`, `6to4`, `xfrm-ipsec`, `etherip`, `l2tpv3`). Shaped UDP tier: `host[:port]`, a bare host using the protocol's conventional port. `ptcp`: `host[:port]` (default port 443). `spray`: `host[:port or lo-hi]` (default port 41000, spanning 41000-41999; both ends must derive the same range). Reverse pool carriers: the exit server sets the entry server's `IP:port`. Reverse icmp: the exit server sets the entry server's IP, the entry server keeps the exit server's. |
+| `listen` | `:4443` | server (client with `reverse`) | Address for non-ICMP carriers. With `reverse` The entry server listens here and the exit server's `peer` must point to it. A shaped UDP-tier carrier defaults to the protocol's conventional port instead of `:4443`; the shaped raw tier has no `listen`. |
+| `reverse` | false | both | Swap who listens and who dials. With `icmp` (2.0.0): the exit server sends the requests, the entry server replies. With `udp` (3.0.0): the entry server binds `listen` and only answers, the exit server punches to `peer`. Not supported on the 3.3.0 shaped carriers (or `gre`/`ipip`). |
 | `hdr-mask` | true | both | Mask the session id and packet number at the start of every packet (3.0.0). An older peer is detected and answered plain; `false` sends the plain header. |
 | `tcp-mimic` | true | both | tcp carrier: open each connection with a TLS ClientHello-shaped hello (SNI `fake-sni`) that carries the auth, and mask the 2-byte lengths (3.0.0). An older peer is detected after 6 s and answered with the plain pool id; `false` sends the plain id. |
 | `udp-dns` | false | both | udp carrier: start every datagram with a DNS header and question (3.0.0), for routes that pass only DNS-looking UDP on port 53. Both ends must set it. Ignored on a shaped carrier (the shape owns the datagram prefix). See "DNS-shaped udp". |
 | `udp-hop` | 0 (off) | client (3.3.9) | udp carrier: send from a new source port every N to 1.5N packets (2-1000), for routes that cut each UDP flow after a packet count. Client only; the server can be any version. Ignored on `reverse`. See "Source-port hopping". |
 | `shape` | true | both | Pad small packets (acks, keepalives, key exchange) to random sizes and jitter the keepalive interval (3.0.0). Compatible with older peers. |
 | `shape-data` | 0 (off) | both (3.3.0) | Pad packets that carry stream data to randomized realistic sizes, spending at most this percent (0-25) of the stream bytes sent (plus a 4 KB bank). Spends real bandwidth; ignored on bonded carriers. See "Stream padding and idle noise". |
-| `noise` | off | both (3.3.0) | Idle filler traffic, **per session**: `off`, `low` (128 B/s, ~11 MB/day), `med` (1024 B/s, ~88 MB/day) or `custom` with `noise-bps`. Sent only while the session has no user data for about two keepalives, jittered, never acked. `-sessions 2` doubles it; each Kharej client's session sends its own. See "Stream padding and idle noise". |
+| `noise` | off | both (3.3.0) | Idle filler traffic, **per session**: `off`, `low` (128 B/s, ~11 MB/day), `med` (1024 B/s, ~88 MB/day) or `custom` with `noise-bps`. Sent only while the session has no user data for about two keepalives, jittered, never acked. `-sessions 2` doubles it; each exit server client's session sends its own. See "Stream padding and idle noise". |
 | `noise-bps` | 0 | both (3.3.0) | Byte budget in bytes/second for `noise: custom`, 64-1,000,000; an error with any other `noise` mode. |
 | `noise-window` | empty (all day) | both (3.3.0) | `HH:MM-HH:MM` local clock, may cross midnight (for example `02:00-06:00`); noise is sent only inside it. Ignored (with a warning) when `noise` is off. |
 | `ports` | | both | List of `N`, `N/udp`, `LISTEN:TARGET` and `LISTEN:TARGET/udp`. Client listens on LISTEN, server allows TARGET. Hot-reloaded. |
@@ -1773,7 +1773,7 @@ The server allowlist is the **target** ports, so Kharej's list contains `443` an
 | `src-ip` | | client | Outbound source IP address for carriers (per-carrier `src-ip-NAME` in a bond). Pin it when the host has several public addresses and the routing table picks one the customers do not use. See [Traffic shape](#traffic-shape-what-a-dpi-sees-300). |
 | `port-offset` | 0 | client | Added to every listen port. Used by the second slot of a handover. |
 | `lanes` | 4 | client | ICMP identifiers to stripe over. |
-| `conns` | 0 (auto) | client (server with `reverse`) | Connections in a pool carrier. 0 picks 8 on a lean host, 16 on a standard one, 24-32 on a high-performance one (3.1.0, see "3.1.0: host-aware defaults"); older versions used 8. The engine caps a pool at 64 connections (the manager refuses larger values); with `reverse`, Kharej dials this many to Iran. |
+| `conns` | 0 (auto) | client (server with `reverse`) | Connections in a pool carrier. 0 picks 8 on a lean host, 16 on a standard one, 24-32 on a high-performance one (3.1.0, see "3.1.0: host-aware defaults"); older versions used 8. The engine caps a pool at 64 connections (the manager refuses larger values); with `reverse`, the exit server dials this many to the entry server. |
 | `pool-rotate` | 0 (off) | client, or the dialing server of a `reverse` tunnel since 3.0.2 (pool carriers: tcp, tls, ws, wss, h2, grpc) | Recycle each healthy pool connection after this long (`30m`, `4h`), so no single flow shows a months-stable lifetime; each connection's actual budget is jittered ±40 % and re-rolled on every recycle, so redials never line up into a detectable period. The session resends anything in flight, so the cost is one redial on one connection at a time. 0 = off. Since 2.8.0. |
 | `pool-rotate-bytes` | 0 (off) | client, or the dialing server of a `reverse` tunnel since 3.0.2 (pool carriers: tcp, tls, ws, wss, h2, grpc) | With or instead of `pool-rotate`: also recycle each healthy pool connection after this many bytes handed to its socket (`500MB`, `4G`, `300k`; decimal units, 1 MB = 10^6). Jittered +/-25 % like the time axis; whichever limit hits first recycles, so the byte axis does not betray the time axis's jitter. 0 = off. Since 2.8.1. |
 | `mtu` | 0 (carrier default) | both | Datagram size cap, including header and tag. 256-1400 for icmp, udp, gre and ipip; up to 16384 for the pool carriers; a bond uses the smallest bound of its legs. |
@@ -1836,7 +1836,7 @@ The server allowlist is the **target** ports, so Kharej's list contains `443` an
 | `state-save` | 30 | both (3.3.0) | Seconds between state-file saves (quota usage and lifetime totals); `0` = only on shutdown, at most 2592000 (30 days; a larger value stops startup). The save itself is atomic (tmp + rename), as before. |
 | `debug` | false | both | Log every stream open and close. |
 | `pairing` | empty (off) | client | Scepter (3.5.0) credential switch: by default the pairing rides the token (field 10 `pair=<tier>`, derived at config load) and no key is needed. `true` opens the management stream with the stored `.pairing` — a file overrides the token-derived credential (the rotate/revoke store), a full `watp1:` line as the value is used directly, `false` = off and beats every other source (token or file). The server needs no key in its config: it serves the channel whenever a stored or token-derived pairing exists. See [Scepter](#scepter-the-pairing-and-management-plane-350). |
-| `latch-port` | 0 (off) | server, client | Scepter (3.5.0). Server: port of the scepter latch — the fallback wss listener that arms while every unit of the pairing is inactive, so the cockpit can revive the pair; the first contact must prove the pairing key (the manager writes 20443 into new Kharej configs, collision-checked). Client: the peer's latch is at peerhost:N — while the tunnel is down the client contacts it automatically (proof + hello + ping, one attempt per 30 s) and revives the cockpit channel; without a peer address one log line and revival off. See [Scepter](#scepter-the-pairing-and-management-plane-350). |
+| `latch-port` | 0 (off) | server, client | Scepter (3.5.0). Server: port of the scepter latch — the fallback wss listener that arms while every unit of the pairing is inactive, so the cockpit can revive the pair; the first contact must prove the pairing key (the manager writes 20443 into new the exit configs, collision-checked). Client: the peer's latch is at peerhost:N — while the tunnel is down the client contacts it automatically (proof + hello + ping, one attempt per 30 s) and revives the cockpit channel; without a peer address one log line and revival off. See [Scepter](#scepter-the-pairing-and-management-plane-350). |
 
 ### Example: ICMP (the production setup)
 
@@ -1879,7 +1879,7 @@ ports:
 
 ### Example: WebSocket behind Cloudflare
 
-Cloudflare terminates TLS and forwards to Kharej over plain WebSocket on a port it supports (for example 8080).
+Cloudflare terminates TLS and forwards to the exit server over plain WebSocket on a port it supports (for example 8080).
 
 ```yaml
 # Iran
@@ -1910,7 +1910,7 @@ Use a path that looks like a normal API route. Any other path gets a plain 404.
 
 ### Example: reverse
 
-Kharej cannot be reached from Iran, but can reach Iran.
+The exit server cannot be reached from the entry server, but can reach the entry server.
 
 ```yaml
 # Iran: listens, still opens the streams and serves the public ports
@@ -1974,7 +1974,7 @@ Every flag can also be a config key. Flags win over the file.
 | `-tcp-mimic` | true | tcp carrier: ClientHello-shaped hello and masked frame lengths (3.0.0). |
 | `-shape` | true | Pad small packets and jitter the keepalive (3.0.0). |
 | `-shape-data PCT` | 0 (off) | Both ends (3.3.0): pad data-carrying packets to randomized realistic sizes, spending at most PCT (0-25) percent of the stream bytes sent; ignored on bonded carriers. See "Stream padding and idle noise". |
-| `-noise MODE` | `off` | Both ends (3.3.0): idle filler traffic, per session: `off`, `low` (128 B/s, ~11 MB/day), `med` (1024 B/s, ~88 MB/day) or `custom` with `-noise-bps`. `-sessions` and Kharej's client count multiply it. |
+| `-noise MODE` | `off` | Both ends (3.3.0): idle filler traffic, per session: `off`, `low` (128 B/s, ~11 MB/day), `med` (1024 B/s, ~88 MB/day) or `custom` with `-noise-bps`. `-sessions` and the exit server's client count multiply it. |
 | `-noise-bps N` | 0 | Both ends (3.3.0): filler budget in bytes/second for `-noise custom`, 64-1,000,000. |
 | `-noise-window HH:MM-HH:MM` | empty (all day) | Both ends (3.3.0): local-clock window for noise, may cross midnight; requires `-noise` (ignored with a warning otherwise). |
 | `-ping-every N` | 2 | Idle keepalive interval, seconds, 0-60; both ends use their own value, and liveness scales with it. |
@@ -1982,7 +1982,7 @@ Every flag can also be a config key. Flags win over the file.
 | `-max-sessions N` | 128 | Server (3.3.5): client sessions admitted at once, 1-4096. Every client `-sessions` slot counts one and a handover runs two clients. Before 3.3.5: fixed at 32. |
 | `-max-conns N` | 4096 | Client (3.3.5): connections the public TCP listeners hold at once in total, 1-1000000. One source IP holds at most 1024, or N when N is lower. Before 3.3.5: fixed at 4096. |
 | `-dns-listen ADDR` | empty | Client: listen here for DNS queries and forward them through the tunnel's DNS relay, e.g. `127.0.0.1:53` (2.9.0). A non-loopback address logs a warning at startup (3.3.5): anyone who can reach it resolves names through the tunnel. |
-| `-dns-relay-upstream ADDR` | `8.8.8.8:53` | Kharej: resolver the internal DNS relay queries (port 53, `-ech ladder`); empty = `8.8.8.8:53`. |
+| `-dns-relay-upstream ADDR` | `8.8.8.8:53` | the exit server: resolver the internal DNS relay queries (port 53, `-ech ladder`); empty = `8.8.8.8:53`. |
 | `-icmp-type T` | `echo` | ICMP carrier: `echo`, `timestamp` (both ends the same; Linux does not answer `info`/`mask`). |
 | `-loss-ceiling` | off | Pacer: also cut the rate when loss jumps far above its learned baseline (opt-in). |
 | `-governor` | off | Pacer, ICMP paths: learn the path's volume ceiling from the reroute signature (a sudden base-RTT jump after sustained bulk) and hold the rate under it (opt-in, 2.9.0; see ICMP path limits). |
@@ -2222,7 +2222,7 @@ sends `curl -X POST`).
 | `ports` | Per-port counters (same data as `/ports`). |
 | `alive` | Server: at least one client session and an authenticated packet from a client in the last 10 s (3.0.1; before, a session whose connections were all dead still counted until it closed, 45 s after its last packet). Client: an authenticated packet from the server arrived in the last 10 s (each side pings at least every 2 s, so an idle link stays alive); with `sessions` > 1, on any session. |
 | `last_rx_age_ms` | Since 2.0.1. Milliseconds since the last authenticated packet from the peer (server: from any client, including sessions that have closed). `-1` = none since the process started. Monitors should use this rather than ping: it only moves on real tunnel packets. |
-| `clients` | Since 2.1.0, servers only. One entry per live client session: `[{"ip":"203.0.113.5","carrier":"tcp","age_ms":1234}]`. Behind a CDN carrier (`ws`, `wss`, `h2`, `h2c`, `grpc`) `ip` is the proxy's address. Auto mode uses it to learn Iran's IP. |
+| `clients` | Since 2.1.0, servers only. One entry per live client session: `[{"ip":"203.0.113.5","carrier":"tcp","age_ms":1234}]`. Behind a CDN carrier (`ws`, `wss`, `h2`, `h2c`, `grpc`) `ip` is the proxy's address. Auto mode uses it to learn the entry server's IP. |
 | `tls_fp` | Since 2.2.0, pool carriers. The TLS fingerprint in use (`go`, `chrome`, ...). |
 | `tls_mode` | Since 2.2.0. Fingerprint plus ECH state, for example `chrome+ech`, `go`. |
 | `ech` | Since 2.2.0. `true` when Encrypted Client Hello is active on the dialed connections. |
@@ -2294,7 +2294,7 @@ On a client, `GET /speedtest?dir=down|up&mb=N` (on the `metrics` address, defaul
 the live session and returns `{"dir","bytes","seconds","mb_per_s","mbit_per_s","ok","error"}`. The stream asks the
 server for target port 0, which the server answers itself (it sends or absorbs the bytes), so no test service or
 extra port is needed and the allowlist is not involved. Both ends need 1.8.1 or newer. Only the client process serves
-the endpoint, because only that side can open streams: on Kharej the manager's speed-test key says so instead of
+the endpoint, because only that side can open streams: on the exit server the manager's speed-test key says so instead of
 reporting a version error (3.1.1), and the live monitor shows current throughput there.
 `wattun test NAME` runs it 10 MB each way. `streams=N` (1-32) runs N streams on every session: the default is 16
 since 3.3.0 (8 before), so the figure reflects multi-connection capacity rather than one connection's share; Auto mode
@@ -2311,7 +2311,7 @@ independent sessions to the same server, each with its own carrier (`conns` conn
 udp socket), its own pacer and its own session id. Why: one session has one receive goroutine and one send
 goroutine, and every stream starts with a 4 MB flow-control window (2.4.0 grows it, see below; before that one stream moved at
 most about 4 MB / RTT) (measured on a simulated lossless link: 59 MB/s at 40 ms, 29 at 100 ms, 15 at 200 ms). Through a CDN
-from Iran the RTT under load is far above the ICMP path's 40 ms, which is what kept one session at 16-18 MB/s while
+from the entry server the RTT under load is far above the ICMP path's 40 ms, which is what kept one session at 16-18 MB/s while
 separate processes added up.
 
 - New TCP connections go to the live session with the fewest open streams, then the fewest bytes in flight; ties
@@ -2349,19 +2349,19 @@ separate processes added up.
   on a busy CDN tunnel 200 % let the heap reach about 1 GB for 400 MB of live data, and the GC itself took under
   0.1 % CPU. `GOGC` and `GOMEMLIMIT` still override it.
 - **`GOMEMLIMIT` needs room.** Set it to at least twice the tunnel's normal heap, or leave it unset. Close to the
-  heap, Go collects almost without pause: an Iran client limited to 256 MiB with a ~210-280 MB heap (ICMP, ~300
+  heap, Go collects almost without pause: an entry server client limited to 256 MiB with a ~210-280 MB heap (ICMP, ~300
   connections, 2.4.7) used 75-130 % CPU. With 768 MiB, the 2.4.8 client next to it used about 20 % CPU and 76 MB
   RSS at ~200 connections (2026-10-12).
 - **Forwarding buffers (2.4.8).** The two copy buffers of each forwarded connection start at 4 KB and double, up to
-  32 KB, only while reads fill them. At ~1,300 connections the fixed 32 KB buffers were 41 MB of Kharej's 197 MB heap
-  and 20 MB of Iran's 214 MB.
+  32 KB, only while reads fill them. At ~1,300 connections the fixed 32 KB buffers were 41 MB of the exit server's 197 MB heap
+  and 20 MB of the entry server's 214 MB.
 
 ### Memory with slow readers (2.4.3)
 
 When a user's own connection reads slower than the tunnel delivers, which is typical for mobile users, each stream
 used to park its full 4 MB window at the receiver. The sender, blocked by that window, buffered another 4 MB in a
-backing array of up to 8 MB. Field, 2026-10-12 (production CDN, 180 streams): 761 MB of live heap on Kharej
-(`Stream.makeRoom`) and 625 MB on Iran (`Stream.appendReady`).
+backing array of up to 8 MB. Field, 2026-10-12 (production CDN, 180 streams): 761 MB of live heap on the exit server
+(`Stream.makeRoom`) and 625 MB on the entry server (`Stream.appendReady`).
 
 - **Receiver.** Once per RTT, if unread data keeps piling up, the stream advertises only 2 RTTs of what its reader
   actually consumed (at least 256 KB). When the backlog runs dry the window grows back by half, up to the normal
@@ -2376,12 +2376,12 @@ sender's from 4 MB to under 0.5 MB, while a fast single stream still reached 32.
 (`TestSlowReaderBuffersBounded`, `TestStreamWindowAutoTune`). Each half works on its own: a 2.4.3 receiver
 saves the receiver's memory, and a 2.4.3 sender saves the sender's.
 
-Field result, the same production tunnel 26 minutes after the update: Kharej RSS went from 806 to 74 MB, Iran's from
+Field result, the same production tunnel 26 minutes after the update: the exit server RSS went from 806 to 74 MB, the entry server's from
 808 to 75 MB.
 
 **2.4.4.** In 2.4.3 the sender gave back an oversized buffer whenever it was more than twice what it needed. That
 need moves with every ack, so the buffer was copied again on almost every ack. A single slow stream allocated about
-6.6 GB in 8 s, and Kharej's `wattun` threads rose from 2-13 % to 40-73 % CPU under load. The buffer is now given back
+6.6 GB in 8 s, and the exit server's `wattun` threads rose from 2-13 % to 40-73 % CPU under load. The buffer is now given back
 at most once a second per stream, and only when it is over 4x the need. That is 142 MB allocated in the same test.
 `TestSlowReaderBuffersBounded` now fails above 1 GB.
 
@@ -2390,8 +2390,8 @@ streams are idle keep-alive connections, and 220 of them held about 190 MB on th
 2.4.5). The kept buffer is now at most 256 KB. `BenchmarkSessionBulk` on 2 CPUs measured 68.5 vs 68.9 MB/s, which is
 within noise.
 
-Field result, production CDN with about 250 user connections, 2026-10-12: Iran RSS went from 997 MB on 2.4.5 (22 min)
-to 79-100 MB on 2.4.6 (25-29 min, peak 207 MB), and Kharej from 415 MB (peak 551) to 75-103 MB (peak 276). Live heap
+Field result, production CDN with about 250 user connections, 2026-10-12: the entry server RSS went from 997 MB on 2.4.5 (22 min)
+to 79-100 MB on 2.4.6 (25-29 min, peak 207 MB), and the exit server from 415 MB (peak 551) to 75-103 MB (peak 276). Live heap
 was about 80 MB on each end. The 30 s download loop averaged 40.8 MB/s, within the time-of-day range of 2.4.5.
 Note that 2.4.3 had also looked fine at 26 minutes (75 MB) and grew to about 630 MB by 52 minutes; 2.4.6 has been
 checked up to 29 minutes.
@@ -2400,7 +2400,7 @@ checked up to 29 minutes.
 
 A stream used to be retired only once the local side had read every byte the peer sent. When the local connection
 closed while data was still buffered, or while the peer was still sending, that never happened: the stream stayed in
-the session with no connection behind it. Field, 2026-10-13 (CDN client after a load test): Iran kept 69-76 open
+the session with no connection behind it. Field, 2026-10-13 (CDN client after a load test): the entry server kept 69-76 open
 streams with 0 TCP connections on the port, and RSS grew from 40 to 159 MB in 36 minutes.
 
 From 2.4.17 the forwarder closes the stream's receive side when its connection ends (`Stream.CloseRead`). Unread data
@@ -2408,47 +2408,47 @@ is dropped, so it no longer blocks retirement. If the peer had not finished send
 peer stops too. A cleanly closed connection is unchanged, and the send direction is never cut short. Both roles use
 the same forwarder, so update both ends. Nothing changes on the wire (`TestCloseReadReapsLingeringStream`).
 
-Field result, 2.4.17 (test CDN tunnel, 50-connection load, 2026-10-13): Iran held exactly 50 streams during the load
+Field result, 2.4.17 (test CDN tunnel, 50-connection load, 2026-10-13): the entry server held exactly 50 streams during the load
 (2.4.16 climbed from 60 to 91) and both ends dropped to 0 when it stopped, staying there for the 8 minutes checked.
-Iran RSS stayed at 33-43 MB during the load (2.4.16: 40 to 159 MB) and fell back to 32 MB afterwards. Throughput
+The entry server RSS stayed at 33-43 MB during the load (2.4.16: 40 to 159 MB) and fell back to 32 MB afterwards. Throughput
 and RTT were unchanged.
 
 ## Scepter: the pairing and management plane (3.5.0)
 
-Scepter turns a tunnel token into a live pairing: Kharej and Iran **pair once**, and from then on Iran is the
-cockpit — reading state, stats, logs and events of its tunnels on Kharej over an encrypted management channel,
-with no SSH to Kharej. It landed in phases inside 3.5.0: the read-only channel (A), write intents (B), remote
+Scepter turns a tunnel token into a live pairing: the exit server and the entry server **pair once**, and from then on the entry server is the
+cockpit — reading state, stats, logs and events of its tunnels on the exit server over an encrypted management channel,
+with no SSH to the exit server. It landed in phases inside 3.5.0: the read-only channel (A), write intents (B), remote
 carrier work (C), operations (D: update orchestration, doctor, backup, audit) and the event-hardening /
 audit-completeness pass (E). Everything is API-first: a future web panel is just another client. Humans reach
-the plane through two consoles — Kharej's local `wattun-manager scepter` (pair / rotate / revoke / audit tail,
-the bash manager) and Iran's cockpit, the Go manager's `wattun scepter` (fleet view, create wizard, remote
+the plane through two consoles — the exit server's local `wattun-manager scepter` (pair / rotate / revoke / audit tail,
+the bash manager) and the entry server's cockpit, the Go manager's `wattun scepter` (fleet view, create wizard, remote
 tunnel pages, remote carrier tests, operations) — plus the scriptable one-shot `wattun -scepter-call`.
 
-**Version matrix: both ends need 3.5.0** for any Scepter feature. A 3.4.x Kharej paired by a 3.5 Iran degrades
+**Version matrix: both ends need 3.5.0** for any Scepter feature. A 3.4.x exit server paired by a 3.5 the entry server degrades
 to today's behavior: no scepter traffic beyond at most one rejected hello, the tunnel itself is untouched.
 
 ### One-step pairing: the pairing token and the hidden link (3.6.1)
 
 **Both servers need 3.6.1** for this flow; the older ways below keep working. Before 3.6.1 the pairing only
-existed when a Kharej tunnel was minted with the pair field, and only the bash wizard wrote it; a tunnel made
+existed when an exit tunnel was minted with the pair field, and only the bash wizard wrote it; a tunnel made
 by the Go manager never paired. 3.6.1 makes the pairing a thing of its own:
 
-- **Kharej, `wattun pair-token`** (the dashboard's `t`, the installer's role step, the panel's Kharej servers page
-  on a Kharej server). The first call makes a **pairing link**: an auto tunnel named `pair` (then `pair-2`, ...)
+- **exit server, `wattun pair-token`** (the dashboard's `t`, the installer's role step, the panel's exit servers page
+  on an exit server). The first call makes a **pairing link**: an auto tunnel named `pair` (then `pair-2`, ...)
   with allow-ports `1` and a latch port, marked hidden by `/etc/wattun/pair.link` (`kharej`). Its key file
   holds the whole token, with field 10 `pair=full`, so the engine derives the pairing from it (claim on first
   contact). The token is printed (`TOKEN=` and `PAIRING=` in non-interactive mode); later calls print the
   same one. `--rotate` deletes the link, reopens the pairing (`pair_reopened` in the audit) and makes a new
-  one: the old token stops working and the Iran server has to add this Kharej again.
-- **Iran, `wattun add-kharej --token wat1:... [--test fast|normal|anti]`** (the dashboard's `t`, `a` in
-  Kharej servers, the panel's Add Kharej). It refuses a token without a pair field, runs the Iran auto wizard
+  one: the old token stops working and the entry server has to add this exit server again.
+- **entry server, `wattun add-kharej --token wat1:... [--test fast|normal|anti]`** (the dashboard's `t`, `a` in
+  Exit servers, the panel's Add the exit server). It refuses a token without a pair field, runs the entry server auto wizard
   non-interactively with one map `RANDOM:1` bound to 127.0.0.1, stores the token as the link's key and token
   file, sets `latch-port: 20443` (learned later), restarts it and waits up to 45 s for the first scepter
-  answer. Adding a Kharej that already has a link here replaces that link. Prints `LINK=` and `KHAREJ=`.
-  Run on a terminal without `--test` (the installer's Iran step), it asks for the test first: Normal, Fast or
+  answer. Adding an exit server that already has a link here replaces that link. Prints `LINK=` and `KHAREJ=`.
+  Run on a terminal without `--test` (the installer's entry server step), it asks for the test first: Normal, Fast or
   Anti-censor (4.0.12; before, the installer always ran `fast` with no choice). Without a terminal the default
   stays `fast`.
-- **"Connected" means data passes** (4.0.12). After a new Iran tunnel reports `alive` (a recent authenticated
+- **"Connected" means data passes** (4.0.12). After a new entry tunnel reports `alive` (a recent authenticated
   packet, which keepalives alone can give), the wizard moves 1 MB down through the built-in speed test (target
   port 0, 30 s at most). Only then does it print `Connected: data passes`; otherwise it warns that the link
   answers but data did not pass, so a filter that lets keepalives through and cuts longer flows no longer reads
@@ -2457,50 +2457,50 @@ by the Go manager never paired. 3.6.1 makes the pairing a thing of its own:
   `tunnel.logs` and `history` for itself only. A link unit (`pair`, or its `pair-r` companion) answers for
   every visible tunnel in its config dir instead: helpers and links left out, state from `systemctl is-active`,
   stats from each unit's own metrics `/stats`, logs from `journalctl`, an empty history. So the cockpit and the
-  panel show Kharej's real tunnels, never the link. An older Kharej answers through the link for the link only.
-- A new Kharej cannot be added with `--test reverse`: reverse needs Kharej to know this server's address,
-  which it learns on the first direct contact. The old link to the same Kharej is deleted only after the new
+  panel show the exit server's real tunnels, never the link. An older exit server answers through the link for the link only.
+- A new exit server cannot be added with `--test reverse`: reverse needs the exit server to know this server's address,
+  which it learns on the first direct contact. The old link to the same exit server is deleted only after the new
   one is up, so a failed re-add keeps it.
-- **Iran, `wattun remove-kharej HOST`** deletes the link. The tunnels to that Kharej keep running.
+- **entry server, `wattun remove-kharej HOST`** deletes the link. The tunnels to that exit server keep running.
 - **Hidden.** `NAME.link` makes `Tunnels()` skip the link (like the auto helpers), so no list, chart or panel
   card shows it. `ManagedTunnels()` (visible tunnels plus links) feeds heal, start/restart all, the heal timer
   and the pairing lookups, so the link keeps running. Probes and token rebuilds that copy a key file read only
   its key field (`pskOf`), so a throw-away probe never carries the pairing.
 - **Panel.** `GET /api/pairing` returns `{made, state, role}`; `POST /api/pairing` takes `action` `show`
   (full tier), `make` or `rotate` (both run `pair-token` as a job). `POST /api/kharej-add` (`token`, `test`)
-  runs `add-kharej` as a job; `POST /api/kharej/HOST/remove` runs `remove-kharej`. The Kharej servers page
-  shows the token card on a Kharej server and Add Kharej on Iran; a link shows as "pairing link" in a Kharej
+  runs `add-kharej` as a job; `POST /api/kharej/HOST/remove` runs `remove-kharej`. The exit servers page
+  shows the token card on an exit server and Add the exit server on the entry server; a link shows as "pairing link" in an exit server
   card's via list and gets a Remove button. `/api/overview` `host.role` is the server's side (`iran`, `kharej`,
   `mixed`), and `host.ip` the cached public address. The map places this server by its public address; until
-  the lookup answers, a Kharej server is no longer drawn in Iran.
-- **Upgrading.** The role is read from `side` in `.manager.conf`, or inferred from the tunnels. A Kharej updated
-  from 3.6.0 makes its link the first time `t` is pressed. A Kharej whose pairing was claimed by an older
+  the lookup answers, an exit server is no longer drawn in Iran.
+- **Upgrading.** The role is read from `side` in `.manager.conf`, or inferred from the tunnels. An exit server updated
+  from 3.6.0 makes its link the first time `t` is pressed. An exit server whose pairing was claimed by an older
   tunnel token keeps that pair; rotating the pairing token reopens it for the new link.
 
 ### Auto-link: old tunnels pair by themselves (4.0.0)
 
 **Both ends need the 4.0.0 build.** A tunnel whose key carries no field 10 (every tunnel made before 3.5, and a
 plain PSK) is paired as if its token said `pair=full`: both ends hold the same PSK, so both derive the same
-credential (`legacyPair` in `cmd/wattun/pairing.go`), and Kharej's claim on the first proven hello binds it to
-that Iran, as with field 10. Nothing to paste: update both servers and the panel and "Update all" reach Kharej.
+credential (`legacyPair` in `cmd/wattun/pairing.go`), and the exit server's claim on the first proven hello binds it to
+that entry server, as with field 10. Nothing to paste: update both servers and the panel and "Update all" reach the exit server.
 
-- Only a configured unit (`-config`) derives it. A throw-away probe (auto-test, the matrix) never claims Kharej.
-- The first Iran's claim binds the whole Kharej (`.pairing` is server-wide; the other units adopt it within
-  5 s, and Iran proves the claimed credential from `.pairing.claims` on every tunnel to that host). A second Iran
-  with the same PSK is refused with "Kharej refused this server (another Iran manages it, or its pairing was
-  revoked)"; to move the Kharej to another Iran, use `wattun pair-token` and `add-kharej`. Iran keeps
+- Only a configured unit (`-config`) derives it. A throw-away probe (auto-test, the matrix) never claims the exit server.
+- The first entry server's claim binds the whole exit server (`.pairing` is server-wide; the other units adopt it within
+  5 s, and the entry server proves the claimed credential from `.pairing.claims` on every tunnel to that host). A second entry server
+  with the same PSK is refused with "the exit server refused this server (another entry server manages it, or its pairing was
+  revoked)"; to move the exit server to another entry server, use `wattun pair-token` and `add-kharej`. The entry server keeps
   `.pairing.claims` append-only (one line per claim, deduplicated by uuid on read), so units that claim on the
-  same restart never drop each other's line. A unit that loses the claim race on one Kharej proves the winner's
+  same restart never drop each other's line. A unit that loses the claim race on one exit server proves the winner's
   credential on its next keep-alive (30 s).
 - `pairing: false` in the tunnel yml opts out. A `revoked` tombstone in `.pairing` keeps every unit unpaired.
-- Security: anyone who holds an old tunnel token can be the first to claim that Kharej (owner decision
-  2026-11-27). Update Iran before or together with Kharej so your own Iran claims first.
-- Mixed versions: against an old Kharej the hello is refused every 30 s per tunnel, quietly on both ends, and
-  forwarding is untouched (checked against 3.4.2). Once that Kharej is updated, the running Iran unit claims
-  on its next keep-alive, no Iran restart. An old Iran never opens sid 0, so a new Kharej just waits.
-- The Go manager and the panel count these tunnels as paired (`IsPaired`), but route a Kharej's calls through a
+- Security: anyone who holds an old tunnel token can be the first to claim that exit server (owner decision
+  2026-11-27). Update the entry server before or together with the exit server so your own entry server claims first.
+- Mixed versions: against an old exit server the hello is refused every 30 s per tunnel, quietly on both ends, and
+  forwarding is untouched (checked against 3.4.2). Once that exit server is updated, the running entry unit claims
+  on its next keep-alive, no entry server restart. An old entry server never opens sid 0, so a new exit server just waits.
+- The Go manager and the panel count these tunnels as paired (`IsPaired`), but route an exit server's calls through a
   link or an explicit pair to the same host first (`ExplicitPaired`, `scepterChannelFor`), and the fleet shows
-  one row per Kharej host (`fleetPairs`).
+  one row per the exit host (`fleetPairs`).
 
 ### The pairing credential: rides the token; watp1: is the explicit/rotate form
 
@@ -2512,8 +2512,8 @@ except telemetry, which needs `manage`).
 tunnel token: a classic `wat1:` token may carry optional field 10 (`pair` or `pair=<capability>`); old parsers
 ignore it per the token-format rule, so a token minted for a 3.5 pair still bootstraps a 3.4 tunnel. At config
 load the engine DERIVES the pairing credential from that field, on both roles — no `pairing:` key and no
-separate credential line is needed. The manager's Kharej wizard embeds `pair=full` in the first mint
-automatically and writes `latch-port` (default 20443, collision-checked) into the server config; Iran's wizard
+separate credential line is needed. The manager's exit server wizard embeds `pair=full` in the first mint
+automatically and writes `latch-port` (default 20443, collision-checked) into the server config; the entry server's wizard
 takes the pasted token as its only step. Precedence: an explicit `pairing: false` beats everything; a stored
 `.pairing` file overrides the token-derived credential (the file is the rotate/revoke store — one written
 LATER overrides the token-derived base, and the revoke poller watches it in that mode); no credential anywhere
@@ -2529,36 +2529,36 @@ watp1:<version>|<pairing UUID>|<base64 32-byte key>|<capability>
 
 Example: `watp1:1|0a0b0c0d-0e0f-1011-1213-141516171819|AAAA...=|manage`. Version is 1.
 
-- Kharej: `wattun -pair 'watp1:...'` stores `/etc/wattun/.pairing` (mode 0600, atomic write) and exits; every
+- the exit server: `wattun -pair 'watp1:...'` stores `/etc/wattun/.pairing` (mode 0600, atomic write) and exits; every
   later start serves the channel, and the stored file overrides a token-derived credential. `-latch-port N`
-  arms the fallback latch (below; the manager writes it into new Kharej configs by default).
-- Iran: `wattun -pair-to 'watp1:...'` (or config key `pairing: true` with the stored file, or the key's value
+  arms the fallback latch (below; the manager writes it into new the exit configs by default).
+- the entry server: `wattun -pair-to 'watp1:...'` (or config key `pairing: true` with the stored file, or the key's value
   being a full `watp1:` line) attaches the credential to the tunnel; the cockpit channel opens with it.
-  Revocation and rotation remain Kharej-console actions (the trust boundary): the console rewrites
+  Revocation and rotation remain the exit-console actions (the trust boundary): the console rewrites
   `.pairing`, and the engine picks the change up live.
 
 ### Claim on first contact, revoke, port guard (Handoff 4, 3.5.0)
 
 **The token is a one-time bootstrap.** Every hello on the in-band channel carries `proofs`: one
 `HMAC-SHA256(key, "wat-scepter-proof:<pairing uuid>:<session id>")` per credential the client holds (at most
-16). Kharej serves nothing before a hello whose proof matches its CURRENT credential; any other first command
+16). The exit server serves nothing before a hello whose proof matches its CURRENT credential; any other first command
 answers `denied {need:"hello"}`, a missing or wrong proof `denied {need:"proof"}`. When the current
-credential is still the token-derived one, the first proven hello CLAIMS it: Kharej mints a fresh random
+credential is still the token-derived one, the first proven hello CLAIMS it: the exit server mints a fresh random
 32-byte key and UUID with the same capability, stores it as `.pairing` (marked `# claimed`), switches to it,
 and returns it in the hello answer as `claim` (a `watp1:` line, inside the session AEAD). Until the claimer
 sends its next command on that stream (proof that it read the answer), a bootstrap proof gets the SAME claim
-back, never a second one, so a session that dies right after the claim does not lock Iran out. Iran keeps
+back, never a second one, so a session that dies right after the claim does not lock the entry server out. The entry server keeps
 every claim in `<config dir>/.pairing.claims` (0600, one line per pairing UUID) and proves them on every
-later dial. From then on the token alone opens nothing: a second Iran with the same token gets
-`denied {need:"proof"}`, and its manager says "Kharej is paired with another Iran". The token keeps working
-as a tunnel token. A Kharej that lost its Iran re-opens the claim in its Pairing console ("Allow a new Iran
+later dial. From then on the token alone opens nothing: a second entry server with the same token gets
+`denied {need:"proof"}`, and its manager says "the exit server is paired with another entry server". The token keeps working
+as a tunnel token. An exit server that lost its entry server re-opens the claim in its Pairing console ("Allow a new entry server
 to pair"): that deletes `.pairing`, the running units fall back to the token-derived credential, and the
-next Iran that connects claims it. The server latch re-keys from the claimed credential too, and the
+next the entry server that connects claims it. The server latch re-keys from the claimed credential too, and the
 client's latch revival tries its claims before the token's credential.
 
 **Revoke is a tombstone.** Revoking writes `.pairing` as one line `revoked <uuid> <timestamp>`. A tombstone
 keeps the unit unpaired even when its token carries field 10, so revoke works in token-derived mode with no
-file before it. Re-pairing after a revoke is "Allow a new Iran to pair".
+file before it. Re-pairing after a revoke is "Allow a new entry server to pair".
 
 **The cockpit talks to the running unit.** A paired client unit serves `<config dir>/.<name>.scepter.sock`
 (unix socket, 0600) and relays `{"cmd","args","id"}` lines over the one sid-0 stream its session owns.
@@ -2567,27 +2567,27 @@ on a reverse tunnel it refuses instead (the one-shot would need the port the sto
 channel failure the session keeps sid 0 closed for about 2 minutes, so the cockpit is unavailable for that
 long after a reset.
 
-**Kharej port guard.** `tunnel.create` and `tunnel.edit` refuse a forwarded target port that is sshd's
+**The exit port guard.** `tunnel.create` and `tunnel.edit` refuse a forwarded target port that is sshd's
 (every `Port` in `/etc/ssh/sshd_config` and `sshd_config.d/*.conf`, else 22), any tunnel's `metrics` or
-`latch-port`, the probe range 20500-20999, or listed in the Kharej-local key `scepter-deny-ports`
+`latch-port`, the probe range 20500-20999, or listed in the exit server-local key `scepter-deny-ports`
 (comma list; the cockpit can neither set nor clear it). The answer is code `13` (`port_denied`,
 `{port, why}`). `backup.export` needs the `full` capability (it carries every key).
 
-**Auto create tells Kharej this server's IP (4.1.2).** With `carrier: auto`, Iran adds `params.iranip` (its public
-IP) to `tunnel.create`, and Kharej runs `auto-ip NAME IP` once the tunnel is made, so the reverse companion
-`NAME-r` dials Iran from the start. Before, Kharej learned the IP only from the first direct link, so a "Reverse
+**Auto create tells the exit server this server's IP (4.1.2).** With `carrier: auto`, entry server adds `params.iranip` (its public
+IP) to `tunnel.create`, and the exit server runs `auto-ip NAME IP` once the tunnel is made, so the reverse companion
+`NAME-r` dials the entry server from the start. Before, the exit server learned the IP only from the first direct link, so a "Reverse
 only" test, or any test on a path where direct carriers are blocked, failed every reverse row ("no link in 32 s").
-Needs Kharej 4.1.2; an older Kharej ignores the key (run `wattun auto-ip NAME IRAN_IP` on it by hand).
+Needs the exit server 4.1.2; an older exit server ignores the key (run `wattun auto-ip NAME IRAN_IP` on it by hand).
 
-**Remote create writes both sides.** `tunnel.create` answers `listen_port` (the one carrier port Kharej
-bound; absent for icmp and bonds) and `allow`. The cockpit builds the Iran token from the pair's Kharej host
-and those fields, runs the Iran wizard with it and starts the unit; the token is printed only on request.
-On a reverse pair (Kharej reaches Iran only by dialing it) the new tunnel is reverse too: the cockpit sends
-`reverse: true` and `peer: <this Iran's address>:<a free port picked here>`, and Kharej's answer carries the
-token itself. A tunnel made this way has no pairing of its own; its tunnel page reaches Kharej through the
-paired tunnel that dials the same Kharej host (for reverse tunnels: the one reverse pair, when there is only
+**Remote create writes both sides.** `tunnel.create` answers `listen_port` (the one carrier port the exit server
+bound; absent for icmp and bonds) and `allow`. The cockpit builds the entry token from the pair's exit host
+and those fields, runs the entry server wizard with it and starts the unit; the token is printed only on request.
+On a reverse pair (the exit server reaches the entry server only by dialing it) the new tunnel is reverse too: the cockpit sends
+`reverse: true` and `peer: <this Iran's address>:<a free port picked here>`, and the exit server's answer carries the
+token itself. A tunnel made this way has no pairing of its own; its tunnel page reaches the exit server through the
+paired tunnel that dials the same exit host (for reverse tunnels: the one reverse pair, when there is only
 one). A second unit's claim inside the 5 s poller window is refused (`.pairing` is written create-only), so
-the first Iran's credential is never overwritten. `tunnel.keyrotate` rewrites and restarts the matching Iran
+the first entry server's credential is never overwritten. `tunnel.keyrotate` rewrites and restarts the matching entry server
 tunnel without asking.
 
 Both ends need 3.5.0 for all of the above (3.5.0 introduced Scepter, so there is no older peer to support).
@@ -2610,7 +2610,7 @@ chunked: consecutive responses with the same id and `{"chunk":i,"of":n,"data":"�
 
 ### The state document and events
 
-Kharej owns state. `state.get` returns one versioned document: engine version, pairing UUID + capability,
+The exit server owns state. `state.get` returns one versioned document: engine version, pairing UUID + capability,
 `tunnels` (`{name, carrier, state, health, metrics}`), `event_cursor`, `uptime_s`, `state_seq`. The `state_seq`
 counter increments on every change; clients diff by seq, never by wall clock. Events are numbered with the same
 seq and replayable (`events.since {seq}`, last 512): `tunnel_up`, `tunnel_down`, `tunnel_deleted`,
@@ -2621,7 +2621,7 @@ accepted / the new engine verified up / the update failed or rolled back), `heal
 `update_available`, `pair_rotated`, `pair_revoked`, `scepter_up`, `scepter_down`. Every mutating intent is journaled (reads re-execute — they are pure functions of the state; the intent
 TTL is clamped to 60..3600 s, default 600)
 (append-only, atomic writes, rotated at 1 MB) with its outcome; a retry of the same command id returns the
-recorded outcome (at-most-once application). Applied intents and rolled-back Kharej-side failures
+recorded outcome (at-most-once application). Applied intents and rolled-back the exit-side failures
 (`code=internal`) are journaled; pure rejections (`denied`/`stale`/`rate_limited`/`bad_request`) are
 recomputed on a retry. Intents carry `ttl_s` (default 600); expired ones answer `code=stale`.
 
@@ -2640,7 +2640,7 @@ refused, delayed or lost because of event traffic, no matter how full the ring i
 replays.
 
 Every handled command — every outcome, the pure rejections included — is additionally written to the
-credential audit (`.pairing.audit`, shared with the Kharej console; format under `audit.tail` below) with
+credential audit (`.pairing.audit`, shared with the exit console; format under `audit.tail` below) with
 the pairing UUID, so "who tried what" is answerable independently of the journal, which stays
 outcomes-only for replay.
 
@@ -2648,7 +2648,7 @@ outcomes-only for replay.
 
 | Command | Args | Capability | Notes |
 |---|---|---|---|
-| `scepter.hello` | — | tunnel | versions, caps, state_seq (the pairing hello); since 3.6.1 also `host`: load1, cpus, mem_pct, disk_pct, uptime_s, which the Iran panel draws on the Kharej card (an older cockpit ignores the key); 4.0.1 adds `host.ip`, and 4.0.11 `host.tunnel`, the name of the Kharej tunnel this channel runs in (a companion `-e-SHAPE` or `-r` half reports its parent). Iran uses it to find its tunnel's other side, which often has another name (the wizard names them `iran` and `kharej`); with an older Kharej it falls back to the same name, then to Kharej's only tunnel |
+| `scepter.hello` | — | tunnel | versions, caps, state_seq (the pairing hello); since 3.6.1 also `host`: load1, cpus, mem_pct, disk_pct, uptime_s, which the entry panel draws on the exit card (an older cockpit ignores the key); 4.0.1 adds `host.ip`, and 4.0.11 `host.tunnel`, the name of the exit tunnel this channel runs in (a companion `-e-SHAPE` or `-r` half reports its parent). The entry server uses it to find its tunnel's other side, which often has another name (the wizard names them `iran` and `kharej`); with an older exit server it falls back to the same name, then to the exit server's only tunnel |
 | `scepter.ping` | — | tunnel | keepalive |
 | `state.get` | — | tunnel | the state document |
 | `tunnels.list` | — | tunnel | the tunnels array |
@@ -2661,7 +2661,7 @@ Capability checks run server-side on every command. Rate limit: token bucket per
 
 ### Phase B commands: write intents (both ends 3.5.0)
 
-Every write command is **validate → backup → apply → verify → report** on Kharej, and a failure rolls back:
+Every write command is **validate → backup → apply → verify → report** on the exit server, and a failure rolls back:
 files are written atomically (tmp + rename), an edit keeps the previous yml as `NAME.yml.bak` (the same
 convention the Go manager's auto-apply uses), a delete moves every file aside to `.bak` instead of destroying
 it, and a unit that fails its start/liveness verify is stopped and restored before the answer says
@@ -2670,7 +2670,7 @@ concurrent clients serialize, and no write ever touches the session pump.
 
 | Command | Args | Capability | Notes |
 |---|---|---|---|
-| `tunnel.create` | `{name?, carrier, ports, params?, base_seq?, ttl_s?}` | create | writes `NAME.yml` + `NAME.key` (+ `NAME.token`), assigns a free loopback `metrics:` port (19700..), starts `wattun@NAME` and verifies it came up. The response carries `name`, the generated `key`, and `token` when `params.peer` is set (the cockpit fills the peer itself otherwise). `name` absent → Kharej picks `tunnel`, `tunnel-2`, … |
+| `tunnel.create` | `{name?, carrier, ports, params?, base_seq?, ttl_s?}` | create | writes `NAME.yml` + `NAME.key` (+ `NAME.token`), assigns a free loopback `metrics:` port (19700..), starts `wattun@NAME` and verifies it came up. The response carries `name`, the generated `key`, and `token` when `params.peer` is set (the cockpit fills the peer itself otherwise). `name` absent → the exit server picks `tunnel`, `tunnel-2`, … |
 | `tunnel.edit` | `{name, set?, drop?, ports?, base_seq?, ttl_s?}` | manage | line-surgery on the yml (the manager's set/unset semantics), re-parsed before anything is written, then restart + verify; `set.carrier` reports back as `carrier` (the `carrier_switched` event) |
 | `tunnel.delete` | `{name, confirm}` | manage | `confirm` must equal `name`; stops the unit, moves `yml`/`key`/`token` to `.bak` |
 | `tunnel.start` / `tunnel.stop` / `tunnel.restart` | `{name}` | manage | systemd unit ops with liveness verify (`start` is `enable --now`) |
@@ -2679,7 +2679,7 @@ concurrent clients serialize, and no write ever touches the session pump.
 | `preset.list` | — | manage | the catalog `{presets:[{name, desc}]}`; answers on any 3.5.0 server (no ops needed) |
 
 `ttl_s` in the args is the args-alias of the wire `ttl` field (the intent lifetime; default 600, expired =
-`code=stale`). `base_seq` is the state_seq the intent was built on: a mismatch is not fatal (Kharej
+`code=stale`). `base_seq` is the state_seq the intent was built on: a mismatch is not fatal (the exit server
 re-validates anyway), but the response then carries the fresh `state` document so the client can re-decide.
 Write commands exist only where the ops source is armed (a 3.5.0 server that runs one); an older or
 reads-only deployment answers `unknown_cmd`, and an unpaired/old peer is never asked (the client-side hello
@@ -2693,7 +2693,7 @@ this binary does not ship). `4 rate_limited` also covers the per-pair **create**
 1 per 10 s) and the per-host tunnel cap: 64 tunnels, `{"resource":"tunnels","cap":64,"have":N}`, where an auto
 tunnel's hidden `NAME-e-*` helpers count with their parent (3.6.1; before, every unit counted, so four auto
 tunnels filled the cap), and 256 units in all, helpers included (`{"resource":"units","cap":256,"have":N}`).
-Iran 3.6.1+ names the resource in its error instead of "too many commands"; `3 stale`, `2 denied`
+Entry server 3.6.1+ names the resource in its error instead of "too many commands"; `3 stale`, `2 denied`
 (with `{"need":tier}`) and `1 bad_request` are unchanged. Name rules are byte-for-byte the manager's:
 1-32 chars of `[A-Za-z0-9_-]` (the name becomes `wattun@NAME` and `NAME.yml`). Params keys must be config
 keys this binary parses; the keys the ops write themselves (`mode`, `key`, `carrier`, `ports`, `limits`,
@@ -2705,7 +2705,7 @@ console handles it.
 
 ### Phase C commands: remote testing and carrier change (both ends 3.5.0)
 
-Phase C lets the cockpit drive carrier work remotely: open a probe listener on Kharej, switch a tunnel's
+Phase C lets the cockpit drive carrier work remotely: open a probe listener on the exit server, switch a tunnel's
 carrier with an automatic rollback, and run/read/apply a carrier ranking. **Version matrix: both ends need
 3.5.0** (the client-side hello already refuses older peers). Nothing here rides the session pump: probe
 listeners are separate units and the link check dials loopback sockets, so tunnel throughput is untouched.
@@ -2722,7 +2722,7 @@ listeners are separate units and the link check dials loopback sockets, so tunne
 **The probe listener** (`test.open`) is a short-lived server unit named `probe-<unix>…` created through the
 same file/unit machinery as `tunnel.create`, with three hard properties: it carries a bare `ports:` line (an
 explicit EMPTY allowlist — only target port 0, the built-in speed test, is ever answered, so the probe can
-never reach a Kharej local service), it uses its own generated key (delivered in the response, inside the
+never reach an exit server local service), it uses its own generated key (delivered in the response, inside the
 session AEAD), and it binds a free port in 20500..20999 (the manager's test-port range, checked against every
 other tunnel's binds and metrics). Supported shapes: one carrier, no bonds — `udp`, `tcp`, `tls`, `ws`,
 `wss`, `h2`, `h2c`, `grpc` (the raw-IP carriers have no probe listener; off Linux they answer
@@ -2744,26 +2744,26 @@ the unit holds the port; Windows does not reliably surface ICMP port-unreachable
 the bind test is exact on every OS), retried for up to 4 s. Raw carriers bind no port — for them the unit
 liveness verify is the whole server-side check.
 
-**The Iran-side restart contract:** `carrier.change` changes and verifies only the KHAREJ side. After a
+**The entry-side restart contract:** `carrier.change` changes and verifies only the KHAREJ side. After a
 successful change the cockpit rewrites its own tunnel (new carrier, `listen` from the response as its peer
 port) and restarts its own tunnel, then runs its own link check — the pass-traffic verdict. Until that
-restart completes, the old carrier config on Iran simply fails to connect to the new shape; nothing on
-Kharej rolls back because of it (a failed cockpit restart is reverted by running `carrier.change` back to
+restart completes, the old carrier config on the entry server simply fails to connect to the new shape; nothing on
+the exit server rolls back because of it (a failed cockpit restart is reverted by running `carrier.change` back to
 the old row/carrier).
 
 **auto.test / auto.rows / auto.apply** make the fleet auto-test cockpit-managed. The pre-existing auto tester
 is wattun-manager bash logic on IRAN (`at_probe`/`at_curl`: throw-away clients, a `/stats` alive wait, a
-`/speedtest` measurement); the triggerable core lives in the engine ops on Kharej and measures rows the same
+`/speedtest` measurement); the triggerable core lives in the engine ops on the exit server and measures rows the same
 way the fast preset does — for each shape in the mode's catalog (`plain`: `udp, tcp, ws, h2c`; `tls`: adds
 `tls, wss, h2, grpc`; no external material — self-signed TLS in memory, the shared `/wat` default path) it
 opens a probe, drives a throw-away client process of its own binary against it over loopback (the same
 command line the fast preset's `at_start` builds), waits for `/stats alive`, runs one down-direction
 `/speedtest?mb=4&streams=4`, records `{carrier, port, ok, down_mbps}` and closes the probe. The table is
-ranked (servable shapes first by measured rate, failures last), stored on Kharej, and served by `auto.rows`;
+ranked (servable shapes first by measured rate, failures last), stored on the exit server, and served by `auto.rows`;
 `auto.apply` pushes a ranked row through `carrier.change`, so the link check and rollback guard the switch.
 The run is ASYNC (a full run takes roughly a minute) and rate-limited per pair (2 at once, then 1 per 60 s);
 each shape's measurement is honest about failure (`why: "no link in 15 s"` and friends). What it ranks is
-which shapes Kharej can SERVE and how fast — the DPI verdict stays Iran's: the cockpit runs its own fast
+which shapes the exit server can SERVE and how fast — the DPI verdict stays the entry server's: the cockpit runs its own fast
 preset locally (`wattun-manager auto-test`) and applies a row via `auto.apply`/`carrier.change`.
 
 Rate buckets for the phase C commands (per pair, on top of the general 20/s bucket): `probeRate` for
@@ -2780,17 +2780,17 @@ mean what they mean everywhere else. The one command queue holds every command o
 tunnel restart-shaped op (restart, carrier.change, tunnel.keyrotate) queues the pair behind its
 systemd restart - worst case a couple of minutes, reads included; the cockpit's 30 s deadline fires
 first and the retry replays the journaled outcome. `tunnel.keyrotate` rewrites the tunnel's token
-file in place (field-3 swap; the Iran twin re-pastes or the cockpit fetches it from the answer).
+file in place (field-3 swap; the entry twin re-pastes or the cockpit fetches it from the answer).
 
 | Command | Args | Capability | Notes |
 |---|---|---|---|
 | `update.status` | — | manage | `{ver, goos, arch, systemd, bin, conf, prev:{present, path, bytes, mtime, ver?}, units:[{name, active}], update:<mailbox record or absent>, staged?}` — local evidence only, the engine never fetches anything |
-| `update.run` | `{to?}` | **full** | Kharej updates its own binary; answers `{run, to, phase:"started", grace_s}` immediately, `{run, already_running:true}` while a job owns the swap |
+| `update.run` | `{to?}` | **full** | the exit server updates its own binary; answers `{run, to, phase:"started", grace_s}` immediately, `{run, already_running:true}` while a job owns the swap |
 | `doctor.fetch` | — | manage | the state document plus `recent` (the doctor's last-commands trace) and the ops fragments `latch` / `unit` / `update` / `journal` — the same data the loopback `/scepter` endpoint serves, packaged for the cockpit |
 | `backup.export` | — | manage | a tarball of the config dir as one chunked JSON doc `{b64, sha256, size, files}` |
 | `audit.tail` | `{n?}` | manage | the last n entries (default 100, cap 1000) of each audit source, as two chunked JSON docs `{src:"audit"\|"journal", entries:[raw lines]}` |
-| `tunnel.keyrotate` | `{name, base_seq?, ttl_s?}` | manage | rotates the tunnel PSK remotely: backup -> mint -> rewrite yml+key+token -> restart -> verify, edit-path rollback; answers `{name, key, token?}` (the rebuilt token the Iran twin needs); refuses the channel's own unit; a pre-existing UNPARSABLE token file fails the rotate before any move |
-| `pair.rotate` | `{window_s?}` | manage | rotates the CALLING credential in place (same UUID+caps, new key, old-key window kept as store comments); the live channel keeps serving (session keys ride the tunnel PSK) and the handler adopts the new credential immediately; answers `{watp1, uuid, window_s}` — that line is for OTHER cockpits, this one already runs it. Rate-limited 1 per 5 min; a lost response cannot be replayed until the bucket refills. Revocation deliberately has NO channel command: it stays a Kharej-console action (the D3 trust boundary - the channel must not revoke itself) |
+| `tunnel.keyrotate` | `{name, base_seq?, ttl_s?}` | manage | rotates the tunnel PSK remotely: backup -> mint -> rewrite yml+key+token -> restart -> verify, edit-path rollback; answers `{name, key, token?}` (the rebuilt token the entry twin needs); refuses the channel's own unit; a pre-existing UNPARSABLE token file fails the rotate before any move |
+| `pair.rotate` | `{window_s?}` | manage | rotates the CALLING credential in place (same UUID+caps, new key, old-key window kept as store comments); the live channel keeps serving (session keys ride the tunnel PSK) and the handler adopts the new credential immediately; answers `{watp1, uuid, window_s}` — that line is for OTHER cockpits, this one already runs it. Rate-limited 1 per 5 min; a lost response cannot be replayed until the bucket refills. Revocation deliberately has NO channel command: it stays an exit-console action (the D3 trust boundary - the channel must not revoke itself) |
 | `carrier.mute` | `{name, carrier, mute}` | manage | mutes/unmutes a bonded path via the engine's local metrics API; answers `{name?, carrier, muted, changed?, why?}`; non-bond refused; journaled, replay-safe (the ops align to the wanted state before toggling) |
 | `limits.reset` | `{name, port?}` | manage | resets quota counters via the local metrics API; answers `{name, reset:[ports]}`; deliberately NOT journaled (idempotent re-execution) |
 
@@ -2855,7 +2855,7 @@ unit that carries the cockpit channel.** The contract, in order:
 `NAME.key`, `NAME.token`, `NAME.yml.bak` (pre-edit states), `.pairing.audit` (the credential audit) and
 anything else an operator or the manager left there. Deliberately excluded: `.pairing` (the pairing
 credential — a manage-tier credential could otherwise extract the key and mint a full-capability cockpit;
-re-pair from Kharej's console after a restore, 2026-11-22 review), the command journal `.pairing.journal`
+re-pair from the exit server's console after a restore, 2026-11-22 review), the command journal `.pairing.journal`
 (machine replay state, not restore data — the one file that grows with command traffic), the `.update/`
 staging dir, and any file with `.tmp` anywhere in its name (manager/engine write partials). Keys are
 INCLUDED on purpose: a config dir without keys restores nothing, and keys already travel this channel
@@ -2863,7 +2863,7 @@ INCLUDED on purpose: a config dir without keys restores nothing, and keys alread
 — the chunked transfer tops out at 512 x 16 KiB. The doc carries the tar's sha256 and size so the cockpit
 can verify the decode.
 
-**audit.tail** reads the two append-only sources on Kharej: `.pairing.audit` (the credential audit) and
+**audit.tail** reads the two append-only sources on the exit server: `.pairing.audit` (the credential audit) and
 `.pairing.journal` (the scepter command journal). Lines are returned RAW, parse-free on purpose. Files are
 read from the end (2 MB window); a missing file is an empty entries list, not an error.
 
@@ -2873,7 +2873,7 @@ read from the end (2 MB window); a missing file is an empty entries list, not an
 <RFC3339 UTC> <event> <detail…>
 ```
 
-The Kharej console (wattun-manager) appends its pairing events — `pair_created`, `pair_rotated`,
+The exit console (wattun-manager) appends its pairing events — `pair_created`, `pair_rotated`,
 `pair_revoked` — and since phase E the ENGINE appends one line per handled command:
 `<RFC3339 UTC> scepter_cmd uuid=<pairing UUID> cmd=<cmd> code=<code> id=<id>`, every outcome
 (`denied`/`stale`/`rate_limited`/`bad_request`/`unknown_cmd` included), so the file answers "who tried what"
@@ -2887,13 +2887,13 @@ owner (the old content is evidence, it is never rewritten away); `audit.tail` re
 ### The channel comes back after a drop (4.1.2)
 
 Every pairing channel reuses stream id 0. A closed stream id is tombstoned for 2 minutes so late frames cannot
-reopen it, and before 4.1.2 that applied to sid 0 too: Kharej dropped the redial's hello, the client timed out
+reopen it, and before 4.1.2 that applied to sid 0 too: the exit server dropped the redial's hello, the client timed out
 after 30 s and reset, and that reset renewed the tombstone. The unit's 30 s keep-alive kept it renewed forever,
-so the channel stayed down until a unit restarted. Every panel action toward Kharej failed with
+so the channel stayed down until a unit restarted. Every panel action toward the exit server failed with
 `cannot reach Kharej for NAME: scepter-call: scepter: hello rejected (code 7)`. Since 4.1.2 sid 0 is tombstoned
 for 3 s only (`wat.ScepterTomb`), a reset of an absent sid 0 does not renew it, and the client hub waits out
-those 3 s before redialing. The fix is in Kharej's engine: both ends need 4.1.2. On an older Kharej, restarting
-the Iran unit (`systemctl restart wattun@NAME`) opens a new session and brings the channel back.
+those 3 s before redialing. The fix is in the exit server's engine: both ends need 4.1.2. On an older exit server, restarting
+the entry unit (`systemctl restart wattun@NAME`) opens a new session and brings the channel back.
 
 ### The one-shot client action: `wattun -scepter-call`
 
@@ -2912,13 +2912,13 @@ retried call is answered from the server journal at-most-once. This is what the 
 panel first try the running unit's control socket in-process and start the one-shot only when no unit
 listens (3.6.1: a 15 MB child per call cost about a second of CPU on a 1-core server).
 
-An answer is awaited 30 s, except `tunnel.create` with carrier `auto`: Kharej runs its whole auto wizard
-for that (up to 3 minutes), so the caller waits 4 minutes (3.6.1, Iran side only). Before, the stream was
-reset at 30 s ("wat: stream reset") while Kharej went on to make the tunnel without Iran getting its token.
+An answer is awaited 30 s, except `tunnel.create` with carrier `auto`: the exit server runs its whole auto wizard
+for that (up to 3 minutes), so the caller waits 4 minutes (3.6.1, the entry side only). Before, the stream was
+reset at 30 s ("wat: stream reset") while the exit server went on to make the tunnel without the entry server getting its token.
 
 ### The scepter latch (fallback listener)
 
-When every unit of a paired group is inactive — the in-band channel is gone — Kharej (with `-latch-port N` set
+When every unit of a paired group is inactive — the in-band channel is gone — the exit server (with `-latch-port N` set
 next to a stored pairing) arms a shaped **wss** pool listener on that port after 30 s of quiet. The URL path and
 the session PSK are derived from the pairing key (`sha256` domain separations; a prober that finds the port
 gets the nginx pages). Because this port is the one Scepter surface a stranger can reach, the contact must
@@ -2927,15 +2927,15 @@ sid-0 stream is `{"id":"…","v":1,"cmd":"latch.proof","args":{"ts":…,"proof":
 wat-scepter-latch-proof:<ts>)>"}}` (±10 min skew); a wrong or stale proof answers one denied line, resets the
 stream and closes the session. One session at a time: the listener stands down on the first authenticated
 contact (the contact's connections stay alive) and re-arms only after that session ends with the unit still
-inactive; it also stands down the moment a unit is alive again. On the Iran side, `wattun -latch-dial
+inactive; it also stands down the moment a unit is alive again. On the entry side, `wattun -latch-dial
 host:port` (with the pairing attached) is the contact primitive: it proves, runs the hello and one ping.
 
 Automatic revival (owner directive 2026-11-22): a client config that carries `latch-port: N` too means "the
 peer's latch is at peerhost:N" — while the tunnel is down the client repeats proof + hello + ping against it,
-first after 30 s and then backing off to 10 minutes, each wait jittered by +-50 % so units that lost the same Kharej do not dial in step (Handoff 4), and restarts the in-band cockpit loop the moment the latch answers;
+first after 30 s and then backing off to 10 minutes, each wait jittered by +-50 % so units that lost the same exit server do not dial in step (Handoff 4), and restarts the in-band cockpit loop the moment the latch answers;
 the tunnel keeps its own dial cadence in parallel. Without a peer address the client logs once and revival
 stays off; `-latch-dial` remains the manual one-shot drill. The manager writes the server-side `latch-port`
-into new direct Kharej configs by default (20443, collision-checked against the listen/metrics/probe picks). Reverse tunnels have no latch: the engine ignores `latch-port` there (Kharej re-dials Iran forever, which already revives the channel) and the wizards no longer write it; the
+into new direct the exit configs by default (20443, collision-checked against the listen/metrics/probe picks). Reverse tunnels have no latch: the engine ignores `latch-port` there (the exit server re-dials the entry server forever, which already revives the channel) and the wizards no longer write it; the
 in-band channel itself always revives on its own the moment the tunnel comes back.
 
 Hidden infrastructure: the latch listener and the scepter session appear in NO user-facing listing or dashboard
@@ -2955,7 +2955,7 @@ is static by definition (restart the unit without the key to revoke).
 
 - **Capabilities are per-process.** The channel's capability mask comes from the server's STORED pairing;
   the in-band hello carries no keyed proof, so any holder of the tunnel PSK commands with the stored mask.
-  That is exactly the rooted-Iran = rooted-Kharej trust model (the plan's D3); per-credential scoping for
+  That is exactly the rooted-the entry server = rooted-the exit server trust model (the plan's D3); per-credential scoping for
   the future web panel needs the panel-era design (keyed hello proofs or per-credential sessions).
 - **Mixed version, 3.5 client → 3.4 server.** The client cannot know the server's version before it speaks,
   so opening the reserved stream toward an old peer sends one hello line; a 3.4 server reads its first two
@@ -2997,12 +2997,12 @@ delay without any queue of ours.
   Before 2.4.2, four sessions at the 8 MB/s floor kept pushing at least 32 MB/s into a CDN path that sustained about
   10 MB/s. Cloudflare buffered the excess until packets timed out. Sustained downloads fell from 40-50 to about
   10 MB/s, with 500 ms stalls (field measurement, 2026-10-12). The change is sender-side only and changes nothing on
-  the wire. It matters most on Kharej, which sends the downloads, but update both ends.
+  the wire. It matters most on the exit server, which sends the downloads, but update both ends.
 
 ### Late delivery is not loss (2.4.9, 2.4.10)
 
 Through a CDN, TCP's own retransmits can delay a datagram past the tunnel's loss timer. The tunnel then resends a
-packet TCP was about to deliver, and both copies arrive. Field, 2026-10-12 (wss through Cloudflare): Kharej resent
+packet TCP was about to deliver, and both copies arrive. Field, 2026-10-12 (wss through Cloudflare): the exit server resent
 about half its packets while its TCP connections were clean, the 2.4.2 loss rule read that as congestion, and all four
 sessions sat at the floor (about 41 down to about 1 MB/s).
 
@@ -3088,7 +3088,7 @@ manager's edge scan matters.
 A pool carrier with no CDN in between (`tcp` or `tls` direct, or any pool carrier with `reverse`) is "direct": the
 only queues are the pool's and the kernel's, and both push back. 2.4.18 changes how such a tunnel sends; CDN tunnels
 (ws/wss/h2/grpc direct to a CDN edge) keep the 2.4.17 behaviour except where noted. Field results, reverse tcp,
-Kharej → Iran (the direction with heavy random loss, 3-14 % kernel retransmits), 200 MB per run:
+the exit server → the entry server (the direction with heavy random loss, 3-14 % kernel retransmits), 200 MB per run:
 
 | Change | Before | After |
 |---|---|---|
@@ -3144,7 +3144,7 @@ Raw TCP on the same path (8 BBR connections, no tunnel) moved 78 MB/s; 32 connec
 
 ### One session, no longer capped (2.5.0)
 
-Field 2026-10-16, after the route's MSS fix: raw TCP Kharej → Iran did 167 MB/s on 8 connections, 243 on 16 and
+Field 2026-10-16, after the route's MSS fix: raw TCP the exit server → the entry server did 167 MB/s on 8 connections, 243 on 16 and
 314 on 32, and 4 independent reverse tcp tunnels (4 connections each) together 136-143 MB/s down and 173 up, but one
 tunnel with 16 connections still 49-60. The limit was the session's own work, on one core:
 
@@ -3159,7 +3159,7 @@ All three are local to the sending or receiving end; mixed versions work. Update
 
 Field result (2026-10-16, production reverse tcp tunnel, 16 connections, ~400 user connections, srtt 41-43 ms):
 
-| Run (200 MB) | MB/s | Kharej CPU | Iran CPU |
+| Run (200 MB) | MB/s | the exit CPU | the entry CPU |
 |---|---|---|---|
 | down, 8 streams | 37.9 | 28 % | 103 % |
 | up, 8 streams | 101.7 | 63 % | 124 % |
@@ -3167,15 +3167,15 @@ Field result (2026-10-16, production reverse tcp tunnel, 16 connections, ~400 us
 | up, 16 streams | 149.7 | 67 % | 134 % |
 
 CPU is percent of one core for the tunnel process; both hosts have 2 cores. Before (2.4.18, 16 streams): down 49-58,
-up 49-55. Upload tripled. Download did not move: there the Iran end receives, decrypts and acks everything on about
+up 49-55. Upload tripled. Download did not move: there the entry end receives, decrypts and acks everything on about
 one core, so its receive path is the next limit.
 
 ### Cheaper stream buffers (2.5.1)
 
-A CPU profile of the Iran end during a 16-stream download (2026-10-16) put about 25 % of the tunnel's CPU into its
+A CPU profile of the entry end during a 16-stream download (2026-10-16) put about 25 % of the tunnel's CPU into its
 receive buffers. Each stream kept its in-order bytes in one slice that was dropped whenever the reader caught up
 and then re-grown by doubling, with the unread bytes moved to the front whenever the end was reached. The copies,
-the zeroing of every new array and the GC behind them did most of the work. The sending end (Kharej) had the same
+the zeroing of every new array and the GC behind them did most of the work. The sending end (the exit server) had the same
 pattern in its send buffer: a buffer at its size cap moved all its unacked bytes for every write once the front had
 freed a little (17 % of its CPU).
 
@@ -3184,7 +3184,7 @@ freed a little (17 % of its CPU).
 - The send buffer moves its live bytes to the front only when the acked front is at least half their size;
   otherwise it grows, up to twice its cap.
 
-Both are local to each end and change nothing on the wire. Field A/B on the same Iran and Kharej servers, a test
+Both are local to each end and change nothing on the wire. Field A/B on the same entry server and exit servers, a test
 reverse tcp tunnel (16 connections, BBR) beside the production one, 16 streams, 200 MB per run:
 
 | Run | 2.5.0 | 2.5.1 |
@@ -3193,14 +3193,14 @@ reverse tcp tunnel (16 connections, BBR) beside the production one, 16 streams, 
 | 2 | 66.6 MB/s | 116.0 MB/s |
 | 3 | 70.9 MB/s | 106.0 MB/s |
 
-An earlier 2.5.0 set gave 53.4, 61.1 and 60.5 MB/s. Iran RSS during the 2.5.1 runs stayed at 149-161 MB (2.5.0:
-77-197 MB). The Iran box itself was near saturation, mostly in kernel and softirq time, so the next gains need
+An earlier 2.5.0 set gave 53.4, 61.1 and 60.5 MB/s. The entry server RSS during the 2.5.1 runs stayed at 149-161 MB (2.5.0:
+77-197 MB). The entry box itself was near saturation, mostly in kernel and softirq time, so the next gains need
 fewer system calls per byte rather than less Go work.
 
 Production, 2026-10-17, the same reverse tcp tunnel as the 2.5.0 table above (16 connections, ~155-200 user
 streams at the same time). CPU is percent of one core for the tunnel process, averaged over the run:
 
-| Run | MB/s | srtt | Kharej CPU | Iran CPU |
+| Run | MB/s | srtt | the exit CPU | the entry CPU |
 |---|---|---|---|---|
 | down, 8 streams, 200 MB | 122.3 | 40 ms | 44 % | 94 % |
 | up, 8 streams, 200 MB | 140.7 | 39 ms | 56 % | 96 % |
@@ -3213,7 +3213,7 @@ Against 2.5.0 on the same tunnel (down 53.3, up 149.7 at 16 streams): download a
 ### Stalled pool connections (2.4.5)
 
 Through a CDN, one edge connection can sit in TCP retransmit backoff for tens of seconds with megabytes queued in the
-kernel while the others flow. In the field on 2026-10-12, Kharej showed connections with `backoff:8` and up to 5 MB of
+kernel while the others flow. In the field on 2026-10-12, the exit server showed connections with `backoff:8` and up to 5 MB of
 Send-Q. The pool picks the connection with the shortest queue of its own, and a stalled socket still swallows writes
 into the kernel, so it kept getting picked. Every packet sent there was lost for 400+ ms, and its streams waited:
 9-12 % loss, 1 s freezes even at idle, and downloads of 2.5-7 MB/s. 2.4.4 made this visible: 2.4.3's CPU waste had
@@ -3234,7 +3234,7 @@ closed, at most one per second, and the client redials it through a fresh path. 
 counts these. It works with any peer version, because it only closes connections.
 
 Field result, production CDN, 2026-10-12, measured back to back the same morning: the 30 s download loop averaged
-30.4 MB/s on 2.4.3 and 42.9 / 44.7 MB/s on 2.4.5, at 2 and 21 minutes after the restart. Kharej showed no connection
+30.4 MB/s on 2.4.3 and 42.9 / 44.7 MB/s on 2.4.5, at 2 and 21 minutes after the restart. The exit server showed no connection
 in backoff, and the p95 of a small request during the loop fell from 1114 ms to 269-549 ms.
 
 ## 3.2.1: audit hardening
@@ -3326,7 +3326,7 @@ No wire-format change: an older peer keeps working, and either order of updating
 
 ## 3.2.0: fast by default, bounded memory, gre/ipip
 
-Measured on a 2 vCPU Iran / 2 vCPU Kharej pair, 76-80 ms, raw TCP ~2 Gbit/s sustained on 16 streams (iperf3),
+Measured on a 2 vCPU the entry server / 2 vCPU the exit server pair, 76-80 ms, raw TCP ~2 Gbit/s sustained on 16 streams (iperf3),
 built-in `/speedtest`, 16 streams, default settings, `bench/pair.sh`:
 
 | | 3.1.2 | 3.2.0 |
@@ -3338,10 +3338,10 @@ built-in `/speedtest`, 16 streams, default settings, `bench/pair.sh`:
 | 32 sessions on one server | OOM-killed at 2.7 GB | no kill, peak 1.8 GB on a 3.8 GB box |
 
 - **The ICMP cap only applies to ICMP.** `max-mbps` defaulted to 16 MB/s per session for the whole process whenever
-  `icmp` was among the carriers. Every auto Kharej server (`carrier: icmp+udp+tcp+...`) therefore held tcp, tls and
+  `icmp` was among the carriers. Every auto exit server (`carrier: icmp+udp+tcp+...`) therefore held tcp, tls and
   wss clients to 16 MB/s per session. Now the default is 16 only for a lone `icmp` carrier; in a bond the icmp path
   alone is held to `wat.ICMPPathBps` (16 MB/s) by a token bucket in the path scheduler, and bulk beyond it goes to the
-  other carriers. Updating the Kharej binary is enough; no config change.
+  other carriers. Updating the exit server binary is enough; no config change.
 - **Sessions: 2 by default, never forced.** Sessions each run their own pacer and read each other's queue as
   congestion: 1 session 176, 2 sessions 261, 4 sessions 147, 8 sessions 68-74 MB/s down on the same pair. The engine's
   auto value is now at most 2 (4-core hosts used to get 4), and `wattun-manager` no longer writes `sessions: 4` for
@@ -3359,7 +3359,7 @@ built-in `/speedtest`, 16 streams, default settings, `bench/pair.sh`:
 - **Bond loss penalty.** A carrier's bulk share was `w * (1 - loss)`, so 10 % loss kept 90 % of the share. It is now
   `w * (1 - loss)^4`: 10 % loss keeps 66 %, 20 % keeps 41 %, 30 % keeps 24 %.
 - **`gre` and `ipip` carriers** (see [Carriers](#carriers)). Both ends need 3.2.0.
-- **Auto test tunes the chosen type.** After the type is chosen (`wattun-manager` Iran wizard with an auto token, and
+- **Auto test tunes the chosen type.** After the type is chosen (`wattun-manager` The entry server wizard with an auto token, and
   `auto-test NAME`), the manager tries the advanced settings that change its speed, one at a time, each against the
   best so far, with about 2 s of traffic each way (20-200 MB): pool carriers `sessions` 1/4/8, `conns` 4/8/32/64,
   `mtu` 16384; udp `sessions` 1/4, `mtu` 1200, `batch` on, `loss-ceiling`; icmp `mtu` 1000/1400, `batch` off,
@@ -3407,8 +3407,8 @@ built-in `/speedtest`, 16 streams, default settings, `bench/pair.sh`:
   `synrst` or `paws` to it reported a false winner. `paws` joined the list, bonded tunnels are tested leg by leg (each
   pool leg is a throw-away client; the winner's `fake-sni`/`fake-mode` then apply to every pool leg, plus `ech` when the
   winner carries it), and each variant moves 8 MB per direction with the top 3 re-measured at 20 MB before ranking.
-- **Manager polish.** The Kharej speed test says the test runs on Iran instead of claiming an old binary (the endpoint
-  exists only in the client process). The tunnel page has a Kharej "Change Iran Address" and an Iran "Change Listen
+- **Manager polish.** The exit server speed test says the test runs on the entry server instead of claiming an old binary (the endpoint
+  exists only in the client process). The tunnel page has an exit server "Change the entry Address" and an entry server "Change Listen
   Port" for reverse tunnels; pasting a new token rewrites the whole connection (carrier, peer, reverse, listen, path,
   firewall) instead of leaving stale fields. The bonding menu only adds or removes carriers on auto tunnels, reading
   each carrier's port from the plan. `h2c` can be chosen directly (key `0`). The dashboard marks a live direct pool
@@ -3439,7 +3439,7 @@ built-in `/speedtest`, 16 streams, default settings, `bench/pair.sh`:
 - **Fixed: bonded sessions pinned bulk streams to a lane the bond does not have.** A bond routes by its own path index,
   so per-stream pinning sent every bulk packet to carrier 0 (or dropped it on a reverse bond). Pinning is now only used
   when the carrier is not a path chooser (`TestBondChooserDisablesPin`).
-- **Field numbers, one pair, one day, 16 streams, 1 GB** (2 vCPU each, Iran 1.9 GB, Kharej 3.8 GB, 81 ms, raw TCP between
+- **Field numbers, one pair, one day, 16 streams, 1 GB** (2 vCPU each, the entry server 1.9 GB, the exit server 3.8 GB, 81 ms, raw TCP between
   them 1.5 Gbit/s received, host buffers raised to 16 MB with BBR): tcp 1057 down / 981 up Mbit/s, tls 1140 / 805, ws 1132 / 808,
   wss 1066 / 676, h2c 1131 / 547, grpc 1027 / 670, udp 578 / 542; with fake-SNI `rst`, `synrst` or `paws` on tcp
   1043-1113 down. Single runs; this pair's run-to-run spread is about 20 %. With the kernel defaults (208 KB receive
@@ -3461,8 +3461,8 @@ built-in `/speedtest`, 16 streams, default settings, `bench/pair.sh`:
   filter cuts direct flows after ~3 KB unless it is told to forget the flow, `paws` drops the fake correctly but the
   flow is still cut, like `seq`; only `rst` and `synrst` work there. Use it against SNI allowlists that do not track TCP
   timestamps.
-- **Churn on reverse tunnels.** `pool-rotate` and `pool-rotate-bytes` were ignored on a server, so a reverse tunnel's pool (Kharej
-  dials Iran) kept the same TCP connections for hours and was cut after 30-40 minutes under heavy traffic (flow-duration limits).
+- **Churn on reverse tunnels.** `pool-rotate` and `pool-rotate-bytes` were ignored on a server, so a reverse tunnel's pool (the exit server
+  dials the entry server) kept the same TCP connections for hours and was cut after 30-40 minutes under heavy traffic (flow-duration limits).
   A server that dials (`reverse: true`) now recycles its connections like a client does. The manager writes `pool-rotate: 30m` into
   new reverse pool tunnels and auto companions; existing tunnels need the key added by hand. On the test pair a 20 s rotation kept
   every connection under 20 s old and still moved 80 MB/s down / 68 MB/s up; the control run without rotation lost all
@@ -3481,7 +3481,7 @@ built-in `/speedtest`, 16 streams, default settings, `bench/pair.sh`:
 - **WebSocket request.** `Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits` joins the Chrome
   header set. Frames are never compressed, so a peer that answers with an extension is refused at the handshake;
   `Origin` is `http://` for `ws` and `https://` for the other carriers.
-- **`wattun-manager iran-firewall on|off|status|update [ports]`.** Accepts connections on this Iran server's client
+- **`wattun-manager iran-firewall on|off|status|update [ports]`.** Accepts connections on this entry server's client
   ports only from Iranian addresses (iptables plus an ipset filled from the ipdeny.com list). It needs a successful
   download of the list and refuses a list under 50 ranges; it changes nothing when the download fails and no cached
   list exists. Your own users abroad are dropped too, IPv6 is not covered, and the rules do not survive a reboot unless
@@ -3489,16 +3489,16 @@ built-in `/speedtest`, 16 streams, default settings, `bench/pair.sh`:
 
 ## ICMP path limits and pacing
 
-Measured 2026-10-10 on the real Iran <-> Kharej path (only ICMP passes):
+Measured 2026-10-10 on the real entry server <-> The exit server path (only ICMP passes):
 
-- The path delivers at most about 50-55k ICMP packets per second Kharej -> Iran (about 33 MB/s at 640 B payload),
+- The path delivers at most about 50-55k ICMP packets per second the exit server -> the entry server (about 33 MB/s at 640 B payload),
   shared by every ICMP type. Past about 45k pps a queue builds (p99 one-way delay +300 ms) and loss rises. Random
   loss on this path is only about 0.2 %.
 - **Packet size (2026-10-12).** The path passes full 1500-byte ICMP packets again, both ways, with DF set: 0-0.5 %
   loss from 640 to 1472 bytes, no fragmentation needed. A route `mtu lock 680` on either end still caps it, so check
   `ip route get <peer>` first. Measured with a test tunnel next to production, same 30 MB/s cap, 3 runs each:
 
-  | `mtu` | Down MB/s | Up MB/s | Kharej retrans (download) | Ping during download, p50/p95 |
+  | `mtu` | Down MB/s | Up MB/s | the exit server retrans (download) | Ping during download, p50/p95 |
   |---|---|---|---|---|
   | 640 (default) | 22-24 | 21-22 | 3.6-4.9 % | 41 / 43 ms |
   | 1400 | 27.5 | 26 | 0.8 % | 41 / 42 ms |
@@ -3542,16 +3542,16 @@ Measured 2026-10-10 on the real Iran <-> Kharej path (only ICMP passes):
 
 ## Web panel (3.6.0)
 
-A browser dashboard on the **Iran** server: this server's tunnels with live rates, health, a 24-hour outage
-watchdog, per-tunnel history and logs, and the paired Kharej servers (reached through the scepter channel).
+A browser dashboard on the **the entry server** server: this server's tunnels with live rates, health, a 24-hour outage
+watchdog, per-tunnel history and logs, and the paired exit servers (reached through the scepter channel).
 Since the second batch of 3.6.0 it also manages them: start, stop and restart, ports and per-port limits, speed
-tests, carrier re-tests, tokens, new tunnels (here only, or on Kharej and here in one go), delete, updates and
+tests, carrier re-tests, tokens, new tunnels (here only, or on the exit server and here in one go), delete, updates and
 rollback, backups and restore, traffic history, alerts, and the panel's own settings and certificate. The panel
 never re-implements a manager action: each one calls the manager's Go functions, the manager's unattended CLI
 (`wattun iran --token ... --yes`, `delete NAME --yes`, `update`, `rollback --yes`, `backup FILE`, `restore FILE`)
-or a scepter command, so a panel login can never do more than the pairing's capability tier on Kharej allows.
+or a scepter command, so a panel login can never do more than the pairing's capability tier on the exit server allows.
 
-It is optional. The installer's Iran wizard asks `Turn on the web panel ...? [Y/n]` (Enter = yes) on a fresh
+It is optional. The installer's entry server wizard asks `Turn on the web panel ...? [Y/n]` (Enter = yes) on a fresh
 install; non-interactive installs turn it on only with `WAT_PANEL=1`. An update never turns it on or off; it
 restarts a running panel so it serves the new binary. Uninstall removes the unit and its data.
 
@@ -3586,7 +3586,7 @@ through to the binary.
 
 ### TLS
 
-Iran servers often cannot reach an ACME CA, so the panel makes its own certificate and the browser shows a
+Entry servers often cannot reach an ACME CA, so the panel makes its own certificate and the browser shows a
 warning on first visit. Compare the SHA-256 fingerprint the console printed with the one the browser shows, then
 accept it. Settings -> Certificate switches between four kinds without a restart (the listener picks the new pair
 up at once; a pair that does not load leaves the old one in place):
@@ -3612,12 +3612,12 @@ up at once; a pair that does not load leaves the old one in place):
 - Sessions survive a panel restart (`sessions` file above). Settings lists every signed-in browser; sign out one or
   all of them there.
 - **Three tiers.** Reading needs a session. Every other action needs a session too, except the ones that remove
-  or overwrite something: deleting a tunnel (here or on Kharej), removing a Kharej, restoring a backup and changing
+  or overwrite something: deleting a tunnel (here or on the exit server), removing an exit server, restoring a backup and changing
   the panel's own access (password, 2FA, address). Those need the password again in the same request, plus a fresh
   6-digit code when 2FA is on. A wrong password or code counts toward the 5-failure ban. (Before 4.0.8 showing a
   token, updates, rollback, key and pairing rotation, backup downloads and certificates asked for it too.)
 - **Last link.** Stopping, bulk-stopping, deleting or rotating the key of the last running tunnel paired with a
-  Kharej server is refused until you type that tunnel's name: without it that Kharej server can only be managed
+  Exit server is refused until you type that tunnel's name: without it that exit server can only be managed
   from its own console.
 - **IP allowlist.** Settings -> Panel can limit the panel to IPs and ranges. Everyone else gets the nginx 404. A
   list that would leave out your own address is refused.
@@ -3630,14 +3630,14 @@ up at once; a pair that does not load leaves the old one in place):
 
 - **Overview**: routes map, current download and upload, health gauge (enabled tunnels that are up), watchdog
   heatmap for the last 24 hours with uptime %, outages, longest and ongoing outage, a speed test card (the last 7
-  runs of one Iran tunnel as a dot matrix, the latest result, Run test), this server (load, RAM, disk, clock,
-  uptime), throughput for this visit, Kharej cards, tunnels table. The first row fits one screen.
-- **Map.** The binary looks up where this server and each Kharej host are (`ipwho.is`, then `ipapi.co` when that
+  runs of one entry tunnel as a dot matrix, the latest result, Run test), this server (load, RAM, disk, clock,
+  uptime), throughput for this visit, the exit cards, tunnels table. The first row fits one screen.
+- **Map.** The binary looks up where this server and each exit host are (`ipwho.is`, then `ipapi.co` when that
   fails) through the update proxy, 20 s after start and then every 2 minutes for addresses it does not know yet;
   answers are cached in `/var/lib/wattun/panel/geo.json` and a failed lookup is retried after an hour. Private and
   loopback addresses are never sent. **This sends the public IPs of your servers to that service.** The map then
-  fits its view around the real points, so a US Kharej zooms the map out and a server outside Iran is drawn where it
-  is; a host with no answer falls back to Iran (this server) or a spot near Europe (Kharej). The land outline is a
+  fits its view around the real points, so a US the exit server zooms the map out and a server outside Iran is drawn where it
+  is; a host with no answer falls back to the entry server (this server) or a spot near Europe (the exit server). The land outline is a
   coarse hand-drawn dot grid.
 - **Tunnels**: a tile per tunnel with the route, live rate and a 3-minute sparkline, latency, loss, users, the
   24-hour watchdog strip, public ports and quota meters. Start, restart or stop all from the top strip. A tile
@@ -3649,17 +3649,17 @@ up at once; a pair that does not load leaves the old one in place):
   error correction, padding, idle traffic, probe guard, ICMP type, listen address and counter saving (which rows
   show follows the role, carrier, direction and engine version, as on the console). Picks collect in one bar and
   apply with one restart (`PUT tunnels/NAME/settings`). Keys both ends must share (probe guard, ICMP type) go to
-  Kharej first through the pairing (`tunnel.edit`, which rolls back on its own); if Kharej refuses, nothing changes
+  the exit server first through the pairing (`tunnel.edit`, which rolls back on its own); if the exit server refuses, nothing changes
   here. Also start at boot (a switch, no restart) and the anti-censorship preset: applied here when this end dials
-  (the console's `preset NAME P`, with "Test what passes the filter" = `test-anticensor`), or on Kharej through
-  `preset.apply` for a reverse tunnel, whose Kharej dials.
-- **Kharej servers**: per paired host, version (and "vX is out" when a newer release exists), capability tier, the
-  live rate through its tunnels, and its tunnels as Kharej reports them over the scepter channel (polled every
+  (the console's `preset NAME P`, with "Test what passes the filter" = `test-anticensor`), or on the exit server through
+  `preset.apply` for a reverse tunnel, whose exit server dials.
+- **exit servers**: per paired host, version (and "vX is out" when a newer release exists), capability tier, the
+  live rate through its tunnels, and its tunnels as the exit server reports them over the scepter channel (polled every
   15 s; a host that does not answer within 65 s shows as unreachable).
 
 - **Traffic**: bytes per day for 30 days stacked per tunnel, the last 48 hours per hour, each tunnel's share,
   today / 7 days / 30 days, CSV export, speed test history as a timeline.
-- **System**: CPU use (and how much of it the tunnels take versus everything else on the server, 4.0.1), load, RAM and disk, versions here and on each Kharej against the latest release, update and
+- **System**: CPU use (and how much of it the tunnels take versus everything else on the server, 4.0.1), load, RAM and disk, versions here and on each exit server against the latest release, update and
   rollback, backups (make, download, delete, restore from a file with a preview), alerts, recent jobs, the panel
   audit log.
 - **Settings**: password, 2FA, signed-in browsers, title, secret path, port, allowlist, certificate, alert
@@ -3668,10 +3668,10 @@ up at once; a pair that does not load leaves the old one in place):
 
 Live numbers come from each tunnel's `/stats` once a second while a page is open (every 5 s with none, which
 still feeds the watchdog and the traffic totals) and reach the page as server-sent events. Unit states come from
-one `systemctl show` for every tunnel, cached 3 s and dropped on each start, stop or port change; Kharej is asked
+one `systemctl show` for every tunnel, cached 3 s and dropped on each start, stop or port change; the exit server is asked
 every 15 s while a page is open (every minute otherwise) through the unit's control socket, with no process
 started. Before 3.6.1 the panel ran three systemctl processes per tunnel every second and a 15 MB one-shot per
-Kharej question, which kept the panel and systemd near 50 % CPU each on a 1-core server. An outage
+the exit server question, which kept the panel and systemd near 50 % CPU each on a 1-core server. An outage
 is a tunnel that is enabled or running but not up; stopping a tunnel by hand is not an outage.
 
 ### Actions and jobs
@@ -3683,12 +3683,12 @@ the exit code, or `lost` when it ended without one). `KEY=VALUE` lines in a job'
 results; the page never prints a `TOKEN=` line, it offers a Show button.
 
 - **New tunnel.** "Here only, from a token" runs `wattun iran --token T --map M [--name N] [--test PRESET]
-  [--pick best|bond] --yes`. "On Kharej and here" creates the tunnel on Kharej through a paired tunnel's scepter
-  channel, then runs the same command with the token Kharej returned. The carrier list has auto, every direct
+  [--pick best|bond] --yes`. "On the exit server and here" creates the tunnel on the exit server through a paired tunnel's scepter
+  channel, then runs the same command with the token exit server returned. The carrier list has auto, every direct
   carrier (ptcp, spray, gre and ipip included), and "reverse" variants of tcp, tls, wss, ws, grpc, h2, h2c and udp:
-  Kharej then dials this server on a random free port, for paths where Iran cannot reach Kharej. The panel no longer
+  The exit server then dials this server on a random free port, for paths where the entry server cannot reach the exit server. The panel no longer
   asks fastest-or-bond: the carrier test board lets you switch to any tested carrier or bond the ones you tick
-  (`--pick` stays on the CLI). The manager's "New tunnel on Kharej and here" offers auto too (not on a reverse pair).
+  (`--pick` stays on the CLI). The manager's "New tunnel on the exit server and here" offers auto too (not on a reverse pair).
 - **Job cards.** A speed test shows a waving dot matrix while it measures, then download and upload as large
   numbers. A carrier test (new auto tunnel, or Re-test carriers) is a live board: one row per variant as the manager
   probes it, sorted by speed, with failures and their reason, then the re-measure of the best ones and the variant
@@ -3705,22 +3705,22 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   which rebuilds the variants from the tunnel's auto plan and applies them without testing again (no tuning pass;
   the engine's auto values apply). Other jobs show their last steps, the current one pulsing; the raw log is one
   click away.
-- **Auto tune** (4.0.5, every Iran tunnel) is a carrier re-test with the normal preset that takes the best row,
+- **Auto tune** (4.0.5, every entry tunnel) is a carrier re-test with the normal preset that takes the best row,
   tunes it and switches to it (`wattun auto-test NAME --yes --test normal --pick best`).
 - **Tune** (4.0.3) runs the manager's own tools as jobs, each applying its best result: *Find best anti-censorship*
-  (`wattun matrix NAME --yes`, every fake-SNI x mode x ECH combination; Iran pool carriers, not reverse), *Tune
-  Cloudflare path* (`wattun cdn-tune NAME --yes`; Iran CDN carriers with a domain), *Re-test bond legs*
+  (`wattun matrix NAME --yes`, every fake-SNI x mode x ECH combination; the entry server pool carriers, not reverse), *Tune
+  Cloudflare path* (`wattun cdn-tune NAME --yes`; the entry server CDN carriers with a domain), *Re-test bond legs*
   (`bond-retest`) and *Reset traffic* (`reset-traffic`). Route: `POST /api/tunnels/NAME/tool {op}` with op
   `acmatrix|cdntune|bondretest|resettraffic`.
-- **Move ports** (Iran, 4.0.3) moves ticked mappings to another Iran tunnel (`POST /api/tunnels/NAME/move-ports
-  {to, ports}`, CLI `wattun move-ports`). A paired target gets the missing target ports added to its Kharej
-  allowlist first (`tunnel.edit`, which restarts that Kharej unit); an unpaired one must already allow them. The
+- **Move ports** (the entry server, 4.0.3) moves ticked mappings to another entry tunnel (`POST /api/tunnels/NAME/move-ports
+  {to, ports}`, CLI `wattun move-ports`). A paired target gets the missing target ports added to its exit server
+  allowlist first (`tunnel.edit`, which restarts that exit unit); an unpaired one must already allow them. The
   source drops the ports before the target takes them (both cannot listen on one port) and gets them back if the
   target's write fails. The source keeps at least one port.
 - **System → Speed and access** (4.0.3): kernel speed boost and its undo (`boost --yes|--undo`), re-test every auto
-  tunnel now (`auto-optimize`), and the Iran-only client firewall on or off (`iran-firewall on|off`). Route:
+  tunnel now (`auto-optimize`), and Iran-only client firewall on or off (`iran-firewall on|off`). Route:
   `POST /api/server-tool {op}` with op `boost|boost-undo|optimize|fw-on|fw-off`.
-- **Change carrier** (Iran auto tunnels, 4.0.2) opens the last carrier test again, from
+- **Change carrier** (the entry server auto tunnels, 4.0.2) opens the last carrier test again, from
   `GET /api/tunnels/NAME/carriers` (`{at, preset, rows, use}`): the same table, the rows the tunnel runs on marked
   *in use*, and the same tick-and-Switch, so changing the carrier needs no new test. The manager keeps every finished
   test's rows in `NAME.atres` and the labels in use in `NAME.atuse` (both 0600 next to `NAME.yml`; a new key or a
@@ -3734,45 +3734,45 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
 - **Bonding.** A tunnel with a `+` carrier list shows a Bonding block in its drawer: the bond mode (balanced,
   active-backup, replicate; `wattun bond-mode NAME MODE`, restarts the tunnel) and every leg from `/stats` with
   its state, share of traffic and RTT, with Mute / Unmute (`wattun mute|unmute NAME PATH`, live, no restart).
-- **Kharej.** Per remote tunnel: start, stop, restart and new key. A new key restarts the tunnel on Kharej; the
-  twin tunnel here (same name and host, or the only tunnel to that host) switches to it by itself. Per Kharej
-  server: update, backup download, update status, audit log. All Kharej calls are serialized.
-- **Delete.** Deleting a tunnel here can delete its Kharej twin (same name on the paired host) too: Kharej first
-  (`tunnel.delete`), then here. On the Kharej page a remote tunnel can be deleted on its own; type its name.
-- **Pairing.** Rotate pairing (per Kharej server, full tier) asks Kharej for a new pairing credential
+- **the exit server.** Per remote tunnel: start, stop, restart and new key. A new key restarts the tunnel on the exit server; the
+  twin tunnel here (same name and host, or the only tunnel to that host) switches to it by itself. Per the exit server
+  server: update, backup download, update status, audit log. All the exit server calls are serialized.
+- **Delete.** Deleting a tunnel here can delete its exit twin (same name on the paired host) too: the exit server first
+  (`tunnel.delete`), then here. On the exit server page a remote tunnel can be deleted on its own; type its name.
+- **Pairing.** Rotate pairing (per the exit server, full tier) asks the exit server for a new pairing credential
   (`pair.rotate`, the old one works 5 more minutes), attaches every local tunnel paired with that host to it and
   restarts them. Forget pairing (per tunnel, full tier) sets `pairing: false` and restarts the tunnel: the tunnel
   keeps carrying traffic, the management channel is gone. The last-link rule applies.
 - **Quota reset.** Per port in the drawer; sets that port's usage back to zero (`/quota/reset` on the tunnel's
   metrics address).
-- **Delete** a tunnel here offers "Also delete NAME on Kharej" for a paired tunnel and, since 4.0.10, for an
-  unpaired one too when exactly one Kharej has a tunnel of the same name (the panel makes both halves under one
-  name). Before, deleting an unpaired tunnel here kept its Kharej half, and a new tunnel of that name was then
-  refused as "already used on Kharej".
-- **Ports** (4.0.11): adding a port here also adds its target port to the Kharej side's allowlist (paired
-  tunnels), as Move ports always did; before, Kharej refused the new port. On Kharej, a port edit of an auto
-  tunnel also reaches its `-r` and `-e-SHAPE` halves (hot reload, no restart): the Iran side may run on any of
-  them. Move ports and the other Kharej-side edits find the Kharej tunnel by `host.tunnel` (see `scepter.hello`),
-  not by this tunnel's name; before, a pair named `iran`/`kharej` failed with "Kharej has no tunnel iran".
+- **Delete** a tunnel here offers "Also delete NAME on the exit server" for a paired tunnel and, since 4.0.10, for an
+  unpaired one too when exactly one exit server has a tunnel of the same name (the panel makes both halves under one
+  name). Before, deleting an unpaired tunnel here kept its exit half, and a new tunnel of that name was then
+  refused as "already used on the exit server".
+- **Ports** (4.0.11): adding a port here also adds its target port to the exit side's allowlist (paired
+  tunnels), as Move ports always did; before, the exit server refused the new port. On the exit server, a port edit of an auto
+  tunnel also reaches its `-r` and `-e-SHAPE` halves (hot reload, no restart): the entry side may run on any of
+  them. Move ports and the other exit-side edits find the exit tunnel by `host.tunnel` (see `scepter.hello`),
+  not by this tunnel's name; before, a pair named `iran`/`kharej` failed with "the exit server has no tunnel iran".
 - **Auto tune** (4.0.11) keeps the carrier and runs `wattun tune-live NAME`: the carrier's tuning values
   (`sessions`, `conns`, the same lists the carrier test tunes with) are tried one by one on the live tunnel,
   measured with an 8 MB speed test each way, and a value is kept only when it is over 10 % faster. A reverse
-  tunnel's `conns` is set on Kharej through the pairing. Each try restarts the tunnel. Before 4.0.11 Auto tune
+  tunnel's `conns` is set on the exit server through the pairing. Each try restarts the tunnel. Before 4.0.11 Auto tune
   re-tested every carrier.
-- **Re-test carriers works on every Iran tunnel** (4.1.1). An auto tunnel (`NAME.auto`) tests against its own
+- **Re-test carriers works on every entry tunnel** (4.1.1). An auto tunnel (`NAME.auto`) tests against its own
   plan. A tunnel made with one fixed carrier (e.g. a hand-made reverse `ws`) is tested through its pairing:
-  Kharej makes a second, auto tunnel `TWIN-autoN` with the same ports (`tunnel.create` carrier `auto`, Kharej
+  The exit server makes a second, auto tunnel `TWIN-autoN` with the same ports (`tunnel.create` carrier `auto`, exit server
   3.6.1+) and the normal test runs against its plan; the live tunnel is untouched meanwhile. A pick moves the
   tunnel onto it: the new key goes into `NAME.key` (a shared key file such as `/etc/icmpx/wat.key` is never
-  written), the variant is applied with a verified link, and on success `NAME.auto` is saved and the old Kharej
+  written), the variant is applied with a verified link, and on success `NAME.auto` is saved and the old exit server
   half is deleted. A dead link restores the old config and key and deletes the test tunnel; no pick deletes it
   too. Afterwards the tunnel is an ordinary auto tunnel (Change carrier, later re-tests). An unpaired fixed
-  tunnel is refused with the reason: only the pairing can ask Kharej to open carriers. (4.0.11 hid the re-test on
+  tunnel is refused with the reason: only the pairing can ask the exit server to open carriers. (4.0.11 hid the re-test on
   these tunnels instead.)
-- **Edits of a self-paired tunnel go through another pairing** (4.1.1). Kharej never edits, restarts or deletes
-  the unit the pairing channel rides on, so a tunnel paired over its own unit (rws1) had every Kharej-side edit
-  (ports, settings, carrier) refused. When Kharej answers that refusal, Iran resends the call through another
-  running pairing to the same Kharej (a link or another paired tunnel); with none, the refusal stands.
+- **Edits of a self-paired tunnel go through another pairing** (4.1.1). The exit server never edits, restarts or deletes
+  the unit the pairing channel rides on, so a tunnel paired over its own unit (rws1) had every exit-side edit
+  (ports, settings, carrier) refused. When the exit server answers that refusal, the entry server resends the call through another
+  running pairing to the same exit server (a link or another paired tunnel); with none, the refusal stands.
 - During a re-test the carrier the tunnel runs on is
   measured through the running tunnel (4.0.11); before, a reverse tunnel's own carrier read "in use by this
   tunnel" as a failed row. A carrier whose speed test moves under 0.5 MB/s gives up after 2 s per MB (15 s at
@@ -3788,18 +3788,18 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
 - **Rename** (4.0.11, `wattun rename OLD NEW`): stops the tunnel and its helper units, moves every file named
   after them (config, key, token, auto plan, counters), fixes the paths inside the configs and starts them under
   the new name. The other server keeps its own name.
-- **New tunnel on Kharej and here** undoes itself when it fails after Kharej made its half (4.0.10): this side is
-  deleted if it was written, and the tunnel is deleted on Kharej, so the same name can be tried again.
+- **New tunnel on the exit server and here** undoes itself when it fails after the exit server made its half (4.0.10): this side is
+  deleted if it was written, and the tunnel is deleted on the exit server, so the same name can be tried again.
 - **Update here** runs `wattun update` as a job and restarts the panel; the page waits and reconnects.
   **Check for updates** (4.0.9, in place of the Roll back button) asks GitHub now instead of waiting for the
   6-hourly check (`POST /api/update-check`, answers `{latest, here}`). **Update all** runs the same fresh check
-  before it starts. The newest version known is the newest of GitHub's answer and every Kharej's version, so a
-  Kharej that already updated itself marks this server behind even when GitHub is slow from Iran. Before 4.0.9 the
+  before it starts. The newest version known is the newest of GitHub's answer and every exit server's version, so a
+  the exit server that already updated itself marks this server behind even when GitHub is slow from the entry server. Before 4.0.9 the
   panel kept the release it saw at start-up for 6 hours, and Update all then said "already on" the old version.
   Rolling back stays in the manager (Settings), `wattun rollback` and `POST /api/rollback`.
 - **Backup downloads** can be encrypted: give a passphrase (10 characters or more) and the file comes as `.wbk`
   (`WATBK1` header, scrypt N=32768 r=8 p=1, XChaCha20-Poly1305). The passphrase is stored nowhere. Without one the
-  `.tar.gz` comes as it is. Kharej backups work the same way.
+  `.tar.gz` comes as it is. The exit server backups work the same way.
 - **Restore** takes a `.tar.gz` or `.wbk` made by the panel or the manager (8 MB at most; a `.wbk` asks for its
   passphrase). The archive must hold exactly one top folder named like the config directory and no absolute
   paths, `..` or links. First the panel shows a preview: each file new, changed, the same, or "key changes", a
@@ -3810,10 +3810,10 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
 
 Checked every 5 seconds: a tunnel down for 30 s, a tunnel systemd restarted 3 or more times within 5 minutes (a
 crash loop, which the down alert misses because the unit is up for a moment between crashes; 4.0.1, from
-`NRestarts`), loss above `alert-loss` for 5 minutes, a Kharej server
+`NRestarts`), loss above `alert-loss` for 5 minutes, an exit server
 unreachable for 2 minutes, disk or RAM above the threshold, the panel certificate expiring within 14 days, and 10
 failed sign-ins within 10 minutes. Once a minute it also raises: a port at 90% of its quota or over it, a new
-release for this server or a Kharej server (checked every 6 hours against GitHub's latest release), and a
+release for this server or an exit server (checked every 6 hours against GitHub's latest release), and a
 scheduled speed test under half the median of the previous five scheduled runs of that tunnel. The certificate
 alert fires at 14 days, or at a sixth of the lifetime for short-lived certificates. Active alerts show on the overview headline and on System; cleared ones go to
 `alerts.jsonl`. With browser notifications on, a new alert also pops up (browsers allow this only once they trust
@@ -3822,7 +3822,7 @@ the certificate). Once a minute the scheduler runs the speed tests (`speedtest-e
 
 ### Write lock
 
-The panel, the Go manager, the bash manager and the scepter on Kharej can all change the same files. Each takes
+The panel, the Go manager, the bash manager and the scepter on the exit server can all change the same files. Each takes
 `flock` on `$RUN/write.lock` (10 s timeout) around the final rename of a config, around enable/disable, and in the
 bash manager's `wmv`. A change that cannot get the lock fails with "another change is being saved, try again"
 instead of overwriting the other one.
@@ -3832,7 +3832,7 @@ instead of overwriting the other one.
 `wattun-manager heal` (and the Go manager's heal) restarts the panel unit when `panel.conf` exists and the unit is
 in the failed state.
 
-On Kharej it also removes orphaned shaped helpers (4.1.2): a `NAME-e-SHAPE` unit whose `.autoext` names a parent
+On the exit server it also removes orphaned shaped helpers (4.1.2): a `NAME-e-SHAPE` unit whose `.autoext` names a parent
 that has no `NAME.yml` any more is stopped, disabled and deleted (`removing NAME-e-SHAPE: its auto tunnel NAME is
 gone` in the journal). Before 4.1.2 `tunnel.delete` left an auto tunnel's helpers running, so a panel create that
 was rolled back left up to 15 of them behind. Since 4.1.2 `tunnel.delete` also stops and moves aside `NAME-r` and
@@ -3842,7 +3842,7 @@ the helpers whose `.autoext` names NAME.
 
 A restart cuts every connection. WatTunnel avoids restarts on a live system.
 
-- **Two clients, one key.** Each client session has its own random id and key, so two Iran instances (slots) can run
+- **Two clients, one key.** Each client session has its own random id and key, so two the entry server instances (slots) can run
   side by side against the same server.
 - **Port changes need no restart.** The server re-reads its `ports:` list or `allow-file`. The client re-reads
   `ports:`.
@@ -3857,16 +3857,16 @@ A restart cuts every connection. WatTunnel avoids restarts on a live system.
 | Symptom | Cause and fix |
 |---|---|
 | Where to start | `wattun test NAME`, then `systemctl status wattun@NAME` and `journalctl -u wattun@NAME -f`. |
-| `DISCONNECTED`, or the log says `no reply from the server` | Different key or carrier on the two sides: paste the token again on Iran. For ICMP, check that Iran can ping Kharej, and run the doctor. |
+| `DISCONNECTED`, or the log says `no reply from the server` | Different key or carrier on the two sides: paste the token again on the entry server. For ICMP, check that entry server can ping the exit server, and run the doctor. |
 | Works some days only | The route is filtered on the bad days. Keep auto-heal on and a second tunnel with another carrier as a backup. |
-| CDN tunnel works from some Iran servers or networks but not others | The Kharej address on Iran is a plain IP, so traffic is not going through Cloudflare. Use your Cloudflare domain (orange cloud) or run `wattun cdn-tune NAME`, and check the SNI is spelled exactly like the domain. |
+| CDN tunnel works from some entry servers or networks but not others | The exit address on the entry server is a plain IP, so traffic is not going through Cloudflare. Use your Cloudflare domain (orange cloud) or run `wattun cdn-tune NAME`, and check the SNI is spelled exactly like the domain. |
 | A CDN tunnel connects and then stalls | Run `wattun cdn-tune NAME full`. |
-| Users get EOF or "connection closed" under load while the link is up | The public listeners hit their cap: `max-conns` (default 4096 in total) or 1024 per source IP. Behind a CDN (Arvan, Cloudflare) all users arrive from a few edge IPs, so the per-IP cap is reached first. Since 3.6.0 the journal says `refusing connections: cap reached (...)` and the doctor shows the refused count. Raise it with `max-conns: 16384` in the Iran config and restart. |
-| Auto test: every type fails on an existing tunnel, but the running tunnel works | Kharej's test carriers moved to new ports (a token rebuilt on Kharej after an update from 3.3.3-3.3.7). Show the token on Kharej (`t`) and paste it on Iran (`t`), then test again. Since 3.6.0 the test says so itself. |
-| Auto test: a reverse type says `port N busy here` | Kharej picked a reverse port that something on this Iran server uses. Stop that service or make a new token on Kharej (new random ports). |
-| Connected, but users can't open sites | Nothing listens on Kharej's `127.0.0.1:PORT`. Since 3.3.6 a TCP service bound to `[::1]` only is reached too (the server tries `[::1]:PORT` once when `127.0.0.1` refuses); UDP targets must still listen on `127.0.0.1`, because a connected UDP socket cannot tell that nothing listens. |
+| Users get EOF or "connection closed" under load while the link is up | The public listeners hit their cap: `max-conns` (default 4096 in total) or 1024 per source IP. Behind a CDN (Arvan, Cloudflare) all users arrive from a few edge IPs, so the per-IP cap is reached first. Since 3.6.0 the journal says `refusing connections: cap reached (...)` and the doctor shows the refused count. Raise it with `max-conns: 16384` in the entry config and restart. |
+| Auto test: every type fails on an existing tunnel, but the running tunnel works | the exit server's test carriers moved to new ports (a token rebuilt on the exit server after an update from 3.3.3-3.3.7). Show the token on the exit server (`t`) and paste it on the entry server (`t`), then test again. Since 3.6.0 the test says so itself. |
+| Auto test: a reverse type says `port N busy here` | the exit server picked a reverse port that something on this entry server uses. Stop that service or make a new token on the exit server (new random ports). |
+| Connected, but users can't open sites | Nothing listens on the exit server's `127.0.0.1:PORT`. Since 3.3.6 a TCP service bound to `[::1]` only is reached too (the server tries `[::1]:PORT` once when `127.0.0.1` refuses); UDP targets must still listen on `127.0.0.1`, because a connected UDP socket cannot tell that nothing listens. |
 | `alive: false` on both ends, no errors | Wrong key, or the carrier is filtered. Compare the key files (`sha256sum`). Try `ping` between the servers: ICMP must pass. |
-| Iran cannot ping Kharej, Kharej can ping Iran (often one day on, one day off) | A one-way block on Iran's own pings. Use `reverse: true` on both ends with `icmp` (see Reverse ICMP). |
+| the entry server cannot ping the exit server, the exit server can ping the entry server (often one day on, one day off) | A one-way block on the entry server's own pings. Use `reverse: true` on both ends with `icmp` (see Reverse ICMP). |
 | ICMP works with small pings but the tunnel stalls | MTU. Go back to the default 640 on both ends, then test larger sizes with `ping -M do -s SIZE <peer>` before raising `mtu` again. |
 | tcp, tls, ws never connect | That carrier is filtered on this path. Check with `nc -vz HOST PORT` from the client. On a path where only ping passes tCP and UDP are cut: use `icmp`. |
 | tcp pool connects, then drops after a few packets | A middlebox cuts long TCP flows. Try `tls`, `wss` or `grpc`, or `reverse`. |
@@ -3876,7 +3876,7 @@ A restart cuts every connection. WatTunnel avoids restarts on a live system.
 | `restart needed for KEY` in the log | You changed a key other than `ports:`. Only `ports:` is hot-reloaded. Do a handover. |
 | Config does not apply | A parse error keeps the old config. The log says `config FILE: line N: ...`. |
 | WireGuard (or another UDP VPN) connects, small apps like Telegram work, web pages do not | Its packets are bigger than one tunnel packet. Update both ends to 2.5.0 (big datagrams are split), or set `MTU = 1280` in WireGuard (udp carrier, or icmp with `mtu: 1400`). `dgram_dropped_size` in `/stats` rising confirms it. |
-| Slow, high CPU on Iran | Two cores saturate under many processes. Run one instance, not one per port. Check `retrans` and `send_errors` in `/stats`. Lower `max-mbps` only if the link is rate limited. |
+| Slow, high CPU on the entry server | Two cores saturate under many processes. Run one instance, not one per port. Check `retrans` and `send_errors` in `/stats`. Lower `max-mbps` only if the link is rate limited. |
 | Time or clocks | Authentication does not compare clocks. A server restart starts its packet numbers from the current time so a nonce is never reused, so keep NTP on and never set a server clock back. |
 | Foreign traffic on the listener | Expected. Strangers' packets fail authentication and are dropped. On a direct carrier you can also refuse them by source address with `allow-clients` (see "Client allowlist"). |
 | `-allow-clients` rejects a client that should pass | The tunnel log names the source (`client IP is not in -allow-clients`). Check the list/CIDR, the address family, and the carrier: behind a CDN the source is the proxy edge, and the program now refuses that combination at startup; with `reverse` the list is ignored. The check is admission only, so an already-connected session is not cut. |
@@ -3906,7 +3906,7 @@ A restart cuts every connection. WatTunnel avoids restarts on a live system.
   cannot be decrypted even if the key file leaks later. The first RTT or so of a session is still PSK-only — that is
   the window a passive recorder could use. An older peer that never answers gets offers forever, about one a second:
   every 10 s the client re-arms with fresh keys, so an exchange whose replies were lost completes once the path
-  recovers. If a switched client hears nothing for 4 s while it keeps sending (the Kharej process
+  recovers. If a switched client hears nothing for 4 s while it keeps sending (the exit server process
   restarted: its new process cannot open the fresh key, so it could never authenticate the client),
   for the next 10 s it sends a lone PSK-sealed offer about once a second and accepts PSK-key packets,
   so the restarted server re-authenticates the session, sends its boot frame, and a full re-exchange
@@ -3962,8 +3962,8 @@ allows embedding it in an app and self-hosting it, not a copy in a public reposi
 Fontshare, checks its sha256 and puts it in the gitignored `cmd/wattun/panel/web/fonts/`, which the binary embeds. If
 the download fails or the file changed upstream, the build still succeeds and the panel uses system fonts.
 
-`cmd/wprobe` is the standalone ICMP path prober for the Iran ⇄ Kharej route: server mode on Kharej, client on
-Iran; it measures the reply ratio and loss against rate, packet size and ICMP identifier count. It is not part of the
+`cmd/wprobe` is the standalone ICMP path prober for the entry server ⇄ the exit server route: server mode on the exit server, client on
+the entry server; it measures the reply ratio and loss against rate, packet size and ICMP identifier count. It is not part of the
 tunnel, ships in `dist/` as `wattun-wprobe-<os>-<arch>`, and needs Linux + CAP_NET_RAW (root), like the `icmp` carrier.
 
 ## Release history
@@ -3971,36 +3971,36 @@ tunnel, ships in `dist/` as `wattun-wprobe-<os>-<arch>`, and needs Linux + CAP_N
 Update **both** servers for every release, unless an entry says otherwise. Versions 2.4.9 to 2.4.16 were steps
 toward one fix for CDN tunnels that got slower over time. If you are on any of them, go straight to 2.4.17 or later.
 
-- **4.0.0: auto-link, the web panel, carrier-test control.** Update both ends for auto-link; the rest works in any order. 3.5.x and 3.6.x were never tagged, so everything this document marks 3.5.0, 3.6.0 or 3.6.1 (Scepter pairing, the web panel, the pairing token) first ships in 4.0.0. (1) A tunnel whose token has no field 10 (every tunnel made before 3.5) pairs as `pair=full` from its PSK, so updating both servers links Kharej with no token to paste; the first Iran's claim binds it, `pairing: false` opts out. See "Auto-link: old tunnels pair by themselves (4.0.0)". (2) The web panel (`wattun panel on`, since 3.6.0) gains Skip and End test on the carrier test, shows the chosen preset and the carrier being tested, and runs the reverse-only preset it was given. (3) Iran's `.pairing.claims` is append-only, and a refused hello says another Iran manages that Kharej. (4) The installer's upgrade card from before 3.6.0 says "update the other end" instead of "paste the token".
-- **3.4.2: `wattun` opens the bash manager again.** Manager only; the wire format is unchanged. In 3.4.1 the Go manager's New tunnel → auto on Kharej read `/dev/urandom` to its end and the kernel killed it for memory (no token, nothing written), and on Iran it refused auto tokens. The Go manager is back to an opt-in preview (`WAT_GO_MGR=1 wattun`) with the key bug fixed, menu rows showing their number, and 256 colours over SSH. Details: `docs/release-notes/v3.4.2.md`.
+- **4.0.0: auto-link, the web panel, carrier-test control.** Update both ends for auto-link; the rest works in any order. 3.5.x and 3.6.x were never tagged, so everything this document marks 3.5.0, 3.6.0 or 3.6.1 (Scepter pairing, the web panel, the pairing token) first ships in 4.0.0. (1) A tunnel whose token has no field 10 (every tunnel made before 3.5) pairs as `pair=full` from its PSK, so updating both servers links the exit server with no token to paste; the first entry server's claim binds it, `pairing: false` opts out. See "Auto-link: old tunnels pair by themselves (4.0.0)". (2) The web panel (`wattun panel on`, since 3.6.0) gains Skip and End test on the carrier test, shows the chosen preset and the carrier being tested, and runs the reverse-only preset it was given. (3) the entry server's `.pairing.claims` is append-only, and a refused hello says another entry server manages that exit server. (4) The installer's upgrade card from before 3.6.0 says "update the other end" instead of "paste the token".
+- **3.4.2: `wattun` opens the bash manager again.** Manager only; the wire format is unchanged. In 3.4.1 the Go manager's New tunnel → auto on the exit server read `/dev/urandom` to its end and the kernel killed it for memory (no token, nothing written), and on the entry server it refused auto tokens. The Go manager is back to an opt-in preview (`WAT_GO_MGR=1 wattun`) with the key bug fixed, menu rows showing their number, and 256 colours over SSH. Details: `docs/release-notes/v3.4.2.md`.
 - **3.4.1: the `wattun` command opens the Go manager.** Manager only on the engine side: the wire format is unchanged, so updating one end is fine. `wattun` with no flags now runs the manager built into the binary instead of handing over to the bash `wattun-manager`; `WAT_BASH_MGR=1 wattun` opens the bash one. Details: `docs/release-notes/v3.4.1.md`.
 - **3.4.0: `udp-hop`, the token repaste notice, and everything from the unpublished 3.3.8 and 3.3.9.** Update both ends; old and new peers interoperate. 3.3.8 and 3.3.9 were never tagged, so a feature this document marks "3.3.8" or "3.3.9" first ships in 3.4.0. Details: `docs/release-notes/v3.4.0.md`.
-  - **Source-port hopping (`udp-hop`, Wraith).** The udp client sends from a new source port every N to 1.5N packets, for routes that cut each flow after ~30 packets (iran2: a fixed flow dies at ~30, rotating ports passed 99.7 %; udp-hop 12 uploaded 8.9-10.4 MB/s where plain udp died). Any udp server connects; a 3.4.0 server also detects the hopping and paces its downlink for the RTT spread. The Iran auto test adds a `udp hop` row.
-  - **Repaste notice.** When Kharej rebuilds an auto token that a 3.3.3-3.3.7 finalize deleted, the carriers move to new ports; Kharej's dashboard and tunnel page say to paste the new token on Iran until it is shown (`t`).
+  - **Source-port hopping (`udp-hop`, Wraith).** The udp client sends from a new source port every N to 1.5N packets, for routes that cut each flow after ~30 packets (iran2: a fixed flow dies at ~30, rotating ports passed 99.7 %; udp-hop 12 uploaded 8.9-10.4 MB/s where plain udp died). Any udp server connects; a 3.4.0 server also detects the hopping and paces its downlink for the RTT spread. The entry server auto test adds a `udp hop` row.
+  - **Repaste notice.** When the exit server rebuilds an auto token that a 3.3.3-3.3.7 finalize deleted, the carriers move to new ports; the exit server's dashboard and tunnel page say to paste the new token on the entry server until it is shown (`t`).
 - **3.3.9 (unpublished, shipped in 3.4.0): security seals, the emergency-token round trip fixed, directional bond legs, `-mtu-adapt`, and `wattun mute`/`unmute`.** Old peers interoperate: the only new frame (`frEndpoint`, 0x0e) rides last in a packet and is ignored by older peers, and a mixed pair just keeps both directions on its ordinary legs.
   - **Security seals.** `-no-pq` is now a classic-curve allowlist (future post-quantum groups cannot bloat the ClientHello again); the automatic masked→plain header downgrade is removed (`-legacy-mask-flip` restores it for pre-3.0 peers — a filter that dropped packets for ~3 s used to expose the header); `-probe-guard` makes the ws/wss/h2/h2c/grpc tunnel answer only token-carrying requests (an active prober gets the decoy/nginx pages, never a real 101/200); `udp-dns-edns` makes the udp-dns frames structurally complete DNS (EDNS0 OPT, real TXT answers echoing the query's id and question); `ntp-direct` and `srtp-direct` frames are protocol-valid (stratum 2, NTP-epoch timestamps with originate echo and an NTS-cookie extension field; directional SSRCs and a wrapping RTP clock); the `tls` carrier resumes sessions instead of a full ECDHE per reconnect.
-  - **Emergency-token round trip fixed (M1).** `arm-blackout` finalized a multi-carrier bond but the printed token still described the pre-arming single carrier; `refresh_token` now regenerates the token from the finalized config (carrier list, one endpoint per leg, path), bond tokens carry one endpoint per leg, and the Iran import writes `peer-<carrier>:` per leg. Proven by a sandbox case: export → import into an empty config reproduces the finalized server state exactly.
+  - **Emergency-token round trip fixed (M1).** `arm-blackout` finalized a multi-carrier bond but the printed token still described the pre-arming single carrier; `refresh_token` now regenerates the token from the finalized config (carrier list, one endpoint per leg, path), bond tokens carry one endpoint per leg, and the entry server import writes `peer-<carrier>:` per leg. Proven by a sandbox case: export → import into an empty config reproduces the finalized server state exactly.
   - **Directional bond legs (`:up`/`:down`).** A bond leg may carry one direction only (`carrier: tcp:up+udp:down`); the server learns a client's `:down` udp leg from the new `frEndpoint` frame (leg index + bound port; the IP always comes from the authenticated packet source, never the wire). Each carrier appears at most once per bond; both ends need 3.3.9, a mixed pair degrades to bidirectional legs with the uplink intact.
   - **`-mtu-adapt` (per end, off by default).** 8 consecutive lost packets beyond 512 B clamp that path's payload to 640 B for 30 s (re-fires while the signature persists; any ack resets it). No wire signal — single-ended, invisible to the peer, safe with mixed versions. Models the measured size-selective loss signature.
   - **`wattun mute NAME PATH` / `wattun unmute NAME PATH`.** Take one bonded leg out of service by hand (or put it back) over the running tunnel's metrics endpoint, without a restart; `/stats` shows `muted` so an override is distinguishable from a dead leg.
   - **Manager:** suffixed legs validate and round-trip through tokens/configs, `carrier_min_ver` gates them to 3.3.9, `mute`/`unmute` work without root, and `MGR_VERSION` is 2026111901. Details: `docs/release-notes/v3.4.0.md`.
-- **3.3.8 (unpublished, shipped in 3.4.0): faster bonded tunnels, always-open unified Kharej Auto tunnels, random open port selection, `/unslop` TUI overhaul, signed offline Iran bundles, IPv6 manager support, and security/reliability fixes.** The wire format is unchanged, so old and new peers work together.
+- **3.3.8 (unpublished, shipped in 3.4.0): faster bonded tunnels, always-open unified the exit server Auto tunnels, random open port selection, `/unslop` TUI overhaul, signed offline the entry server bundles, IPv6 manager support, and security/reliability fixes.** The wire format is unchanged, so old and new peers work together.
   - **Engine & tools:** bonded sessions keep late-ACK window immunity and full receive-window headroom, forward `Backlogged()`/`ConnDeaths()`, clamp `takeDgrams`/frames to `NextPath` `pathMTU`, propagate `Profile.NoDirect` through `mergeProfiles()` and `TCPPoolClient.Clone()` (4 KB on CDN HTTP carriers, 16 KB on `tcp`/`tls`/reverse pools), track `pathMinRTT` separately from `srtt` for multi-RTT `cwnd`/`probeRTT`, pace mixed bonds safely without clamping non-ICMP bonds to 16 MB/s, keep `SetKeepSlow(true)` on bonded pools, and award SWRR credit fairly. Hardened `cmd/wprobe` against unauthenticated ICMP amplification (`k <= 8`, payload cap), rejected malformed `-allow-ports` and `/udp`-only fallbacks to `1-65535`, isolated untrusted reverse-pool connections before auth, validated `parseSize` and quota period rolls, scaled `alive()` with `-ping-every`, and fixed `AF_PACKET` close races and IPv6 `udpBatch`/`ProbeFakeMode`.
-  - **Manager, installer & TUI:** Kharej Auto tunnels stay one unified entry (`NAME`, hiding `NAME-r` and `NAME-e-*` and aggregating stats/traffic/controls) with all planned carriers kept open automatically in the background (removing `auto-narrow`/`auto-prune`/`auto-finalize`, manual `[o]`/`[c]`/`[u]` toggles, and the interactive `--extended` prompt; 3.3.3–3.3.7 narrowed/finalized tunnels reopen automatically); `wattun-manager` picks verified-free random open ports (`10000..32767`, or non-443/80 Cloudflare ports when `--cdn-domain` is set, plus random ports in `arm-blackout`); `install.sh` and `wattun-manager` received the `/unslop` TUI overhaul; `wattun bundle` + `wattun update --from` + Settings → `p` + `install.sh` interactive recovery provide RSA-verified offline/proxy updates; `c`/`b` support custom reverse bonds; Iran port editor warns on unencrypted panel inbounds; and IPv6 addresses work across wizards, tokens, companions, and validators. Details: `docs/release-notes/v3.4.0.md`.
+  - **Manager, installer & TUI:** the exit server Auto tunnels stay one unified entry (`NAME`, hiding `NAME-r` and `NAME-e-*` and aggregating stats/traffic/controls) with all planned carriers kept open automatically in the background (removing `auto-narrow`/`auto-prune`/`auto-finalize`, manual `[o]`/`[c]`/`[u]` toggles, and the interactive `--extended` prompt; 3.3.3–3.3.7 narrowed/finalized tunnels reopen automatically); `wattun-manager` picks verified-free random open ports (`10000..32767`, or non-443/80 Cloudflare ports when `--cdn-domain` is set, plus random ports in `arm-blackout`); `install.sh` and `wattun-manager` received the `/unslop` TUI overhaul; `wattun bundle` + `wattun update --from` + Settings → `p` + `install.sh` interactive recovery provide RSA-verified offline/proxy updates; `c`/`b` support custom reverse bonds; the entry port editor warns on unencrypted panel inbounds; and IPv6 addresses work across wizards, tokens, companions, and validators. Details: `docs/release-notes/v3.4.0.md`.
 - **3.3.7 (with 3.3.5–3.3.6): encryption outside the session lock, scheduled quota resets (`day`/`week`/`month`), `-decoy`, `[::1]` fallback, 128 server sessions, and token QR codes.** Details: `docs/release-notes/v3.3.7.md`.
 - **3.3.4: kernel boost by default, per-IP cap 1024.** The wire format is unchanged, so old and new peers work together.
   The installer and `wattun update` apply `boost` (bbr, `fq`, 64 MB buffers) unless the server is a container or opted out,
   and `boost` moves the live interface onto `fq`. The public listeners allow 1024 connections per source IP instead of 256.
   Details: `docs/release-notes/v3.3.4.md`.
-- **3.3.3: Iran's pick becomes the tunnel (manager only).** The engine and wire format are unchanged, so old and new
-  peers work together. Once Iran's pick is stable, the side it uses is kept as the tunnel and every test listener is
-  deleted; deleting an auto tunnel never deletes the side Iran is connected through; the port check reads
+- **3.3.3: the entry server's pick becomes the tunnel (manager only).** The engine and wire format are unchanged, so old and new
+  peers work together. Once the entry server's pick is stable, the side it uses is kept as the tunnel and every test listener is
+  deleted; deleting an auto tunnel never deletes the side entry server is connected through; the port check reads
   `listen-<carrier>:` lines. Details: `docs/release-notes/v3.3.3.md`.
 - **3.3.2: carriers switch on the main menu (manager only).** The engine and wire format are unchanged, so old and new
-  peers work together. The Kharej main menu shows each auto tunnel's carriers as open or closed, and key `c` switches
+  peers work together. The exit server main menu shows each auto tunnel's carriers as open or closed, and key `c` switches
   them. Details: `docs/release-notes/v3.3.2.md`.
 - **3.3.1: real tunnel status and full automatic cleanup (manager only).** The engine and wire format are unchanged, so
-  old and new peers work together. An auto Kharej now reports its two units as one tunnel (`up`, `standby`, `unknown`,
+  old and new peers work together. An auto exit server now reports its two units as one tunnel (`up`, `standby`, `unknown`,
   `partial`), the cleanup closes everything unused on both sides after 5 minutes, and reverse tuning allows 45 s for the
   link. Details: `docs/release-notes/v3.3.1.md`.
 - **3.3.0: full-speed auto mode, safer automatic cleanup, client allowlist, 13 shaped carriers.** Update both ends
@@ -4021,10 +4021,10 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
   `-state-save` move the quota/totals state files; the shipped unit now creates `/run/wattun`
   (`RuntimeDirectory=wattun`, mode 0700, `RuntimeDirectoryPreserve=yes`, `ReadWritePaths=/etc/wattun /run/wattun`), so
   the documented tmpfs path actually works and counters survive a service restart (they are still lost on reboot).
-  (5) Auto Kharej cleanup: after Iran's pick has been stable for `autoprune` minutes (default 5 since manager
+  (5) Auto the exit server cleanup: after the entry server's pick has been stable for `autoprune` minutes (default 5 since manager
   2026110601) the heal pass closes everything unused on both sides, a bond's live legs included in what stays
   (`autoprune-direct=0` in `.manager.conf` limits it to the reverse side). The auto wizard, `auto-ip` and the next
-  manager run install the heal timer on a Kharej-only server; if no open carrier works for 3 checks the full token
+  manager run install the heal timer on an exit server-only server; if no open carrier works for 3 checks the full token
   plan is reopened (`autowiden`, default 10 minutes, 0 = off). Bond auto-retest is a bond-only setting, default off
   (`bond-retest NAME`). (6) Server-side `-allow-clients` / `-allow-clients-file` restrict holders of the PSK/token to
   the listed addresses/prefixes (direct carriers; the file must be under `/etc/wattun`; a CDN carrier or `-sni` is now
@@ -4046,8 +4046,8 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
   audit: the shaped raw carriers check direction and install a BPF filter (a host no longer accepts its own looped
   proto-41/50/97/115 frames), NaN/Inf are rejected by the new float flags, and CI gained an arm64 test job, a
   benchmark regression gate and the new shaping/noise/FEC/allowlist tests in the race subset. (10) Auto now tests
-  `gre`/`ipip` by default; an opt-in Kharej `--extended` (both ends 3.3.0) also tests the 13 shaped carriers through
-  one hidden single-carrier unit per shape (raw tier Linux+root and cloud protocols 41/50/97/115; old Iran ignores
+  `gre`/`ipip` by default; an opt-in the exit server `--extended` (both ends 3.3.0) also tests the 13 shaped carriers through
+  one hidden single-carrier unit per shape (raw tier Linux+root and cloud protocols 41/50/97/115; old the entry server ignores
   them and the default prune closes unused listeners). See "Auto mode", "Shaped carriers (3.3.0)", "Stream padding
   and idle noise (3.3.0)" and "Client allowlist".
 - **3.2.1: audit hardening.** Any order of updating works (no wire change). (1) The pool listener reaps connections it never used and caps connections per source address, so an unauthenticated peer can no longer hold every pool slot. (2) An out-of-range peer-reported ACK delay is clamped instead of overflowing the loss timer. (3) The client clears its replay window when the server restarts with a clock behind the previous run, so the tunnel recovers without restarting the client; keep NTP on. (4) The metrics server refuses state-changing cross-site requests. (5) A flag-run server with no allowlist logs a warning (the default is unchanged). (6) `/stats` has flat `rtt_ms`/`streams_total` aliases so a grepped value is not a per-carrier one. (7) The dead "emergency revive" engine is removed. (8) CI, the tag/version gate, the mandatory `openssl`/signature check in `install.sh`, and shipping `cmd/wprobe` in `dist/`. See "3.2.1: audit hardening".
@@ -4056,14 +4056,14 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
 - **3.1.1: machine-bound counters, bonded matrix, signed manager.** Any order of updating works. (1) Lifetime traffic totals are bound to the machine that wrote them, so a config copied to a new VPS starts from zero; `wattun-manager reset-traffic NAME` zeroes them on purpose and deleting a tunnel removes its counters and quota files. (2) The anti-censor matrix tests bonds leg by leg, offers only modes the installed binary supports, adds `paws`, and re-measures the top 3 at 20 MB. (3) The manager is shipped in the signed release checksums and verified by `install.sh`. (4) The server ages sessions by authenticated packets only; a captured packet can no longer revive or reopen one. (5) `-sessions` clones keep the `tcp-mimic` hello; each UDP flow pins its session; `-ping-every` is validated and liveness scales with it. See "3.1.1: authenticated session aging".
 - **3.1.0: defaults follow the host, two bug fixes.** Update both ends for the first fix (the server hang), any order for the rest. (1) Connections, sessions, window cap and socket low-water mark are chosen from the CPU count and RAM (cgroup limits included): `-conns` and `-sessions` default to 0 = auto, new `-win-max`. (2) The server's receive loop could block for good after the first speed test. (3) Bonded sessions no longer pin bulk streams to a lane that does not exist. See "3.1.0: host-aware defaults".
 - **3.0.2: reverse tunnels recycle connections, auto test presets.** Update both ends. (1) `pool-rotate` / `pool-rotate-bytes` now work on the dialing server of a `reverse` tunnel; the manager writes `pool-rotate: 30m` into new reverse pool tunnels (add it by hand to existing ones). (2) The manager's auto test asks for *normal* or *anti-censor* (every desync mode, SNI, TLS fragment, fingerprint and ECH variant) with skip / stop keys. (3) `fake-mode: paws`, `tls-frag: -1`, the nginx web face, a throwaway TLS certificate, h2/grpc receive window 8 MB, `wattun-manager iran-firewall`. See "3.0.2: probing resistance and the PAWS marker".
-- **3.0.1: no fixed strings in `ws`/`wss`/`h2`/`grpc` tunnels.** Any order of updating works; an existing tunnel keeps its path until you change it on both ends. (1) The manager gives every new `ws`, `wss`, `h2`, `h2c` or `grpc` tunnel (the auto tunnel too) its own URL path, `/api/` plus 12 random hex digits, instead of the `/wat` every install used: a filter could match `GET /wat` with `Upgrade: websocket` on a plain `ws` tunnel as the signature of this tool. The path travels in the token, so Iran follows by itself. To change a running tunnel set the same `path:` on both ends and restart. (2) The `ws` upgrade request now has a browser's header set in a browser's order (`User-Agent`, `Origin`, `Pragma`, `Cache-Control`, `Accept-Encoding`, `Accept-Language`); before it had no `User-Agent` at all. A header you give with `header:` replaces the default of the same name. Both only matter where the request is visible in plain text (`ws`), or where the path is read after the TLS layer (never by a passive filter). For `tls`, `wss`, `h2` and `grpc` the ClientHello is still the Go library's unless you set `fp: chrome` (or `firefox`, `random`): do that on any route that blocks the server's IP after some minutes.
+- **3.0.1: no fixed strings in `ws`/`wss`/`h2`/`grpc` tunnels.** Any order of updating works; an existing tunnel keeps its path until you change it on both ends. (1) The manager gives every new `ws`, `wss`, `h2`, `h2c` or `grpc` tunnel (the auto tunnel too) its own URL path, `/api/` plus 12 random hex digits, instead of the `/wat` every install used: a filter could match `GET /wat` with `Upgrade: websocket` on a plain `ws` tunnel as the signature of this tool. The path travels in the token, so the entry server follows by itself. To change a running tunnel set the same `path:` on both ends and restart. (2) The `ws` upgrade request now has a browser's header set in a browser's order (`User-Agent`, `Origin`, `Pragma`, `Cache-Control`, `Accept-Encoding`, `Accept-Language`); before it had no `User-Agent` at all. A header you give with `header:` replaces the default of the same name. Both only matter where the request is visible in plain text (`ws`), or where the path is read after the TLS layer (never by a passive filter). For `tls`, `wss`, `h2` and `grpc` the ClientHello is still the Go library's unless you set `fp: chrome` (or `firefox`, `random`): do that on any route that blocks the server's IP after some minutes.
 - **3.0.0: no constant bytes in the packet header, random idle shape, reverse `udp`, DNS-shaped `udp`.** Update both ends for
   reverse `udp`; for the rest any order works. (1) The session id and packet number at the start of every packet are
   masked (`hdr-mask`, default on): a flow classifier no longer sees 8 equal bytes plus a counter in each datagram. An
   older peer is detected and answered in the plain header. (2) Packets without stream data are padded with 0-100
   random bytes and the idle keepalive interval is jittered (`shape`, default on); `frPad` is a new ignorable frame.
-  (3) `carrier: udp` supports `reverse: true`: Iran binds and only answers, Kharej sends authenticated punch
-  datagrams, so Iran starts no flow towards a foreign address (the model of reverse tunnels such as Backhaul). The
+  (3) `carrier: udp` supports `reverse: true`: the entry server binds and only answers, the exit server sends authenticated punch
+  datagrams, so the entry server starts no flow towards a foreign address (the model of reverse tunnels such as Backhaul). The
   manager offers it for `udp` in the wizard and under direction. (4) Raw `tcp` opens with a TLS ClientHello-shaped
   hello that carries the authentication and masks the 2-byte frame lengths (`tcp-mimic`, default on; an older peer is
   detected and answered with the plain pool id after 6 s). (5) The manager shows and lets you pick the source address
@@ -4075,29 +4075,29 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
   datagrams while the first connection dials, and pool slots after the first dial with a 50-250 ms stagger. (10) New
   keys `batch` and `keep-slow`; `WAT_GSO=1` for udp; `WAT_GRPC_MSG` sets the grpc message size (default 32 KB).
   (11) Manager: `rst-fast` preset, `rst` as the fake-mode default, `synrst` selectable. Kernel echo copies are
-  now also rate-limited on **Kharej** for normal ICMP tunnels (before, only on Iran in reverse): Kharej then answers
+  now also rate-limited on **the exit server** for normal ICMP tunnels (before, only on the entry server in reverse): the exit server then answers
   at most 10 ordinary pings per second per sender (see Reverse ICMP).
 - **2.10.12: fake-SNI fires on every connection, and it works from a reverse server.** Dialer-side fix, no wire
   change. This release also ships 2.10.11, which was never tagged (the duplicate-ACK wait and the 517-byte Chrome
   fake hello). (1) The `TCP_REPAIR` probe read the wrong queues, so the fake used a wrong or missing stream start and fired on
   only one of two pool connections (field test of 2.10.11); fixed. A handshake the sniffer cached before `Wrap` now also
   fires the fake when the socket probe is unavailable. (2) `fake-sni` runs on the dialing end of a `-reverse` tunnel (the
-  Kharej server), on tcp, tls, ws, wss, h2 and grpc; the manager's anti-censorship presets allow it. The `tcp` carrier
+  the exit server), on tcp, tls, ws, wss, h2 and grpc; the manager's anti-censorship presets allow it. The `tcp` carrier
   gained `TCPClientOptions.DialHook` for this. (3) `Session.Alive` reads the honest authenticated-packet clock, so
   `/stats` `alive` and `/speedtest` no longer show a dead tunnel as alive for 10 s of every 30 s. (4) `filter_profile.mode`
   is empty when no probe ran instead of `seq`. (5) Manager: anti-censor is a toggle, off by default so a tunnel stays the
   plain full-speed one. Tunnel page, `z` (or Advanced, `k`): `1` turns it on with a preset or off again, `w` picks another
   preset (new first choice `cloudflare`: fake `www.cloudflare.com`, `seq`, no churn, the combination field-tested in
   2.10.12), `r` switches normal/reverse, `e` sets any single key (fake-ip, fp, tls-small-ch, conns ...). It runs on the
-  dialing end, which is Kharej once a pool tunnel is reverse. CLI: `wattun-manager preset NAME cloudflare|off`.
+  dialing end, which is the exit server once a pool tunnel is reverse. CLI: `wattun-manager preset NAME cloudflare|off`.
 
-- **2.10.10: the Kharej-restart probe no longer stalls a live tunnel.** Client-side fix (the Iran server); no wire
+- **2.10.10: the exit server-restart probe no longer stalls a live tunnel.** Client-side fix (the entry server); no wire
   change, works with every 2.10.x server. Since 2.10.1 a client that heard nothing for 4 s sealed **all** its
-  traffic with the PSK key for 10 s, in case the Kharej process had restarted. When the server was alive and only
+  traffic with the PSK key for 10 s, in case the exit server process had restarted. When the server was alive and only
   cut off (a one-way blackout, an ICMP reroute) and its 30 s old-key grace was over, it dropped every one of those
   packets: up to 10 s of extra stall after the path came back, and the data had no forward secrecy. Worse, the
-  probe cleared the key-exchange state for good, so after one false alarm a later real Kharej restart hung the
-  session until the Iran service was restarted. Now the probe is a lone PSK-sealed offer once a second, data stays
+  probe cleared the key-exchange state for good, so after one false alarm a later real the exit server restart hung the
+  session until the entry server service was restarted. Now the probe is a lone PSK-sealed offer once a second, data stays
   on the fresh key, and the state survives, so the next restart is still detected. The probe also starts only when
   the client has sent something 4 s after the last packet it heard, so an idle tunnel with `ping-every` of 4 s or
   more is not probed forever. Regression test `TestKexFalseProbeThenRestart`.
@@ -4105,8 +4105,8 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
   reliability update, fully backward-compatible with 2.10.x servers.
   (1) **Autonomous anti-censor matrix tester**: `wattun-manager matrix NAME` tests every resilience combination
   (`base`, `seq`, `seqsum`, `sum`, `ttl`, `rst`, `auto-probe`, ECH ladder across allowlisted SNIs) entirely
-  from the Iran server using throw-away clients, ranking and applying the best working combination without
-  requiring SSH access to Kharej.
+  from the entry server using throw-away clients, ranking and applying the best working combination without
+  requiring SSH access to the exit server.
   (2) **ECH ladder concurrency**: `echState` no longer holds `s.mu` across blocking network lookups (4 s DoH race +
   6 s tunnel relay), eliminating pool dial stalls during cold boots or network blips.
   (3) **HTTP carrier Host fallback**: When `-host` is omitted, `HTTPClientOptions.host()` now defaults to
@@ -4118,7 +4118,7 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
   lines to prevent daemon boot crashes.
 - **2.10.1: the audit round after 2.10.0.** Both ends benefit; no wire change, old and new peers interop either
   way. A five-reviewer sweep of the tree (19 findings) plus the first `-race` run of the `wat/` suite.
-  (1) **Kharej restart recovery** (a 2.10.0 regression): a switched client that hears nothing authenticated for
+  (1) **the exit server restart recovery** (a 2.10.0 regression): a switched client that hears nothing authenticated for
   4 s seals and accepts PSK-keyed packets for 10 s and keeps offering, so a restarted (PSK-only) server
   re-authenticates the session, sends its boot frame and the exchange completes — streams recover in seconds
   instead of hanging for good.
@@ -4145,7 +4145,7 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
   Scripts (served from `main`, no tag needed): `install.sh` now fails closed — a download with no checksum file,
   or whose RSA-signed checksum list does not verify against the public key baked into the script, is refused
   (proxy mirrors are untrusted); the shipped systemd unit drops to `CAP_NET_RAW` only and adds the usual
-  filesystem/namespace hardening. `wattun-manager` warns when a Kharej tunnel is created without a port allowlist,
+  filesystem/namespace hardening. `wattun-manager` warns when an exit tunnel is created without a port allowlist,
   points at `tls-pin` for the TLS-family carriers, and takes the public IP from the interface first (third-party
   lookup only when the address is NAT'd).
   - [Security model](#security-model).
@@ -4162,7 +4162,7 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
   the sim tests' pacer pins are untouched.
   (3) **`ech: ladder`** — when every direct DoH server is unreachable, the ECH config lookup goes through a
   built-in server-side DNS relay (stream target port 53, the speed-test pattern): raw DNS query in, one UDP
-  exchange with a recursive resolver on the Kharej side, answer back. Old server: port 53 is just a failed
+  exchange with a recursive resolver on the exit side, answer back. Old server: port 53 is just a failed
   local dial, the ladder falls back to no ECH. Both ends need 2.9.0 for the relay rung.
   (4) **`fake-mode: rst`** — an in-window RST|ACK marker with a damaged checksum: a stateful middlebox
   clears the flow, the server kernel drops it before reading the flags (see Fake-SNI desync).
@@ -4186,7 +4186,7 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
   carriers too: the desync layer unwraps the TLS/framing wrapper instead of requiring a bare `*net.TCPConn`.
   (3) `Clone` carries the fake-SNI dial hook, so the second and later sessions keep it. (4) The sum-mode mirror
   base is now per connection: two pool connections opening at once no longer cross-set each other's base.
-  (5) `wattun-manager` collapses fake-SNI and churn into one resilience block (Iran wizard and Advanced
+  (5) `wattun-manager` collapses fake-SNI and churn into one resilience block (the entry server wizard and Advanced
   settings), adds `profile save/list/show/del/apply` to re-apply a working combination after a reinstall, and
   accepts `--fake-mode seqsum`, `--pool-rotate` and `--pool-rotate-bytes` unattended. The unattended
   `--fake-sni`, `--fake-mode` and `--fake-ttl` flags were parsed as unknown options before and never worked.
@@ -4208,7 +4208,7 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
   probe off-by-one: the ISN probe (`TCP_REPAIR`) reports SND.NXT = ISN+1 right after the handshake, and `Wrap`
   announced it as the ISN, putting the `seq`-mode marker one sequence number too high (the server would have seen
   it as in-window). The tests pinned the wrong relation too; both are corrected. (3) `wattun-manager` now offers
-  fake-sni in the Iran wizard and Advanced settings (`--fake-sni/--fake-mode/--fake-ttl` unattended).
+  fake-sni in the entry server wizard and Advanced settings (`--fake-sni/--fake-mode/--fake-ttl` unattended).
   - [Fake-SNI desync](#fake-sni-desync-whitelisting-survival).
 
 - **2.7.0: fake-SNI hardened, more carriers.** The fake-SNI desync (2.6.0) now anchors the marker packet to the first
@@ -4226,14 +4226,14 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
   now inject one raw extra ClientHello carrying an allowlisted SNI right after the TCP handshake of every pool
   connection. The DPI classifies the flow as TLS to an allowed site; the server never receives the marker (it
   carries a sequence number below the stream start, or a TTL that expires at the filtering hop), so the session flows
-  on as if it were that TLS connection. Only the Iran client needs the new version (client-side only, Linux, needs
-  CAP_NET_RAW like the icmp carrier); the Kharej server is unchanged and no wire format changed.
+  on as if it were that TLS connection. Only the entry server client needs the new version (client-side only, Linux, needs
+  CAP_NET_RAW like the icmp carrier); the exit server is unchanged and no wire format changed.
   - New client keys: `fake-sni`, `fake-mode` (`seq`, default | `ttl`), `fake-ttl`.
   - Works where the ISP's NAT does not normalize sequence numbers before the DPI (field reports of the same
     method in other tools: it died on some ASNs after days; the allowlisted SNI itself must pass from your ISP).
   - [Fake-SNI desync](#fake-sni-desync-fake-sni-260).
 
-- **2.5.1: faster download.** The receiving end kept re-growing and re-copying each stream's buffer. On a 2-core Iran
+- **2.5.1: faster download.** The receiving end kept re-growing and re-copying each stream's buffer. On a 2-core entry server
   server, that took about a quarter of the tunnel's CPU during a download. Received data now goes into reused 64 KB
   chunks, and the sending side no longer copies its whole buffer on every write.
   - Test tunnel: download went from 53-71 to 65-116 MB/s, and memory stayed flat (149-161 MB).
@@ -4244,15 +4244,15 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
 - **2.5.0: one tunnel is no longer capped near 50-60 MB/s.** On a direct TCP pool (tcp, tls, or any reverse pool),
   every acknowledgement walked every packet in flight. Now each acknowledgement touches only the packets it covers.
   The pool also sends 16 KB datagrams instead of 4 KB, and acknowledges less often.
-  - Production: upload went from 49-55 to 149.7 MB/s. Download stayed at 53 MB/s, limited by the Iran CPU (fixed in
+  - Production: upload went from 49-55 to 149.7 MB/s. Download stayed at 53 MB/s, limited by the entry CPU (fixed in
     2.5.1).
   - Also new: WireGuard and other big UDP packets pass every carrier (split and rebuilt inside the tunnel), traffic
     totals survive restarts, a Windows binary (`wattun-windows-amd64.exe`, no ICMP), and **m** on a tunnel's page
     changes its connection type or joins several.
   - [Details](#one-session-no-longer-capped-250)
-- **ICMP: bigger packets, a setting change (no update needed).** Since 2026-10-12 the Iran ⇄ Europe route passes full
+- **ICMP: bigger packets, a setting change (no update needed).** Since 2026-10-12 the entry server ⇄ Europe route passes full
   1500-byte pings again. Set `mtu: 1400` on **both** ends and keep the same 30 MB/s cap:
-  - Kharej resends 0.3-0.8 % of its packets instead of 3-5 %.
+  - the exit server resends 0.3-0.8 % of its packets instead of 3-5 %.
   - Download went from 22-24 to 27.5 MB/s, and upload from 21-22 to 26 MB/s.
   - Ping stayed at ~41 ms under load.
   - [Details](#icmp-path-limits-and-pacing)
@@ -4265,7 +4265,7 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
   - `/stats` gained `pool_conns`.
   - [Details](#direct-pools-2418)
 - **2.4.17: no more leftover connections.** When a user's connection closed while data was still on its way, the
-  tunnel kept it open inside. After a load test, an Iran server held 69-76 of them, and its RAM grew from 40 to
+  tunnel kept it open inside. After a load test, an entry server held 69-76 of them, and its RAM grew from 40 to
   159 MB in 36 minutes. They are now cleaned up when the connection closes.
 - **2.4.16: CDN speed holds over time.** On a test tunnel through Cloudflare, the round trip stayed at 109-116 ms
   against an 86 ms base, and speed tests reached 22.6-32.4 MB/s up.
@@ -4278,12 +4278,12 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
 - **2.4.10: diagnostics.** A `cc` block in `/stats` shows what holds the sender back.
 - **2.4.9: late is not lost.** A packet that TCP delivers late through a CDN is no longer resent and read as
   congestion.
-- **Manager:** when you create a `wss`, `grpc` or `h2` tunnel on Iran with the Kharej server's IP as the address,
+- **Manager:** when you create a `wss`, `grpc` or `h2` tunnel on the entry server with the exit server's IP as the address,
   the manager warns that the traffic does not go through Cloudflare.
 - **2.4.8: less RAM per user connection.** Idle connections keep 4 KB copy buffers instead of 32 KB. If you set
   `GOMEMLIMIT`, give it at least twice the tunnel's normal memory.
 - **2.4.7: CDN connection health.** A CDN connection that delivers far less than the others is replaced.
-- **2.4.6: RAM stays low.** On a production CDN tunnel with about 250 user connections, the Iran server went from
+- **2.4.6: RAM stays low.** On a production CDN tunnel with about 250 user connections, the entry server went from
   about 1 GB to about 100 MB.
 - **2.4.5: no more stuck CDN connections.** Sustained production downloads went from 30 to 43-45 MB/s.
 - **2.4.4: CPU fix** for 2.4.3, which burned 40-73 % per thread on slow readers.

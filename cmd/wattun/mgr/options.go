@@ -108,8 +108,8 @@ func TunnelOptions(n string) []Option {
 	add(k33, nz)
 	// both-ends keys only on Iran: it changes Kharej first; from Kharej the Iran end would stay behind
 	add(k338 && r == "Iran" && hasHTTPCarrier(cr), Option{Key: "probe-guard", Label: "Probe guard", Group: g, BothEnds: true,
-		Help: "Answers only requests that carry the key's token; a scanner gets the decoy pages. Kharej changes first.", Choices: optOnOff})
-	add(r == "Iran" && cr == "icmp", Option{Key: "icmp-type", Label: "ICMP type", Group: g, BothEnds: true, Help: "The ICMP message the tunnel rides in. Kharej changes first.",
+		Help: "Answers only requests that carry the key's token; a scanner gets the decoy pages. The exit server changes first.", Choices: optOnOff})
+	add(r == "Iran" && cr == "icmp", Option{Key: "icmp-type", Label: "ICMP type", Group: g, BothEnds: true, Help: "The ICMP message the tunnel rides in. The exit server changes first.",
 		Choices: []OptChoice{{Value: "", Label: "echo"}, {Value: "timestamp", Label: "timestamp"}}})
 
 	g = "Access"
@@ -172,7 +172,7 @@ func SetTunnelOptions(n string, set map[string]string) error {
 			return err
 		}
 		if k == "sessions" && set[k] != "" && set[k] != "1" && IsReverse(n) {
-			return fmt.Errorf("Sessions: more than one does not work with reverse (Kharej dials one pool)")
+			return fmt.Errorf("Sessions: more than one does not work with reverse (the exit server dials one pool)")
 		}
 	}
 	for _, k := range keys {
@@ -266,14 +266,14 @@ func ApplySettings(n string, set map[string]string) error {
 	}
 	if len(remote)+len(rdrop) > 0 {
 		if !IsPaired(n) {
-			return fmt.Errorf("this setting must match on Kharej, and %s is not paired: change it on Kharej's console first, then here", n)
+			return fmt.Errorf("this setting must match on the exit server, and %s is not paired: change it on the exit server's console first, then here", n)
 		}
 		_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": KharejTwin(n, nil), "set": remote, "drop": rdrop})
 		if err != nil {
-			return fmt.Errorf("Kharej did not answer, nothing changed: %v", err)
+			return fmt.Errorf("The exit server did not answer, nothing changed: %v", err)
 		}
 		if refused != "" {
-			return fmt.Errorf("Kharej refused, nothing changed: %s", refused)
+			return fmt.Errorf("The exit server refused, nothing changed: %s", refused)
 		}
 	}
 	if err := SetTunnelOptions(n, set); err != nil {
@@ -305,7 +305,7 @@ func ACPreset(n, p string) (argv []string, err error) {
 		}
 		_, refused, err := KharejCall(n, "preset.apply", map[string]any{"name": KharejTwin(n, nil), "preset": kp})
 		if err == nil && refused != "" {
-			err = fmt.Errorf("Kharej refused: %s", refused)
+			err = fmt.Errorf("Exit server refused: %s", refused)
 		}
 		return nil, err
 	}

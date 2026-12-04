@@ -293,7 +293,7 @@ function renderTunnels(still){
   strip.append(sum,rate,tools);v.appendChild(strip);
   // tiles
   const g=el('div','tgrid');
-  if(!ts.length){const e=el('section','card empty-hero');e.append(el('div','eh-t','No tunnels on this server yet.'),el('p','note','Paste a token from Kharej, or create the tunnel on Kharej and here in one go.'),btn('New tunnel','fx-holo',newTunnel));g.appendChild(e)}
+  if(!ts.length){const e=el('section','card empty-hero');e.append(el('div','eh-t','No tunnels on this server yet.'),el('p','note','Paste a token from the exit server, or create the tunnel on the exit server and here in one go.'),btn('New tunnel','fx-holo',newTunnel));g.appendChild(e)}
   ts.forEach((t,i)=>g.appendChild(tile(t,i)));
   v.appendChild(g);liveTunnels();loadPorts();
 }
@@ -301,7 +301,7 @@ function tile(t,i){
   const [cls,word]=P.statusOf(t);const a=el('article','tile '+cls);a.dataset.name=t.name;a.tabIndex=0;a.style.animationDelay=(0.05+i*0.05)+'s';
   a.setAttribute('aria-label',t.name+', '+word);
   const h=el('div','t-h');const nm=el('span','t-name',t.name);const car=el('span','chip',t.carrier||'–');if(t.reverse)car.textContent+=' · reverse';h.append(nm,car,pill(cls,word));a.appendChild(h);
-  const r=el('div','t-route');const me=el('span','t-end',S.ov.host.name||'here');const ln=el('i','t-line'+(cls==='p-up'||cls==='p-slow'?' on':''));ln.appendChild(el('b'));const far=el('span','t-end',t.peer||(t.role==='Kharej'?'Iran clients':'–'));r.append(me,ln,far);a.appendChild(r);
+  const r=el('div','t-route');const me=el('span','t-end',S.ov.host.name||'here');const ln=el('i','t-line'+(cls==='p-up'||cls==='p-slow'?' on':''));ln.appendChild(el('b'));const far=el('span','t-end',t.peer||(t.role==='Kharej'?'Entry server clients':'–'));r.append(me,ln,far);a.appendChild(r);
   const rt=el('div','t-rate');const big=el('span','big2 n');big.dataset.k='down';const sub=el('span','lab');sub.dataset.k='up';rt.append(big,sub);a.appendChild(rt);
   const sv=svgEl('svg',{class:'t-spark',viewBox:'0 0 300 54',preserveAspectRatio:'none','aria-hidden':'true'});
   const gid='tg'+i;const defs=svgEl('defs',{});const pat=svgEl('pattern',{id:gid,width:4,height:4,patternUnits:'userSpaceOnUse'});pat.appendChild(svgEl('circle',{cx:2,cy:2,r:.8,fill:colOf(t.name),opacity:.55}));defs.appendChild(pat);sv.appendChild(defs);
@@ -321,7 +321,7 @@ function liveTunnels(){
   let tot=0;Object.values(S.live).forEach(l=>tot+=l.down||0);const r=$('#tsRate');if(r){r.textContent='';r.appendChild(split(P.fmtRate(tot),'MB/s'))}
   document.querySelectorAll('.tile').forEach(a=>{const n=a.dataset.name;const l=S.live[n]||{};const m=l.metrics&&l.alive;
     const b=a.querySelector('[data-k=down]');b.textContent='';b.appendChild(split(m?P.fmtRate(l.down):'–',m?'MB/s':''));
-    a.querySelector('[data-k=up]').textContent=m?'↑ '+P.fmtRate(l.up)+' MB/s':(l.metrics?'no link to Kharej':'not running');
+    a.querySelector('[data-k=up]').textContent=m?'↑ '+P.fmtRate(l.up)+' MB/s':(l.metrics?'no link to the exit server':'not running');
     a.querySelector('[data-k=rtt]').textContent=m&&l.rtt?l.rtt.toFixed(0)+' ms':'–';
     const lo=a.querySelector('[data-k=loss]');lo.textContent=m?l.loss.toFixed(1)+'%':'–';lo.classList.toggle('warnc',m&&l.loss>=5);
     a.querySelector('[data-k=conns]').textContent=m?String(l.conns||0):'–';
@@ -338,16 +338,16 @@ const testVis=inp=>{const notAuto=inp.where&&inp.where.value==='both'&&inp.carri
   inp.domain&&(inp.domain.closest(".fld").hidden=notAuto||!inp.where||inp.where.value!=='both')};
 async function newTunnel(){
   const ov=S.ov||{tunnels:[],kharej:[]};const vias=(ov.kharej||[]).filter(k=>k.online);
-  const fields=[{k:'where',label:'Where',options:vias.length?[['both','On Kharej and here, in one go'],['here','Here only, from a token']]:[['here','Here only, from a token']],
+  const fields=[{k:'where',label:'Where',options:vias.length?[['both','On the exit server and here, in one go'],['here','Here only, from a token']]:[['here','Here only, from a token']],
       onchange:(v,inp)=>{const both=v==='both';['via','carrier'].forEach(k=>inp[k]&&(inp[k].closest(".fld").hidden=!both));inp.token&&(inp.token.closest(".fld").hidden=both);testVis(inp)}},
-    {k:'token',label:'Token from Kharej (wat1:...)',area:true,rows:3},
-    {k:'via',label:'Kharej server',options:vias.map(k=>[k.host,k.host])},
+    {k:'token',label:'Token from the exit server (wat1:...)',area:true,rows:3},
+    {k:'via',label:'Exit server',options:vias.map(k=>[k.host,k.host])},
     {k:'carrier',label:'Carrier',options:[['auto','auto: test them all, keep the best'],['wss','wss: TLS websocket, the safe default'],['tls','tls'],['tcp','tcp'],['udp','udp'],['icmp','icmp: ping packets'],['grpc','grpc'],['h2','h2'],['ws','ws'],['h2c','h2c'],['ptcp','ptcp: fake TCP, raw socket'],['spray','spray: hops ports'],['gre','gre'],['ipip','ipip'],
-      ...['tcp','tls','wss','ws','grpc','h2','h2c','udp'].map(c=>['reverse-'+c,c+' reverse: Kharej dials here'])],
+      ...['tcp','tls','wss','ws','grpc','h2','h2c','udp'].map(c=>['reverse-'+c,c+' reverse: the exit server dials here'])],
       onchange:(v,inp)=>testVis(inp)},
-    {k:'map',label:'Ports',ph:'39901:18999, 8443:443',hint:'public port here : port on Kharej, comma-separated'},
+    {k:'map',label:'Ports',ph:'39901:18999, 8443:443',hint:'public port here : port on the exit server, comma-separated'},
     {k:'name',label:'Name (empty = automatic)'},
-    {k:'domain',label:'Cloudflare domain (optional)',ph:'cdn.example.com',hint:'proxied to Kharej (orange cloud, SSL Full); the test then tries wss and grpc through Cloudflare'},
+    {k:'domain',label:'Cloudflare domain (optional)',ph:'cdn.example.com',hint:'proxied to the exit server (orange cloud, SSL Full); the test then tries wss and grpc through Cloudflare'},
     {k:'test',label:'Carrier test',options:[['normal','normal'],['fast','fast'],['anti','anti-censor grid'],['reverse','reverse only'],['extended','extended (shaped carriers too)']]}];
   await act('new',{title:'New tunnel',fields,ok:'Create'});
 }
@@ -359,7 +359,7 @@ function boot(name,t,verb){
   $('#drawer .boot')&&$('#drawer .boot').remove();
   const W=26,H=6,b=el('div','boot');const mx=el('div','bt-mx');const dots=[];
   for(let y=0;y<H;y++)for(let x=0;x<W;x++){const i=el('i');i.style.setProperty('--x',x);i.style.setProperty('--y',y);i.style.setProperty('--r',((x*7+y*13)%10)/10);mx.appendChild(i);dots.push(i)}
-  const st=el('div','bt-st');const stages=[verb==='restart'?'Restart sent':'Start sent','Unit running',t.role==='Iran'?'Session with Kharej':'Iran connected','Ready for traffic'];
+  const st=el('div','bt-st');const stages=[verb==='restart'?'Restart sent':'Start sent','Unit running',t.role==='Iran'?'Session with exit server':'Entry server connected','Ready for traffic'];
   const rows=stages.map(x=>{const r=el('div','bt-r');r.append(el('i'),el('span',null,x));st.appendChild(r);return r});
   const NS='http://www.w3.org/2000/svg',g=document.createElementNS(NS,'svg');g.setAttribute('viewBox','0 0 260 40');g.setAttribute('preserveAspectRatio','none');g.setAttribute('class','bt-g');g.setAttribute('aria-hidden','true');
   const pl=document.createElementNS(NS,'polyline');g.appendChild(pl);
@@ -403,19 +403,19 @@ P.onDrawer=async(name,t)=>{
   // three everyday groups; the rarely used tools fold into More (owner: the drawer was too busy, 4.0.12)
   grp('Carrier',[ir&&row('Auto tune','Keep '+(t.carrier||'this carrier')+', find its fastest settings',()=>act('tunnels/'+enc(name)+'/tune',{title:'Auto tune '+name,confirm:'Measures '+(t.carrier||'this carrier')+' again with each sessions and connections setting and keeps the fastest. No other carrier is tested. The tunnel restarts once per try, so open connections drop for a few seconds each time.',ok:'Start'})),
     au&&row('Change carrier','Pick from the last test, or test again',()=>changeCarrier(name,t)),
-    ir&&!au&&row('Test carriers','Kharej opens every carrier for a test; the best replaces '+(t.carrier||'this one'),()=>retest(name))]);
+    ir&&!au&&row('Test carriers','The exit server opens every carrier for a test; the best replaces '+(t.carrier||'this one'),()=>retest(name))]);
   if(/\+/.test(t.carrier||''))bondBlock(a,name);
-  grp('Ports',[row('Ports','Public ports here and their targets on Kharej',()=>editPorts(name,t)),
-    ir&&row('Move ports','Hand ports over to another Iran tunnel',()=>movePorts(name,t))]);
-  grp('Tunnel',[row('Rename','Give it another name on this server',()=>act('tunnels/'+enc(name)+'/rename',{title:'Rename '+name,fields:[{k:'name',label:'New name',value:name}],confirm:'The tunnel restarts under the new name; open connections drop for a few seconds. Its Kharej side keeps its own name.',ok:'Rename'}).then(r=>{if(r)P.closeDrawer()})),
-    row('Show token','The token Kharej made for this tunnel',()=>showToken(name)),
+  grp('Ports',[row('Ports','Public ports here and their targets on the exit server',()=>editPorts(name,t)),
+    ir&&row('Move ports','Hand ports over to another entry tunnel',()=>movePorts(name,t))]);
+  grp('Tunnel',[row('Rename','Give it another name on this server',()=>act('tunnels/'+enc(name)+'/rename',{title:'Rename '+name,fields:[{k:'name',label:'New name',value:name}],confirm:'The tunnel restarts under the new name; open connections drop for a few seconds. Its exit side keeps its own name.',ok:'Rename'}).then(r=>{if(r)P.closeDrawer()})),
+    row('Show token','The token exit server made for this tunnel',()=>showToken(name)),
     row('Delete','Stop it and remove its config, key and token',()=>deleteTunnel(name,t),'bad')]);
   grp('More',[ir&&!t.reverse&&pool&&tool('acmatrix','Find best anti-censorship','Try every fake-SNI, desync and ECH mix','Tests every fake-SNI, desync mode and ECH combination on this route and applies the fastest. Takes a few minutes; the tunnel restarts once at the end.'),
     ir&&!t.reverse&&cdnc&&tool('cdntune','Tune Cloudflare path','Find the fastest edges for this domain','Finds the Cloudflare edges that serve this tunnel\'s domain, with ECH and TLS settings, and applies the best. Needs a domain on the tunnel.'),
     ir&&/\+/.test(t.carrier||'')&&tool('bondretest','Re-test bond legs','Try every leg again and add back what works','Tests every leg again plus the ones that failed before, and adds one that works again.'),
     row('Limit a port','Speed cap or monthly quota for one port',()=>limitPort(name)),
     tool('resettraffic','Reset traffic','Zero the lifetime counters','Zeroes the lifetime traffic counters of this tunnel. It restarts.'),
-    t.paired&&row('Forget pairing','Manage Kharej from its own console instead',()=>act('tunnels/'+enc(name)+'/pair-forget',{danger:true,title:'Forget the pairing of '+name,confirm:'Turns off the management channel of '+name+' (pairing: false) and restarts it. The tunnel keeps working; Kharej is then managed from its own console until you pair again.'}).then(r=>{if(r){toast('Pairing forgotten');P.loadOverview()}}))],true);
+    t.paired&&row('Forget pairing','Manage the exit server from its own console instead',()=>act('tunnels/'+enc(name)+'/pair-forget',{danger:true,title:'Forget the pairing of '+name,confirm:'Turns off the management channel of '+name+' (pairing: false) and restarts it. The tunnel keeps working; the exit server is then managed from its own console until you pair again.'}).then(r=>{if(r){toast('Pairing forgotten');P.loadOverview()}}))],true);
   renderDrawerPorts(name,[]);settingsBlock(name,t);
   const r=await api('tunnels/'+enc(name)+'/ports').catch(()=>null);
   if(S.drawer===name&&r&&r.ok){PORTS[name]=r.j.ports;renderDrawerPorts(name,r.j.ports)}
@@ -463,10 +463,10 @@ async function settingsBlock(name,t){
   // anti-censorship: one preset, applied on the end that dials
   if(st.presets&&st.presets.length){
     const aw=el('div','orow'),hd=el('div','or-l');
-    hd.append(el('div','or-n','Anti-censorship'),el('div','lab',st.ac_where==='kharej'?'Reverse tunnel: Kharej dials, so the preset is set there':'now: '+(st.ac_now||'none')));
+    hd.append(el('div','or-n','Anti-censorship'),el('div','lab',st.ac_where==='kharej'?'Reverse tunnel: the exit server dials, so the preset is set there':'now: '+(st.ac_now||'none')));
     const ch=el('div','ochips wrap');
     st.presets.forEach(p=>{const b=el('button','och'+(st.ac_where==='here'&&acMatch(st.ac_now,p.value)?' on':''),p.label);b.type='button';if(p.hint)b.title=p.hint;
-      b.onclick=()=>act('tunnels/'+enc(name)+'/ac-preset',{body:{preset:p.value},title:'Anti-censorship: '+p.label,confirm:(p.hint?p.hint[0].toUpperCase()+p.hint.slice(1)+'. ':'')+(st.ac_where==='kharej'?'Kharej applies it and restarts its side; it rolls back if the tunnel does not come up.':name+' restarts with it; open connections drop for a few seconds.'),ok:'Apply'}).then(x=>{if(x){toast('Preset '+p.label+(x.job?' is being applied':' applied on Kharej'));setTimeout(()=>{if(S.drawer===name)settingsBlock(name,t)},x.job?6000:1500)}});
+      b.onclick=()=>act('tunnels/'+enc(name)+'/ac-preset',{body:{preset:p.value},title:'Anti-censorship: '+p.label,confirm:(p.hint?p.hint[0].toUpperCase()+p.hint.slice(1)+'. ':'')+(st.ac_where==='kharej'?'The exit server applies it and restarts its side; it rolls back if the tunnel does not come up.':name+' restarts with it; open connections drop for a few seconds.'),ok:'Apply'}).then(x=>{if(x){toast('Preset '+p.label+(x.job?' is being applied':' applied on exit server'));setTimeout(()=>{if(S.drawer===name)settingsBlock(name,t)},x.job?6000:1500)}});
       ch.appendChild(b)});
     aw.append(hd,ch);
     if(st.ac_where==='here'){const tb=btn('Test what passes the filter','sec',()=>act('tunnels/'+enc(name)+'/ac-test'));tb.classList.add('ortest');aw.appendChild(tb)}
@@ -480,7 +480,7 @@ async function settingsBlock(name,t){
     const tx=el('div','ab-t');tx.append(el('b',null,n+(n===1?' change':' changes')),el('span','lab',sum));
     bar.append(tx,btn('Discard','sec',()=>{Object.keys(pend).forEach(k=>delete pend[k]);rows.forEach(f=>f());draw()}),
       btn('Apply and restart','pri',()=>act('tunnels/'+enc(name)+'/settings',{method:'PUT',body:{set:pend},title:'Apply '+n+(n===1?' change':' changes'),
-        confirm:(both?'Kharej changes first; if it refuses, nothing changes here. ':'')+name+' restarts once with the new settings; open connections drop for a few seconds.',ok:'Apply and restart'}).then(x=>{if(x){toast('Settings applied. '+name+' restarted.');P.loadOverview();settingsBlock(name,t)}})))};
+        confirm:(both?'The exit server changes first; if it refuses, nothing changes here. ':'')+name+' restarts once with the new settings; open connections drop for a few seconds.',ok:'Apply and restart'}).then(x=>{if(x){toast('Settings applied. '+name+' restarted.');P.loadOverview();settingsBlock(name,t)}})))};
   [...new Set(opts.map(o=>o.group))].forEach(g=>{
     const box=el('div','ogrp');box.appendChild(el('div','og-t',g));w.appendChild(box);
     opts.filter(o=>o.group===g).forEach(o=>{
@@ -530,7 +530,7 @@ async function editPorts(name,t){const v=await ask('Ports of '+name,{fields:[{k:
 // move ports to another Iran tunnel; a paired target gets them added on its Kharej first (4.0.3)
 async function movePorts(name,t){
   const ps=t.ports||[],to=((S.ov&&S.ov.tunnels)||[]).filter(x=>x.role==='Iran'&&x.name!==name);
-  if(ps.length<2||!to.length){toast(ps.length<2?name+' has one port; a tunnel keeps at least one.':'No other Iran tunnel to move to.',true);return}
+  if(ps.length<2||!to.length){toast(ps.length<2?name+' has one port; a tunnel keeps at least one.':'No other entry tunnel to move to.',true);return}
   const fields=[{k:'to',label:'Move to',options:to.map(x=>[x.name,x.name+' · '+x.carrier])}].concat(ps.map((p,i)=>({k:'p'+i,label:p,check:true})));
   const v=await ask('Move ports of '+name,{text:'Tick the ports to move. The other tunnel takes them over within seconds, no restart.',fields,ok:'Move'});if(!v)return;
   const ports=ps.filter((p,i)=>v['p'+i]);if(!ports.length){toast('Tick at least one port.',true);return}
@@ -538,13 +538,13 @@ async function movePorts(name,t){
 async function limitPort(name,port){const v=await ask('Limit a port of '+name,{fields:[{k:'port',label:'Port',mode:'numeric',value:port||''},{k:'rate',label:'Rate, for example 10mbit (empty = none)'},{k:'quota',label:'Quota, for example 50G (empty = none)'},{k:'period',label:'Quota resets every',options:[['month','month'],['week','week'],['day','day']]}],ok:'Save'});
   if(!v)return;if(await act('tunnels/'+enc(name)+'/limit',{method:'PUT',body:v})){toast('Saved. Limits apply within seconds.');portsAt=0}}
 async function showToken(name){const r=await act('tunnels/'+enc(name)+'/token',{title:'Show the token of '+name});if(!r)return;
-  const b=el('div');b.appendChild(el('p','note','Anyone with this token can connect to the Kharej side. Paste it only into your own servers.'));b.appendChild(tokenBox(r.token,r.svg));info('Token of '+name,b)}
+  const b=el('div');b.appendChild(el('p','note','Anyone with this token can connect to the exit side. Paste it only into your own servers.'));b.appendChild(tokenBox(r.token,r.svg));info('Token of '+name,b)}
 async function deleteTunnel(name,t){
   // paired: its Kharej; not paired: the one Kharej that has a tunnel of the same name (the panel makes both halves so)
   const same=S.ov.kharej.filter(x=>(x.tunnels||[]).some(r=>r.name===name));
   const k=S.ov.kharej.find(x=>x.via.includes(name))||(same.length===1?same[0]:null);const tn=(k&&k.twins&&k.twins[name])||name;const twin=k&&(k.tunnels||[]).find(x=>x.name===tn);
   const fields=[];if(twin)fields.push({k:'alsoK',label:'Also delete '+twin.name+' on '+k.host,check:true,value:true});
-  const v=await ask('Delete '+name,{full:true,danger:true,ok:'Delete',fields,text:'Stops '+name+' and deletes its config, key and token on this server.'+(k&&!twin?' Its Kharej side stays (no tunnel of the same name there).':'')});
+  const v=await ask('Delete '+name,{full:true,danger:true,ok:'Delete',fields,text:'Stops '+name+' and deletes its config, key and token on this server.'+(k&&!twin?' Its exit side stays (no tunnel of the same name there).':'')});
   if(!v)return;const body={password:v.password,code:v.code};if(v.alsoK)body.kharej=twin.name;
   const r=await act('tunnels/'+enc(name)+'/delete',{body});if(r)P.closeDrawer();
 }
@@ -554,8 +554,8 @@ const TIERS=['tunnel','create','manage','full'];
 function renderKharejPage(still){
   const v=$('#vKharej');if(!S.ov)return;v.textContent='';v.classList.toggle('still',!!still);const kh=S.ov.kharej;const latest=S.ov.latest;
   if(S.ov.host.role==='kharej'){pairingCard(v);return}
-  const bar=el('div','k-bar');bar.append(el('span','lab grow',kh.length?kh.length+' paired':''),btn('Add Kharej','pri',addKharej));v.appendChild(bar);
-  if(!kh.length){const e=el('section','card empty-hero');e.append(el('div','eh-t','No Kharej server is paired with this one.'),el('p','note','On the Kharej server run '+(S.cli||'wattun')+' and press t, or open its panel: it shows the pairing token. Then press Add Kharej here and paste it.'));v.appendChild(e);return}
+  const bar=el('div','k-bar');bar.append(el('span','lab grow',kh.length?kh.length+' paired':''),btn('Add exit server','pri',addKharej));v.appendChild(bar);
+  if(!kh.length){const e=el('section','card empty-hero');e.append(el('div','eh-t','No exit server is paired with this one.'),el('p','note','On the exit server run '+(S.cli||'wattun')+' and press t, or open its panel: it shows the pairing token. Then press Add the exit server here and paste it.'));v.appendChild(e);return}
   const g=el('div','kgrid');
   kh.forEach((k,i)=>{
     const c=el('section','card ksrv'+(k.online?'':' off'));c.style.animationDelay=(0.1+i*0.08)+'s';c.dataset.host=k.host;
@@ -583,42 +583,42 @@ function renderKharejPage(still){
     if(k.online&&!(k.tunnels||[]).length)list.appendChild(el('div','empty','No tunnels listed on that server.'));
     c.appendChild(list);
     if(k.online){const t=el('div','k-acts');
-      t.append(btn('Update','sec sm',()=>act('kharej/'+enc(k.host)+'/update',{title:'Update '+k.host,confirm:'Kharej downloads the latest release, checks its signature and restarts its tunnels. It rolls back by itself if the new version fails.'}).then(r=>r&&toast(r.note||'Update started'))),
+      t.append(btn('Update','sec sm',()=>act('kharej/'+enc(k.host)+'/update',{title:'Update '+k.host,confirm:'The exit server downloads the latest release, checks its signature and restarts its tunnels. It rolls back by itself if the new version fails.'}).then(r=>r&&toast(r.note||'Update started'))),
         btn('Backup','sec sm',()=>askDownload('Back up '+k.host,'kharej/'+enc(k.host)+'/backup','It holds every tunnel key of that server.')),
         btn('Update status','sec ic push',async()=>{const r=await api('kharej/'+enc(k.host)+'/status');const pre=el('pre','log',r.ok?JSON.stringify(r.j,null,2):(r.j.error||'Failed'));info('Update status of '+k.host,pre)}),
         btn('Audit','sec ic',async()=>{const r=await api('kharej/'+enc(k.host)+'/audit');const pre=el('pre','log',r.ok?(r.j.logs||[]).join('\n')||JSON.stringify(r.j,null,2):(r.j.error||'Failed'));info('Audit of '+k.host,pre)}),
-        btn('Rotate pairing','sec ic',()=>act('kharej/'+enc(k.host)+'/pair-rotate',{title:'New pairing credential for '+k.host,confirm:'Kharej makes a new pairing credential; '+k.via.join(', ')+' switch to it and restart. The old one keeps working for 5 minutes.'}).then(r=>r&&toast('Pairing rotated'))));
+        btn('Rotate pairing','sec ic',()=>act('kharej/'+enc(k.host)+'/pair-rotate',{title:'New pairing credential for '+k.host,confirm:'The exit server makes a new pairing credential; '+k.via.join(', ')+' switch to it and restart. The old one keeps working for 5 minutes.'}).then(r=>r&&toast('Pairing rotated'))));
       if(k.link)t.appendChild(removeBtn(k));c.appendChild(t)}
     else if(k.link){const t=el('div','k-acts');t.appendChild(removeBtn(k));c.appendChild(t)}
     g.appendChild(c);
   });
   v.appendChild(g);liveKharej();
 }
-function removeBtn(k){return btn('Remove','sec sm danger',()=>act('kharej/'+enc(k.host)+'/remove',{full:true,danger:true,title:'Remove Kharej '+k.host,confirm:'Deletes the pairing link to '+k.host+'. Your tunnels to it keep running; they are no longer managed from here. Add it again with its pairing token.'}).then(r=>{if(r)setTimeout(()=>P.loadOverview(),1500)}))}
+function removeBtn(k){return btn('Remove','sec sm danger',()=>act('kharej/'+enc(k.host)+'/remove',{full:true,danger:true,title:'Remove exit server '+k.host,confirm:'Deletes the pairing link to '+k.host+'. Your tunnels to it keep running; they are no longer managed from here. Add it again with its pairing token.'}).then(r=>{if(r)setTimeout(()=>P.loadOverview(),1500)}))}
 // Iran: pair with one more Kharej from its pairing token (wattun add-kharej as a job; the carrier board shows the test)
 P.addKharej=()=>addKharej();
-function addKharej(){return act('kharej-add',{title:'Add Kharej',ok:'Add',fields:[{k:'token',label:'Pairing token from Kharej (wat1:...)',area:true,rows:3,hint:'On the Kharej server: '+(S.cli||'wattun')+', then t. Or its panel: Kharej servers.'},
+function addKharej(){return act('kharej-add',{title:'Add exit server',ok:'Add',fields:[{k:'token',label:'Pairing token from the exit server (wat1:...)',area:true,rows:3,hint:'On the exit server: '+(S.cli||'wattun')+', then t. Or its panel: exit servers.'},
   {k:'test',label:'Carrier test',options:[['fast','fast (a few minutes)'],['normal','normal'],['anti','anti-censor grid']]}]})}
 // Kharej: its pairing token and who is paired; made on first use, rotate makes a new one
 async function pairingCard(v){
   const c=el('section','card pairc');v.appendChild(c);
-  c.append(el('div','eh-t','This is a Kharej server.'),el('p','note','The Iran server adds it with the pairing token below (Kharej servers, Add Kharej). Tunnels are then made from Iran, on both servers at once.'));
+  c.append(el('div','eh-t','This is an exit server.'),el('p','note','The entry server adds it with the pairing token below (exit servers, Add the exit server). Tunnels are then made from the entry server, on both servers at once.'));
   const st=el('div','k-via');c.appendChild(st);const acts=el('div','k-acts');c.appendChild(acts);
   const r=await api('pairing').catch(()=>null);if(!r||!r.ok){st.appendChild(el('span','lab bad','The pairing state could not be read.'));return}
   st.append(el('span','lab','pairing'),el('span',null,r.j.state));
   if(!r.j.made){acts.appendChild(btn('Make the pairing token','pri',()=>act('pairing',{body:{action:'make'},title:'Make the pairing token',confirm:'Opens the hidden pairing link on this server (a minute at most). The token is shown here afterwards.'})));return}
   acts.append(btn('Show the pairing token','pri',async()=>{const x=await act('pairing',{body:{action:'show'},title:'Show the pairing token'});if(!x)return;
-      const b=el('div');b.appendChild(el('p','note','It holds the link key. Paste it only into your own Iran server.'));b.appendChild(tokenBox(x.token));info('Pairing token',b)}),
-    btn('Rotate the token','sec danger',()=>act('pairing',{body:{action:'rotate'},danger:true,title:'New pairing token',confirm:'The old token stops working. The Iran server paired now loses its link and has to add this Kharej again with the new token.'})));
+      const b=el('div');b.appendChild(el('p','note','It holds the link key. Paste it only into your own entry server.'));b.appendChild(tokenBox(x.token));info('Pairing token',b)}),
+    btn('Rotate the token','sec danger',()=>act('pairing',{body:{action:'rotate'},danger:true,title:'New pairing token',confirm:'The old token stops working. The entry server paired now loses its link and has to add this exit server again with the new token.'})));
 }
 function liveKharej(){document.querySelectorAll('.ksrv').forEach(c=>{const k=S.ov.kharej.find(x=>x.host===c.dataset.host);if(!k)return;let d=0,rtt=0,n=0;k.via.forEach(v=>{const l=S.live[v];if(l&&l.metrics&&l.alive){d+=l.down;rtt+=l.rtt;n++}});
   const st=c.querySelector('[data-k=kst]');if(st)st.textContent=k.online?P.fmtRate(d)+' MB/s'+(n?' · '+(rtt/n).toFixed(0)+' ms':''):'no channel'})}
-async function keyRotate(k,rt){const r=await act('kharej/'+enc(k.host)+'/keyrotate',{body:{name:rt.name},title:'New key for '+rt.name,danger:true,confirm:'Kharej makes a new key and restarts '+rt.name+'. Its twin here switches by itself; any other Iran server needs the new token.'});
-  if(r){toast(r.local?r.local+' here uses the new key':'Kharej has the new key: paste the token where it is used',!r.ok);if(r.warning)toast(r.warning,true);if(r.token&&!r.local)info('New token for '+rt.name,tokenBox(r.token))}}
-async function kharejDelete(k,rt){const r=await act('kharej/'+enc(k.host)+'/delete',{full:true,danger:true,title:'Delete '+rt.name+' on '+k.host,confirm:'Deletes the tunnel, its key and config on Kharej. Iran tunnels that use it stop working.',fields:[{k:'confirm',label:'Type '+rt.name+' to confirm'}],body:{name:rt.name},ok:'Delete'});if(r){toast(rt.name+' deleted on '+k.host);P.loadOverview()}}
+async function keyRotate(k,rt){const r=await act('kharej/'+enc(k.host)+'/keyrotate',{body:{name:rt.name},title:'New key for '+rt.name,danger:true,confirm:'The exit server makes a new key and restarts '+rt.name+'. Its twin here switches by itself; any other entry server needs the new token.'});
+  if(r){toast(r.local?r.local+' here uses the new key':'The exit server has the new key: paste the token where it is used',!r.ok);if(r.warning)toast(r.warning,true);if(r.token&&!r.local)info('New token for '+rt.name,tokenBox(r.token))}}
+async function kharejDelete(k,rt){const r=await act('kharej/'+enc(k.host)+'/delete',{full:true,danger:true,title:'Delete '+rt.name+' on '+k.host,confirm:'Deletes the tunnel, its key and config on the exit server. The entry tunnels that use it stop working.',fields:[{k:'confirm',label:'Type '+rt.name+' to confirm'}],body:{name:rt.name},ok:'Delete'});if(r){toast(rt.name+' deleted on '+k.host);P.loadOverview()}}
 const newer=P.newer;
 // every server behind the newest release: Kharej first, then this one (the backend's update-all job)
-P.updateAll=()=>act('update-all',{title:'Update every server',ok:'Update all',confirm:'Each Kharej server that runs an older version updates itself (its tunnels restart, it rolls back by itself if the new version fails), then this server updates and this page reconnects.'});
+P.updateAll=()=>act('update-all',{title:'Update every server',ok:'Update all',confirm:'Each exit server that runs an older version updates itself (its tunnels restart, it rolls back by itself if the new version fails), then this server updates and this page reconnects.'});
 $('#sbUpdB').onclick=()=>P.updateAll();
 
 /* ================= TRAFFIC ================= */
@@ -718,12 +718,12 @@ async function loadSystem(){
   vt.append(btn(behind?'Update all ('+behind+')':'Update all',behind?'fx-aurora':'pri',()=>P.updateAll()),
     btn('Update this server','sec',()=>act('update',{title:'Update this server',confirm:'Downloads the latest release, checks its signature, swaps the binary and restarts the tunnels and this panel. Open connections drop for a few seconds.'})),
     btn('Check for updates','sec push',()=>act('update-check').then(r=>{if(!r)return;toast(newer(r.latest,r.here)?'v'+r.latest+' is out':'Up to date: v'+r.latest+' is the newest');loadSystem()})));
-  vr.append(el('p','note',behind?'Update all does the Kharej servers first, then this one; the page reconnects by itself.':'Every server runs the newest release.'),vt);g.appendChild(vr);
+  vr.append(el('p','note',behind?'Update all does the exit servers first, then this one; the page reconnects by itself.':'Every server runs the newest release.'),vt);g.appendChild(vr);
   // the manager's server tools (4.0.3)
   const st=card('s2','Speed and access','kernel tuning, auto tunnels, who may connect');const stool=(op,label,cls,confirm)=>btn(label,cls,()=>act('server-tool',{body:{op},title:label,confirm,ok:'Start'}));
   const sw=el('div','tools');sw.append(stool('boost','Kernel speed boost','pri','Turns on BBR, 64 MB socket buffers and FQ on this server. Safe to run again; Undo puts the old values back.'),stool('boost-undo','Undo boost','sec','Puts the kernel settings back as they were before the boost.'),
     stool('optimize','Re-test auto tunnels','sec','Tests every auto tunnel again now, as the night run does, and switches where a carrier is clearly better.'),
-    stool('fw-on','Iran-only clients','sec','Only Iranian addresses may connect to the client ports of this server. Others are dropped by the firewall.'),stool('fw-off','Allow every address','sec','Removes the Iran-only rule from the client ports.'));
+    stool('fw-on','Iran-only clients','sec','Only Iranian addresses may connect to the client ports of this server. Others are dropped by the firewall.'),stool('fw-off','Allow every address','sec','Removes Iran-only rule from the client ports.'));
   st.appendChild(sw);g.appendChild(st);
   // backups
   const bk=card('s2','Backups','settings and keys of this server',btn('Back up now','pri',async()=>{if(await act('backups'))setTimeout(loadSystem,1500)}));
@@ -797,7 +797,7 @@ async function loadSettings2(){
     const mk=(s,d)=>{const b=el('button','sbtn',s);b.type='button';b.setAttribute('aria-label',(d>0?'more ':'less ')+label);b.onclick=()=>{i.value=Math.max(0,(+i.value||0)+d)};return b};st.append(mk('−',-1),i,mk('+',1));w.append(l,st);return w};
   al.append(num('alLoss','Packet loss for 5 minutes above',a.loss,'%'),num('alDisk','Disk use above',a.disk,'%'),num('alRam','RAM use above',a.ram,'%'),
     num('alSpeed','Speed test every',a.speed_every,'hours, 0 = off'),num('alBackup','Backup every',a.backup_every,'hours, 0 = off'),num('alKeep','Scheduled backups kept',a.keep,''));
-  al.appendChild(el('p','note','Also raised by themselves: a tunnel down, a Kharej server unreachable, a port at 90% of its quota, a new release, a scheduled speed test under half its usual, an expiring certificate, 10 failed sign-ins.'));
+  al.appendChild(el('p','note','Also raised by themselves: a tunnel down, an exit server unreachable, a port at 90% of its quota, a new release, a scheduled speed test under half its usual, an expiring certificate, 10 failed sign-ins.'));
   al.appendChild(btn('Save','pri',async()=>{const n=id=>Number($(id).value);if(await act('settings/alerts',{method:'PUT',body:{loss:n('#alLoss'),disk:n('#alDisk'),ram:n('#alRam'),speedevery:n('#alSpeed'),backupevery:n('#alBackup'),keep:n('#alKeep')}}))toast('Saved')}));
   g.appendChild(al);
   // display and sessions

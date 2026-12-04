@@ -419,7 +419,7 @@ func advMenu(n string) {
 			return toggle("mtu-adapt", "Clamps a path to 640 B for 30 s after 8 lost large packets in a row. This end only; the peer can run any version.")
 		}})
 		add(cr == "icmp", advRow{"i", "ICMP type", Cfg(n, "icmp-type"), "echo", "", g, func() bool {
-			Hint("Must match Kharej.")
+			Hint("Must match the exit server.")
 			return ask("icmp-type", "ICMP type", orStr(Cfg(n, "icmp-type"), "echo"), vIcmp, func(s string) bool { return s == "echo" })
 		}})
 		batchDef := "off"
@@ -443,7 +443,7 @@ func advMenu(n string) {
 			hopKey = "9"
 		}
 		add(k339 && r == "Iran" && !rev && strings.Contains("+"+cr+"+", "+udp+"), advRow{hopKey, "UDP hop", Cfg(n, "udp-hop"), "off", "pkts/port", g, func() bool {
-			Hint("Sends from a new UDP source port every N-1.5N packets: passes a filter that cuts each flow after ~30 packets. 12 = field setting. Any Kharej connects; Kharej 3.3.9+ downloads at full speed.")
+			Hint("Sends from a new UDP source port every N-1.5N packets: passes a filter that cuts each flow after ~30 packets. 12 = field setting. Any exit server connects; the exit server 3.3.9+ downloads at full speed.")
 			return ask("udp-hop", "Packets per source port (0 = off)", Cfg(n, "udp-hop"), vUDPHop, unsetWord)
 		}})
 		add(binVerOK("3.0.3"), advRow{"e", "Window max", Cfg(n, "win-max"), "auto", "MB", g, func() bool {
@@ -521,7 +521,7 @@ func advMenu(n string) {
 			return toggle("probe-guard", "Answers only tunnel requests that carry the key's token; a prober gets the decoy pages. Turn it on at BOTH ends (3.3.8+), or the link drops.")
 		}})
 		add(k338 && strings.Contains("+"+cr+"+", "+udp+") && Cfg(n, "udp-dns") == "true", advRow{"b", "DNS EDNS", onOffVal("udp-dns-edns"), "off", "", g, func() bool {
-			return toggle("udp-dns-edns", "Makes udp-dns frames complete DNS (EDNS0, real TXT answers). Both ends 3.3.8+; turn it on at Kharej first.")
+			return toggle("udp-dns-edns", "Makes udp-dns frames complete DNS (EDNS0, real TXT answers). Both ends 3.3.8+; turn it on at the exit server first.")
 		}})
 		if AcDialer(n) {
 			st := "off"
@@ -551,9 +551,9 @@ func advMenu(n string) {
 			return ask("bind", "Bind address", orStr(Cfg(n, "bind"), "0.0.0.0"), vBind, func(s string) bool { return s == "0.0.0.0" })
 		}})
 		if isRevCapable(cr) {
-			d := "normal " + GRY + "Iran connects to Kharej" + RST
+			d := "normal " + GRY + "The entry server connects to the exit server" + RST
 			if rev {
-				d = "reverse " + GRY + "Kharej connects to Iran" + RST
+				d = "reverse " + GRY + "The exit server connects to the entry server" + RST
 			}
 			add(true, advRow{"d", "Direction", d, "", "", g, func() bool {
 				// applied at once, so the direction never sits in the file without running
@@ -649,12 +649,12 @@ func changePeer(n string) bool {
 		if r == "Kharej" { // reverse: this server dials Iran
 			var v string
 			if cr == "icmp" {
-				if !AskOK("New Iran address (IPv4)", oh, vIPv4) {
+				if !AskOK("New the entry address (IPv4)", oh, vIPv4) {
 					return false
 				}
 				v = ReplyV
 			} else {
-				if !AskOK("New Iran address (host or host:port)", old, vHost) {
+				if !AskOK("New the entry address (host or host:port)", old, vHost) {
 					return false
 				}
 				h, p := SplitHP(ReplyV)
@@ -663,7 +663,7 @@ func changePeer(n string) bool {
 			SetValue(n, "peer", v)
 			tip := ""
 			if cr != "icmp" {
-				tip = "If the carrier port changed too, set the same listen port on Iran (tunnel page, h)."
+				tip = "If the carrier port changed too, set the same listen port on the entry server (tunnel page, h)."
 			}
 			return restart(tip)
 		}
@@ -671,7 +671,7 @@ func changePeer(n string) bool {
 			Hint("Reverse ICMP has no port to change: this server only answers ping.")
 			return true
 		}
-		if !AskOK("New carrier listen port on this server (the same port on Kharej)", op, vPort) {
+		if !AskOK("New carrier listen port on this server (the same port on the exit server)", op, vPort) {
 			return false
 		}
 		np, pr := strconv.Itoa(atoi(ReplyV)), rproto(cr)
@@ -684,9 +684,9 @@ func changePeer(n string) bool {
 			SetValue(n, "peer", JoinHP(oh, np))
 		}
 		fwOpen(np + "/" + pr)
-		return restart("On Kharej set the same port as its peer target (tunnel page, h).")
+		return restart("On the exit server set the same port as its peer target (tunnel page, h).")
 	}
-	if !AskOK("New Kharej address (host or host:port)", old, vHost) {
+	if !AskOK("New the exit address (host or host:port)", old, vHost) {
 		return false
 	}
 	h, p := SplitHP(ReplyV)
@@ -705,7 +705,7 @@ func changePeer(n string) bool {
 			Hint("No port given: keeping port " + op + ".")
 		}
 		if !isPortStr(p) {
-			Err("The Kharej address needs a valid port, like host:443.")
+			Err("The exit address needs a valid port, like host:443.")
 			return false
 		}
 		v = JoinHP(h, strconv.Itoa(atoi(p)))
@@ -735,12 +735,12 @@ func changeType(n string) {
 			scepterCarrierFromLocal(n)
 			return
 		}
-		Say("  In use: " + c + ". Kharej fixed this type when it made the token.")
-		Hint("To choose freely: on Kharej make a new tunnel, then paste the new token here (tunnel page, t).")
+		Say("  In use: " + c + ". The exit server fixed this type when it made the token.")
+		Hint("To choose freely: on the exit server make a new tunnel, then paste the new token here (tunnel page, t).")
 	case IsAutoKharej(n):
-		Say("  In use: " + orStr(inUse(n), "none yet") + ". Iran chooses the type: on Iran, tunnel page, c.")
+		Say("  In use: " + orStr(inUse(n), "none yet") + ". The entry server chooses the type: on the entry server, tunnel page, c.")
 	default:
 		Say("  In use: " + c + ", fixed when the tunnel was made.")
-		Hint("To let Iran choose: make a new auto tunnel here, paste its token on Iran, then delete this tunnel.")
+		Hint("To let the entry server choose: make a new auto tunnel here, paste its token on the entry server, then delete this tunnel.")
 	}
 }

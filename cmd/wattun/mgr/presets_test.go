@@ -146,12 +146,12 @@ func TestApplyPresetRefusals(t *testing.T) {
 	// a server (non-reverse) config: presets run on the dialer
 	w("mode: server\ncarrier: wss\n")
 	if ApplyPreset("p", "mci") {
-		t.Error("Kharej pool config must be refused")
+		t.Error("The exit server pool config must be refused")
 	}
 	// a reverse Iran pool config: refused, the listener runs there
 	w("mode: client\ncarrier: wss\nreverse: true\n")
 	if ApplyPreset("p", "mci") {
-		t.Error("reverse Iran config must be refused")
+		t.Error("reverse the entry config must be refused")
 	}
 	// raw carriers carry no anti-censorship layer
 	w("mode: client\ncarrier: gre\n")

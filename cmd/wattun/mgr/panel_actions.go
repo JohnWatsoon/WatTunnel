@@ -64,12 +64,12 @@ var kharejWrites = map[string]bool{"tunnel.create": true, "tunnel.edit": true, "
 
 // KharejRefusal is scepterCodeErr's text on one line.
 func KharejRefusal(code int, p map[string]any) string {
-	s := fmt.Sprintf("Kharej refused it (code %d)", code)
+	s := fmt.Sprintf("The exit server refused it (code %d)", code)
 	if h := scepterCodeHint(code, p); h != "" {
 		s += ": " + h
 	}
 	if d, _ := p["detail"].(string); d != "" {
-		s += " (Kharej: " + d + ")"
+		s += " (Exit server: " + d + ")"
 	}
 	return s
 }
@@ -87,7 +87,7 @@ func KharejKeyRotate(via, name string) (local, token string, err error) {
 	}
 	token, _ = p["token"].(string)
 	if token == "" {
-		return "", "", fmt.Errorf("Kharej rotated the key but sent no token: read it on Kharej's console")
+		return "", "", fmt.Errorf("The exit server rotated the key but sent no token: read it on the exit server's console")
 	}
 	// the twin: same name and same Kharej host (the console's rule); else the only tunnel here dialing that host
 	host := scepterPeerHost(via)
@@ -100,7 +100,7 @@ func KharejKeyRotate(via, name string) (local, token string, err error) {
 		return "", token, nil
 	}
 	if _, err := scepterRotateLocalToken(local, token); err != nil {
-		return local, token, fmt.Errorf("Kharej is on the new key, but rewriting %s here failed: %v", local, err)
+		return local, token, fmt.Errorf("The exit server is on the new key, but rewriting %s here failed: %v", local, err)
 	}
 	scepterRotMark(local)
 	if err := Restart(Unit(local)); err != nil {
@@ -123,7 +123,7 @@ func scepterSameHost(host string) []string {
 func KharejBackup(p map[string]any) ([]byte, error) {
 	docs := scepterLogsOf(p)
 	if len(docs) != 1 {
-		return nil, fmt.Errorf("Kharej sent %d backup files, want exactly 1", len(docs))
+		return nil, fmt.Errorf("The exit server sent %d backup files, want exactly 1", len(docs))
 	}
 	_, raw, err := scepterParseBackupDoc(docs[0])
 	return raw, err
@@ -141,7 +141,7 @@ type SpeedResult struct {
 // SpeedTestOnce runs the tunnel's /speedtest one way (dir down|up) with mb megabytes.
 func SpeedTestOnce(name, dir string, mb int) (SpeedResult, error) {
 	if Role(name) != "Iran" {
-		return SpeedResult{}, fmt.Errorf("the speed test runs from the Iran side")
+		return SpeedResult{}, fmt.Errorf("the speed test runs from the entry side")
 	}
 	m := Cfg(name, "metrics")
 	if m == "" {
@@ -242,10 +242,10 @@ func KharejCreate(via, name, carrier, ports, domain string) (string, error) {
 		// take Kharej's half back, or it keeps the name and the next try is refused as "already used"
 		if n, _ := p["name"].(string); n != "" {
 			if _, refused, err := KharejCall(via, "tunnel.delete", map[string]any{"name": n, "confirm": n}); err == nil && refused == "" {
-				return "", fmt.Errorf("Kharej made the tunnel but its token could not be built here; it was deleted on Kharej again")
+				return "", fmt.Errorf("The exit server made the tunnel but its token could not be built here; it was deleted on the exit server again")
 			}
 		}
-		return "", fmt.Errorf("Kharej made the tunnel but its token could not be built here: read it on Kharej's console (token NAME)")
+		return "", fmt.Errorf("The exit server made the tunnel but its token could not be built here: read it on the exit server's console (token NAME)")
 	}
 	return tok, nil
 }
@@ -271,11 +271,11 @@ func KharejPairRotate(via []string) error {
 	}
 	line, _ := p["watp1"].(string)
 	if line == "" {
-		return fmt.Errorf("Kharej answered without a new credential")
+		return fmt.Errorf("The exit server answered without a new credential")
 	}
 	for _, n := range via {
 		if err := scepterPairTo(n, line); err != nil {
-			return fmt.Errorf("%s: %v (Kharej already has the new credential; the old one works for 5 minutes)", n, err)
+			return fmt.Errorf("%s: %v (the exit server already has the new credential; the old one works for 5 minutes)", n, err)
 		}
 		if IsActive(Unit(n)) {
 			_ = Restart(Unit(n))

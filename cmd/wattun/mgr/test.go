@@ -191,7 +191,7 @@ func SpeedTestDefault(name string, w io.Writer) { SpeedTest(name, 10, w) }
 // SpeedTest: port of speed_test(). name [mb=10].
 func SpeedTest(name string, mb int, w io.Writer) {
 	if roleName(name) == "Kharej" {
-		errLine(w, "Speed test runs on Iran only (press [m] here for live monitor)")
+		errLine(w, "Speed test runs on the entry server only (press [m] here for live monitor)")
 		return
 	}
 	m := p1Cfg(name, "metrics")
@@ -241,7 +241,7 @@ func SpeedTest(name string, mb int, w io.Writer) {
 		} else {
 			fmt.Fprintf(w, "  %s✗%s %-9s %sfailed%s  %s\n", RED, RST, lbl, RED, RST, r.err)
 			if containsStr(r.err, "1.8.1") {
-				warnLine(w, "Kharej runs older wattun — run: wattun-manager update")
+				warnLine(w, "The exit server runs older wattun — run: wattun-manager update")
 			}
 		}
 	}

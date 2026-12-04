@@ -175,7 +175,7 @@ func keepClaim(path string, c *wat.ScepterClient, logf func(string, ...any)) {
 		logf("scepter: claimed the pairing but storing it in %s failed: %v", path, err)
 		return
 	}
-	logf("scepter: paired — this Iran now holds its own credential (%s); the token alone no longer manages Kharej", path)
+	logf("scepter: paired — this entry server now holds its own credential (%s); the token alone no longer manages the exit server", path)
 }
 
 func init() {

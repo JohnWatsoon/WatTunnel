@@ -224,7 +224,7 @@ func DialScepter(tunnel string) (ScepterClient, error) { return scepterDial(tunn
 // surfaces at Call time as the engine's own error text.
 var scepterDial = func(tunnel string) (ScepterClient, error) {
 	if !IsPaired(tunnel) {
-		return nil, fmt.Errorf("tunnel '%s' is not paired — attach the watp1: line from Kharej first (Scepter screen, press a)", tunnel)
+		return nil, fmt.Errorf("tunnel '%s' is not paired — attach the watp1: line from the exit server first (Scepter screen, press a)", tunnel)
 	}
 	return scepterCLI{tunnel: tunnel}, nil
 }
@@ -386,27 +386,27 @@ func scepterCodeHint(code int, p map[string]any) string {
 		return ""
 	case scepterCodeBad:
 		if k := str("key"); k != "" {
-			return fmt.Sprintf("Kharej refused %q (%s)", k, orStr(str("why"), "bad value"))
+			return fmt.Sprintf("The exit server refused %q (%s)", k, orStr(str("why"), "bad value"))
 		}
 		if s := str("ports"); s != "" {
-			return "Kharej refused the ports: " + s
+			return "The exit server refused the ports: " + s
 		}
 		if s := str("detail"); s != "" {
-			return "Kharej refused it: " + s
+			return "Exit server refused it: " + s
 		}
 		if s := str("carrier"); s != "" {
-			return "Kharej cannot make a " + s + " tunnel this way (update wattun on Kharej, or pick another carrier)"
+			return "The exit server cannot make a " + s + " tunnel this way (update wattun on the exit server, or pick another carrier)"
 		}
 		if s := str("name"); s != "" {
 			return fmt.Sprintf("%q is not a valid tunnel name (1-32 letters, digits, - or _)", s)
 		}
-		return "Kharej refused the command (bad arguments)"
+		return "The exit server refused the command (bad arguments)"
 	case scepterCodeDenied:
 		switch str("need") {
 		case "proof":
-			return "Kharej is paired with another Iran (or its pairing was reset) — on Kharej: Pairing, then allow a new Iran"
+			return "The exit server is paired with another entry server (or its pairing was reset) — on the exit server: Pairing, then allow a new entry server"
 		case "hello":
-			return "the channel opened without a hello — update wattun on this Iran"
+			return "the channel opened without a hello — update wattun on this entry server"
 		}
 		return "needs the '" + orStr(str("need"), "higher") + "' permission on the pairing"
 	case scepterCodeStale:
@@ -417,39 +417,39 @@ func scepterCodeHint(code int, p map[string]any) string {
 		switch str("resource") {
 		case "tunnels":
 			if h := num("have"); h > 0 {
-				return fmt.Sprintf("Kharej already holds %d tunnels (its cap is %d) — delete unused ones there first", h, num("cap"))
+				return fmt.Sprintf("The exit server already holds %d tunnels (its cap is %d) — delete unused ones there first", h, num("cap"))
 			}
-			return fmt.Sprintf("Kharej holds its maximum of %d tunnel units (an auto tunnel counts 14 on older Kharej versions) — delete unused tunnels there, or update Kharej", num("cap"))
+			return fmt.Sprintf("The exit server holds its maximum of %d tunnel units (an auto tunnel counts 14 on older the exit versions) — delete unused tunnels there, or update the exit server", num("cap"))
 		case "units":
-			return fmt.Sprintf("Kharej runs %d units, its limit is %d (auto tunnels run up to 15 each) — delete unused tunnels there first", num("have"), num("cap"))
+			return fmt.Sprintf("The exit server runs %d units, its limit is %d (auto tunnels run up to 15 each) — delete unused tunnels there first", num("have"), num("cap"))
 		case "create":
-			return "Kharej takes 5 new tunnels in a row, then one every 10 s — wait a few seconds and retry"
+			return "The exit server takes 5 new tunnels in a row, then one every 10 s — wait a few seconds and retry"
 		case "probe":
-			return "Kharej allows 3 carrier tests in a row, then one every 30 s — wait a moment and retry"
+			return "The exit server allows 3 carrier tests in a row, then one every 30 s — wait a moment and retry"
 		case "carrier.change":
-			return "Kharej takes 5 tunnel changes in a row, then one every 10 s — wait a few seconds and retry"
+			return "The exit server takes 5 tunnel changes in a row, then one every 10 s — wait a few seconds and retry"
 		case "auto.test":
-			return "Kharej runs 2 auto tests in a row, then one a minute — wait and retry"
+			return "The exit server runs 2 auto tests in a row, then one a minute — wait and retry"
 		case "pair.rotate":
 			return "the pairing was rotated moments ago — wait 5 minutes and retry"
 		}
 		return "too many commands too fast — wait a moment and retry"
 	case scepterCodeUnknownCmd:
-		return "this Kharej does not know the command (needs wattun 3.5.0 there)"
+		return "this exit server does not know the command (needs wattun 3.5.0 there)"
 	case scepterCodeNotFound:
-		return "no such tunnel on Kharej (deleted from its console?)"
+		return "no such tunnel on the exit server (deleted from its console?)"
 	case scepterCodeInternal:
 		if rb, _ := p["rolled_back"].(bool); rb {
-			return "Kharej failed to apply it and rolled back — nothing changed"
+			return "The exit server failed to apply it and rolled back — nothing changed"
 		}
 		if s := str("detail"); s != "" {
-			return "Kharej-side failure: " + s
+			return "Exit-side failure: " + s
 		}
-		return "Kharej-side failure"
+		return "Exit-side failure"
 	case scepterCodeUnpaired:
 		return "the pairing is not active on this session"
 	case scepterCodeNameTaken:
-		return "the name '" + orStr(str("name"), "?") + "' is already used on Kharej"
+		return "the name '" + orStr(str("name"), "?") + "' is already used on the exit server"
 	case scepterCodePortBusy:
 		// the port arrives as a JSON number; a string is accepted for stubs
 		port := str("port")
@@ -460,13 +460,13 @@ func scepterCodeHint(code int, p map[string]any) string {
 		}
 		return "port " + orStr(port, "?") + " is already bound by " + orStr(str("user"), "another listener")
 	case scepterCodeCarrierNeeds:
-		return "carrier '" + orStr(str("carrier"), "?") + "' needs " + orStr(str("need"), "a different platform") + " on Kharej"
+		return "carrier '" + orStr(str("carrier"), "?") + "' needs " + orStr(str("need"), "a different platform") + " on exit server"
 	case scepterCodePortDenied:
 		port := ""
 		if f, ok := p["port"].(float64); ok {
 			port = strconv.FormatInt(int64(f), 10)
 		}
-		return "Kharej never forwards to port " + orStr(port, "?") + " (" + orStr(str("why"), "guarded") + ")"
+		return "The exit server never forwards to port " + orStr(port, "?") + " (" + orStr(str("why"), "guarded") + ")"
 	case scepterCodeTooLarge:
 		if s := str("why"); s != "" {
 			return "too large for the channel: " + s
@@ -606,8 +606,8 @@ func scepterScreen(n string) {
 	// views all need the channel, so they are not offered (they would only
 	// print the dial refusal).
 	for {
-		Page("Kharej server", n)
-		Say("  " + GRY + "◌" + RST + " not paired — attach the pairing line from Kharej (install.sh prints it)")
+		Page("Exit server", n)
+		Say("  " + GRY + "◌" + RST + " not paired — attach the pairing line from the exit server (install.sh prints it)")
 		Hint("Pairing needs wattun 3.5.0 on both servers; it then runs inside this tunnel.")
 		fmt.Fprintln(Stdout)
 		MenuLine(Stdout, "a", "attach pairing line", "0", "back")
@@ -630,7 +630,7 @@ func scepterScreen(n string) {
 // Validation is local and instant; the engine re-validates and owns storage.
 func scepterAttach(n string) {
 	fmt.Fprintln(Stdout)
-	if !AskOK("Pairing line from Kharej (watp1:...)", "", vScepterPair) {
+	if !AskOK("Pairing line from the exit server (watp1:...)", "", vScepterPair) {
 		Warn("No pairing attached.")
 		return
 	}
@@ -640,7 +640,7 @@ func scepterAttach(n string) {
 		Err(err.Error())
 		return
 	}
-	if !Confirm(fmt.Sprintf("Pair with Kharej %s (capabilities: %s)?", pl.UUID, pl.Caps.Labels()), true) {
+	if !Confirm(fmt.Sprintf("Pair with the exit server %s (capabilities: %s)?", pl.UUID, pl.Caps.Labels()), true) {
 		return
 	}
 	if err := scepterPairTo(n, line); err != nil {
@@ -688,12 +688,12 @@ func scepterPrintParams(p map[string]any) {
 // scepterCodeErr prints a non-OK answer: the machine code, its hint and any
 // detail Kharej attached.
 func scepterCodeErr(cmd string, res ScepterResult) {
-	Err(fmt.Sprintf("Kharej refused it (code %d)", res.Code)) // the command name is ours, not the user's (Handoff 4 R7)
+	Err(fmt.Sprintf("The exit server refused it (code %d)", res.Code)) // the command name is ours, not the user's (Handoff 4 R7)
 	if h := scepterCodeHint(res.Code, res.Params); h != "" {
 		Hint(h)
 	}
 	if d, _ := res.Params["detail"].(string); d != "" {
-		Hint("Kharej: " + d)
+		Hint("Exit server: " + d)
 	}
 }
 

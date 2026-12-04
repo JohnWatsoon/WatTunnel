@@ -261,7 +261,7 @@ func roleBadge() string {
 	case "kharej":
 		return SAF + "KHAREJ — the server" + RST
 	case "mixed":
-		return YEL + "Kharej + Iran — this host does both" + RST
+		return YEL + "The exit server + the entry server — this host does both" + RST
 	}
 	return GRY + "role not set" + RST
 }
@@ -285,9 +285,9 @@ func hostLine(names []string, infos map[string]*tunnelInfo) string {
 	}
 	switch serverSide() {
 	case "kharej":
-		parts = append(parts, "Kharej side")
+		parts = append(parts, "Exit side")
 	case "iran":
-		parts = append(parts, "Iran side")
+		parts = append(parts, "Entry side")
 	case "mixed":
 		parts = append(parts, "both sides")
 	}
@@ -386,12 +386,12 @@ func wideTable() bool { return TermCols() >= 112 }
 // on Iran it is the cockpit. An unset role shows Iran's row with a hint to set
 // the role, so the first pair stays reachable.
 func mainMenuItems(n int) []Item {
-	scepter := Item{Label: "Kharej server", Desc: "manage the paired Kharej from here: its tunnels, health, updates"}
+	scepter := Item{Label: "Exit server", Desc: "manage the paired exit server from here: its tunnels, health, updates"}
 	switch serverSide() {
 	case "kharej":
-		scepter = Item{Label: "Pairing", Desc: "which Iran server may manage this one: allow, revoke, audit"}
+		scepter = Item{Label: "Pairing", Desc: "which entry server may manage this one: allow, revoke, audit"}
 	case "":
-		scepter.Desc = "manage the paired Kharej — set this server's role in Settings to focus this menu"
+		scepter.Desc = "manage the paired exit server — set this server's role in Settings to focus this menu"
 	}
 	return []Item{
 		{Label: "Tunnels", Desc: fmt.Sprintf("watch traffic, restart, edit or delete (%d)", n)},
@@ -450,7 +450,7 @@ func MainMenu() int {
 		if animNow().Before(introUntil) {
 			tick = 250 * time.Millisecond // intro tail: the entry count-up needs sub-second frames, then the cadence returns to normal
 		}
-		tkey := "add Kharej"
+		tkey := "add exit server"
 		if serverSide() == "kharej" {
 			tkey = "pairing token"
 		}
@@ -519,12 +519,12 @@ func homeHead(w io.Writer, names []string, infos map[string]*tunnelInfo, stale [
 	GradBand(w, uiW())
 	gap(w, SecGap)
 	if len(names) == 0 {
-		hint := "Start on Kharej (the server outside), then paste its token on Iran."
+		hint := "Start on the exit server (the server outside), then paste its token on the entry server."
 		switch serverSide() {
 		case "iran":
-			hint = "Paste the token from your Kharej server: New tunnel → Paste a token."
+			hint = "Paste the token from your exit server: New tunnel → Paste a token."
 		case "kharej":
-			hint = "Create the tunnel here, then paste its token on the Iran server."
+			hint = "Create the tunnel here, then paste its token on the entry server."
 		}
 		fmt.Fprintf(w, "  %sNo tunnels yet.%s %s%s%s\n", BOLD, RST, GRY, hint, RST)
 		fmt.Fprintf(w, "  %sStart with New tunnel in the menu below.%s\n", GRY, RST)
@@ -543,7 +543,7 @@ func homeHead(w io.Writer, names []string, infos map[string]*tunnelInfo, stale [
 		}
 	}
 	if len(rp) > 0 {
-		fmt.Fprintf(w, "\n  %s!%s new token on %s: open it, press t and paste the token on Iran.\n", YEL, RST, strings.Join(rp, ", "))
+		fmt.Fprintf(w, "\n  %s!%s new token on %s: open it, press t and paste the token on the entry server.\n", YEL, RST, strings.Join(rp, ", "))
 	}
 	if len(stale) > 0 {
 		fmt.Fprintf(w, "\n  %s!%s %s still runs the old binary: open it and restart to load %s.\n", YEL, RST, strings.Join(stale, ", "), orStr(Ver, "the new version"))
@@ -849,7 +849,7 @@ func pairLines(w io.Writer) {
 	pairKick()
 	pairs := pairedTunnels()
 	if len(pairs) == 0 {
-		fmt.Fprintf(w, "  %s◌%s %sKharej%s  %snot paired — press t and paste the pairing token Kharej shows%s\n",
+		fmt.Fprintf(w, "  %s◌%s %sExit server%s  %snot paired — press t and paste the pairing token the exit server shows%s\n",
 			GRY, RST, BOLD, RST, GRY, RST)
 		return
 	}
@@ -859,7 +859,7 @@ func pairLines(w io.Writer) {
 		doc, fail := pairDocs[n], pairFail[n]
 		switch {
 		case fail != "":
-			fmt.Fprintf(w, "  %s!%s %sKharej %s%s  %sunreachable: %s%s\n", YEL, RST, BOLD, trunc(pairShort(n), 16), RST, YEL, fail, RST)
+			fmt.Fprintf(w, "  %s!%s %sExit server %s%s  %sunreachable: %s%s\n", YEL, RST, BOLD, trunc(pairShort(n), 16), RST, YEL, fail, RST)
 		case doc != nil:
 			// The status dot breathes (◆↔◇) only while a refresh is in flight
 			// — a live "working" tell; a settled pair holds the solid diamond.
@@ -867,10 +867,10 @@ func pairLines(w io.Writer) {
 			if pairFlying && !Breath(pairBreathMS) {
 				dot = "◇"
 			}
-			fmt.Fprintf(w, "  %s%s%s %sKharej %s%s  %s%d tunnel(s) · up %s%s\n",
+			fmt.Fprintf(w, "  %s%s%s %sExit server %s%s  %s%d tunnel(s) · up %s%s\n",
 				GRN, dot, RST, BOLD, trunc(pairShort(n), 16), RST, GRY, len(doc.Tunnels), scepterUp(doc.UptimeS), RST)
 		default:
-			fmt.Fprintf(w, "  %s%s%s %sKharej %s%s  %schecking…%s\n",
+			fmt.Fprintf(w, "  %s%s%s %sExit server %s%s  %schecking…%s\n",
 				GRY, homeSpin.Frame(), RST, BOLD, trunc(pairShort(n), 16), RST, GRY, RST)
 		}
 	}
@@ -1013,7 +1013,7 @@ func toolsMenu() int {
 			{Label: "Update", Desc: "get the newest wattun · roll back"},
 			{Label: "Monitor", Desc: "speed test · live monitor · all tunnels"},
 			{Label: "Maintenance", Desc: "back up · restore · offline bundle"},
-			{Label: "Host security", Desc: "Iran firewall · kernel boost"},
+			{Label: "Host security", Desc: "The entry firewall · kernel boost"},
 			{Label: "Route", Desc: "find a carrier · blackout kit"}, // off the home menu since 4.0.12: the home stays short
 		}
 		i, k := Choose(func(w io.Writer) { Title(w, "Tools", "grouped by what they touch") }, items, &sel, []string{"⏎", "open", "esc", "back"}, 0)
@@ -1089,8 +1089,8 @@ func toolsMenu() int {
 			})
 		case 3:
 			toolGroup("Tools · Host security", []toolAction{
-				{"Iran firewall", "block access to this server from inside Iran", func() int {
-					Page("Iran firewall", "")
+				{"Entry firewall", "block access to this server from inside Iran", func() int {
+					Page("Entry firewall", "")
 					dispatch("iran_firewall_cmd")
 					Pause()
 					return 0
@@ -1218,7 +1218,7 @@ func statusAll() bool {
 		StatusRow(Stdout, n)
 	}
 	if len(names) == 0 {
-		Warn("No tunnels yet. Start with Kharej: run " + P.Self + " and choose New tunnel.")
+		Warn("No tunnels yet. Start with the exit server: run " + P.Self + " and choose New tunnel.")
 		return false
 	}
 	return true
@@ -1368,14 +1368,14 @@ func onOff(b bool) string {
 func settingsItems() []Item {
 	px := ConfGet("update-proxy", "")
 	items := []Item{
-		{Label: "Auto-heal", Desc: onOff(healOn()) + GRY + "   restarts down Iran tunnels, keeps auto tunnels in step"},
+		{Label: "Auto-heal", Desc: onOff(healOn()) + GRY + "   restarts down the entry tunnels, keeps auto tunnels in step"},
 		{Label: "Animations", Desc: onOff(ConfGet("anim", "1") == "1") + GRY + "   spinners and the wordmark reveal"},
 		{Label: "Kernel boost", Desc: onOff(fileExists(boostSysctl())) + GRY + "   BBR, fq, 64 MiB buffers"},
 		{Label: "Update proxy", Desc: orStr(px, "direct") + GRY + "   mirror or proxy for updates"},
-		{Label: "Server role", Desc: orStr(serverSide(), "not set") + GRY + "   Kharej (outside) or Iran (inside)"},
+		{Label: "Server role", Desc: orStr(serverSide(), "not set") + GRY + "   Exit server (outside) or the entry server (inside)"},
 	}
 	if serverSide() != "iran" || fileExists(pairStorePath()) {
-		desc := GRY + "off" + RST + GRY + "   which Iran server may manage this one" + RST
+		desc := GRY + "off" + RST + GRY + "   which entry server may manage this one" + RST
 		if c, st := pairLoad(); st == 0 {
 			desc = GRN + "paired" + RST + GRY + "   (" + capTier(c.line.Caps) + ") allow, revoke, audit" + RST
 		}
@@ -1476,8 +1476,8 @@ func askSide() string {
 	ClearScreen()
 	for {
 		items := []Item{
-			{Label: "Kharej", Desc: "the server outside: runs the service, makes the token"},
-			{Label: "Iran", Desc: "the server inside: users connect here"},
+			{Label: "Exit server", Desc: "the server outside: runs the service, makes the token"},
+			{Label: "Entry server", Desc: "the server inside: users connect here"},
 		}
 		i, k := Choose(func(w io.Writer) { Title(w, "Server role", "which server is this?") }, items, &sel, []string{"⏎", "choose", "esc", "back"}, 0)
 		if i >= 0 {
@@ -1614,15 +1614,15 @@ func pairStatus() []string {
 	c, st := pairLoad()
 	switch st {
 	case 2:
-		return []string{KV(11, "pairing", GRY+"waiting"+RST+GRY+" (the first updated Iran tunnel that connects pairs itself, old tokens too)"+RST)}
+		return []string{KV(11, "pairing", GRY+"waiting"+RST+GRY+" (the first updated the entry tunnel that connects pairs itself, old tokens too)"+RST)}
 	case 3:
-		return []string{KV(11, "pairing", RED+"revoked"+RST+GRY+" (no Iran can manage this server — allow a new Iran to pair)"+RST)}
+		return []string{KV(11, "pairing", RED+"revoked"+RST+GRY+" (no entry server can manage this server — allow a new entry server to pair)"+RST)}
 	case 1:
 		return []string{KV(11, "pairing", YEL+"unreadable"+RST+GRY+" ("+pairStorePath()+" is not a format this manager reads)"+RST)}
 	}
 	state := GRN + "on" + RST
 	if b, _ := os.ReadFile(pairStorePath()); strings.Contains(string(b), "\n# claimed") {
-		state = GRN + "paired with an Iran" + RST
+		state = GRN + "paired with an entry server" + RST
 	}
 	rows := []string{
 		KV(11, "pairing", state),
@@ -1637,7 +1637,7 @@ func pairStatus() []string {
 		// takes only the current credential — the old line sits in the store as
 		// reference for the rotation window.
 		if left := c.oldKeyExpires - time.Now().Unix(); left > 0 {
-			rows = append(rows, KV(11, "rotation", YEL+"attach the new line on Iran now — window "+strconv.FormatInt(left, 10)+"s"+RST))
+			rows = append(rows, KV(11, "rotation", YEL+"attach the new line on the entry server now — window "+strconv.FormatInt(left, 10)+"s"+RST))
 		} else {
 			rows = append(rows, KV(11, "rotation", GRY+"old key expired"+RST))
 		}
@@ -1677,7 +1677,7 @@ func pairCapsOK(s string) bool {
 // written by wattun -pair-to; rewriting it here would desync the pair.
 func pairKharejOnly() bool {
 	if serverSide() == "iran" {
-		Err("This is a Kharej action; on Iran, pairing happens by itself when a tunnel connects.")
+		Err("This is an exit server action; on the entry server, pairing happens by itself when a tunnel connects.")
 		return false
 	}
 	return true
@@ -1705,10 +1705,10 @@ func scepterConsole() {
 		sel := 0
 		for {
 			head := func(w io.Writer) {
-				Title(w, "Pairing", "Iran · read-only")
+				Title(w, "Pairing", "Entry server · read-only")
 				Panel(w, "Pairing", pairStatus()...)
 				gap(w, SecGap)
-				Hint("This Iran pairs itself with Kharej the first time a tunnel made from a pairing token connects.")
+				Hint("This entry server pairs itself with the exit server the first time a tunnel made from a pairing token connects.")
 				gap(w, SecGap)
 			}
 			i, k := Choose(head, []Item{{Key: "a", Label: "Audit tail", Desc: "the last entries of .pairing.audit"}},
@@ -1730,15 +1730,15 @@ func scepterConsole() {
 	for {
 		_, st := pairLoad()
 		head := func(w io.Writer) {
-			Title(w, "Pairing", "which Iran manages this server")
+			Title(w, "Pairing", "which entry server manages this server")
 			Panel(w, "Pairing", pairStatus()...)
 			gap(w, SecGap)
 		}
 		items := []Item{
-			{Key: "t", Label: "Pairing token", Desc: "the token the Iran server adds this Kharej with; rotate it"},
-			{Key: "o", Label: "Allow a new Iran", Desc: "end the current pairing; the next Iran that connects takes over", Off: st == 2},
-			{Key: "x", Label: "Revoke", Desc: "no Iran manages this server; tunnels keep running", Off: st == 3},
-			{Key: "r", Label: "Rotate", Desc: "new key; give the new line to Iran", Off: st != 0},
+			{Key: "t", Label: "Pairing token", Desc: "the token the entry server adds this exit server with; rotate it"},
+			{Key: "o", Label: "Allow a new entry server", Desc: "end the current pairing; the next entry server that connects takes over", Off: st == 2},
+			{Key: "x", Label: "Revoke", Desc: "no entry server manages this server; tunnels keep running", Off: st == 3},
+			{Key: "r", Label: "Rotate", Desc: "new key; give the new line to the entry server", Off: st != 0},
 			{Key: "p", Label: "Pair by hand", Desc: "generate or adopt a watp1: line"},
 			{Key: "a", Label: "Audit log", Desc: "the last pairing changes"},
 		}
@@ -1779,7 +1779,7 @@ func scepterPair() {
 		return
 	}
 	if c, st := pairLoad(); st == 0 {
-		if !Confirm(fmt.Sprintf("A pairing already exists (%s). Replace it? Iran must be given the new line.", c.line.UUID), false) {
+		if !Confirm(fmt.Sprintf("A pairing already exists (%s). Replace it? The entry server must be given the new line.", c.line.UUID), false) {
 			return
 		}
 	}
@@ -1818,7 +1818,7 @@ func scepterPair() {
 	}
 	fmt.Fprintln(Stdout)
 	fmt.Fprintf(Stdout, "  %s%s%s\n\n", BOLD+YEL, MakePairingLine(p.Version, p.UUID, p.Key, p.Caps), RST)
-	Hint("Give this watp1: line to the Iran server (wattun 3.5.0 on both servers).")
+	Hint("Give this watp1: line to the entry server (wattun 3.5.0 on both servers).")
 }
 
 // scepterRotate mints a new key under the same UUID, keeping the original
@@ -1857,7 +1857,7 @@ func scepterRotate() {
 	}
 	fmt.Fprintln(Stdout)
 	fmt.Fprintf(Stdout, "  %s%s%s\n\n", BOLD+YEL, MakePairingLine(p.Version, p.UUID, p.Key, p.Caps), RST)
-	Hint("Attach this new watp1: line on Iran NOW (rotation takes effect at the next store poll).")
+	Hint("Attach this new watp1: line on the entry server NOW (rotation takes effect at the next store poll).")
 }
 
 // scepterRevoke unpairs: drop the credential locally; tunnels keep running
@@ -1869,7 +1869,7 @@ func scepterRevoke() {
 	c, st := pairLoad()
 	switch st {
 	case 3:
-		Err("The pairing is already revoked (allow a new Iran to pair again).")
+		Err("The pairing is already revoked (allow a new entry server to pair again).")
 		return
 	case 1:
 		pairReadable()
@@ -1879,7 +1879,7 @@ func scepterRevoke() {
 	if c != nil {
 		id = c.line.UUID
 	}
-	if !Confirm("Revoke the pairing? No Iran can manage this server until you allow a new one; tunnels keep running.", false) {
+	if !Confirm("Revoke the pairing? No entry server can manage this server until you allow a new one; tunnels keep running.", false) {
 		return
 	}
 	if !pairAudit("pair_revoked", id) {
@@ -1903,13 +1903,13 @@ func scepterReopen() {
 	}
 	c, st := pairLoad()
 	if st == 2 {
-		Hint("Nothing to do: no Iran is paired yet; the next one to connect pairs itself.")
+		Hint("Nothing to do: no entry server is paired yet; the next one to connect pairs itself.")
 		return
 	}
 	if st == 1 && !pairReadable() {
 		return
 	}
-	if !Confirm("Allow a new Iran to pair? The current pairing ends; the next updated Iran tunnel that connects takes over.", false) {
+	if !Confirm("Allow a new entry server to pair? The current pairing ends; the next updated the entry tunnel that connects takes over.", false) {
 		return
 	}
 	id := "revoked"
@@ -1920,7 +1920,7 @@ func scepterReopen() {
 		return
 	}
 	_ = os.Remove(pairStorePath())
-	Ok("Pairing open: the next updated Iran tunnel that connects to this server pairs itself.")
+	Ok("Pairing open: the next updated the entry tunnel that connects to this server pairs itself.")
 }
 
 // ---- auto-heal timer (bash heal_enable / heal_disable / ensure_heal_timer) ----

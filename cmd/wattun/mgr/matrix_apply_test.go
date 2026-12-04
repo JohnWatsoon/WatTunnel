@@ -22,7 +22,7 @@ func TestApplyMatrixVariant(t *testing.T) {
 		return nil
 	}
 	defer func() { P, p1Systemctl = oldP, oldSys }()
-	conf := "# WatTunnel - Iran (client). Created by wattun-manager.\nmode: client\ncarrier: tcp+tls\n" +
+	conf := "# WatTunnel - the entry server (client). Created by wattun-manager.\nmode: client\ncarrier: tcp+tls\n" +
 		"fake-sni: old.example\nfake-mode: seq\nfake-ttl: 7\nech: ladder\nmetrics: 127.0.0.1:19750\n"
 	if err := os.WriteFile(filepath.Join(dir, "t1.yml"), []byte(conf), 0o600); err != nil {
 		t.Fatal(err)

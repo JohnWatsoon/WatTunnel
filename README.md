@@ -4,7 +4,7 @@
 
 # 🪁 WatTunnel
 
-**Encrypted Iran ↔ Kharej port forwarding that keeps working when the network is filtered, even when only ping gets through.**
+**Encrypted port forwarding from an entry server to an exit server that keeps working when the network is filtered, even when only ping gets through.**
 
 [![Release](https://img.shields.io/badge/release-v4.1.1-blue?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
@@ -21,8 +21,9 @@
 
 ## Install
 
-You need two Linux servers (amd64 or arm64) with systemd and root. **Set up Kharej first**: it makes the token that
-Iran needs.
+You need two Linux servers (amd64 or arm64) with systemd and root. **Set up the exit server first**: it makes the token that
+the entry server needs. The entry server (in Iran, say) is where users connect; the exit server (abroad) forwards
+their traffic to its own services. Older versions called them Iran and Kharej.
 
 **1. Install on both servers**
 
@@ -31,18 +32,18 @@ bash <(curl -fsSL https://raw.githubusercontent.com/JohnWatsoon/WatTunnel/main/i
 ```
 
 <details>
-<summary>GitHub is blocked on the Iran server? (Offline install &amp; update)</summary>
+<summary>GitHub is blocked on the entry server? (Offline install &amp; update)</summary>
 
-**Recommended — signed offline bundle (no GitHub needed on Iran):**
+**Recommended — signed offline bundle (no GitHub needed on the entry server):**
 
-1. On **Kharej** (after installing WatTunnel there), build a verified archive:
+1. On **the exit server** (after installing WatTunnel there), build a verified archive:
 
 ```bash
 wattun bundle amd64          # writes wattun-offline-amd64.tar.gz (or arm64)
 scp wattun-offline-amd64.tar.gz root@IRAN_IP:/root/
 ```
 
-2. On **Iran**, install or update from that file (checked against the pinned RSA release signature):
+2. On **the entry server**, install or update from that file (checked against the pinned RSA release signature):
 
 ```bash
 # Fresh install:
@@ -63,28 +64,28 @@ WAT_CURL_PROXY=socks5h://127.0.0.1:1080 bash install.sh
 In `wattun` → `s` (Settings) → `p`, you can save a mirror or proxy URL once so future `wattun update` runs use it automatically. You can also download `wattun-linux-amd64`, `install.sh`, `wattun-manager`, `SHA256SUMS` and `SHA256SUMS.sig` from [releases](https://github.com/JohnWatsoon/WatTunnel/releases) into one folder and run `bash install.sh`.
 </details>
 
-**2. Kharej.** Run `wattun`, press `n` (new tunnel), choose **Kharej**, and pick **Auto** as the connection type. You
+**2. The exit server.** Run `wattun`, press `n` (new tunnel), choose **Exit server**, and pick **Auto** as the connection type. You
 get a token:
 
 ```
 wat1:aWNtcHwyMDMuMC4xMTMuMTB8a1E3...
 ```
 
-**3. Iran.** Run `wattun`, press `n`, choose **Iran**, and paste the token. The menu tests every connection type and
+**3. The entry server.** Run `wattun`, press `n`, choose **Entry server**, and paste the token. The menu tests every connection type and
 offers the fastest that works: press **Enter** to take it. Then enter your ports, for example `443, 8443:443, 53/udp`
-(`8443:443` means users connect to Iran port 8443 and reach Kharej port 443).
+(`8443:443` means users connect to the entry port 8443 and reach the exit port 443).
 
 ```
   ✔ Writing key and config
   ✔ Starting wattun@iran
   ✔ CONNECTED (RTT 41.3 ms)
 
-  users ──► Iran :8443 ══ tcp ══► Kharej ──► 127.0.0.1:443
+  users ──► entry :8443 ══ tcp ══► exit ──► 127.0.0.1:443
 ```
 
-Done. Users connect to the Iran server's IP, and Kharej forwards only to its own `127.0.0.1`.
+Done. Users connect to the entry server's IP, and the exit server forwards only to its own `127.0.0.1`.
 
-> **Important (avoid Iran IP filtering):** WatTunnel encrypts only **Iran ↔ Kharej**. Your panel inbound on Kharej (the config you give end users) **must also be encrypted** — use **VLESS+Reality**, **VLESS+WS+TLS**, **VLESS Encryption (PQ)**, or **Shadowsocks 2022**. Plain `VLESS + TCP header` is unencrypted between the user and your Iran server, so Iranian ISP DPI detects and blocks the Iran IP.
+> **Important (avoid the entry IP filtering):** WatTunnel encrypts only **the entry server ↔ the exit server**. Your panel inbound on the exit server (the config you give end users) **must also be encrypted** — use **VLESS+Reality**, **VLESS+WS+TLS**, **VLESS Encryption (PQ)**, or **Shadowsocks 2022**. Plain `VLESS + TCP header` is unencrypted between the user and your entry server, so Iranian ISP DPI detects and blocks the entry IP.
 
 **Auto uses data.** The manager prints the worst case before it starts: up to 1184 MB for a normal test, and far less on a filtered route (the *+ Extended* test preset adds the 13 shaped carriers, up to 416 MB more). On a traffic-billed server, pick a type yourself:
 
@@ -94,12 +95,12 @@ Done. Users connect to the Iran server's IP, and Kharej forwards only to its own
 | UDP passes | `udp` (lowest latency) |
 | TCP passes | `tcp`, or `tls` to look like HTTPS |
 | Only a CDN gets out, or SNI is filtered | `wss` through Cloudflare ([CDN setup](docs/TECHNICAL.md#cdn-tuning)) |
-| Only Kharej can reach Iran | any of the above with [reverse mode](docs/TECHNICAL.md#reverse-mode) |
+| Only the exit server can reach the entry server | any of the above with [reverse mode](docs/TECHNICAL.md#reverse-mode) |
 
 ## Day to day
 
 `wattun` opens the dashboard. Press a tunnel's number for its page (logs, diagnose, speed test, ports, change connection
-type with **c**), `u` updates, and `s` holds rollback and auto-heal. Auto-heal restarts an Iran tunnel whose link has
+type with **c**), `u` updates, and `s` holds rollback and auto-heal. Auto-heal restarts an entry tunnel whose link has
 been down for 3 minutes.
 
 ```bash
@@ -114,76 +115,76 @@ wattun update          # update the binary and the menu (or: wattun update --fro
 |---|---|
 | `up` | The link works (including when an auto tunnel connects over a background carrier) |
 | `partial` | The link works but a bond leg is down; the tunnel page shows how many |
-| `waiting` / `down` | No link (`waiting` on Kharej, `down` on Iran) |
+| `waiting` / `down` | No link (`waiting` on exit server, `down` on entry server) |
 | `unknown` | The tunnel's stats did not answer, so the state is not known |
 | `stopped` | The service is not running |
 
-**Always-open Auto & random ports.** An auto Kharej tunnel appears as one unified entry and keeps all test carriers
+**Always-open Auto & random ports.** An auto exit tunnel appears as one unified entry and keeps all test carriers
 open automatically in the background on verified-free random high ports (`10000..32767`, never taking `443`, `80`,
-`8080`, or `8443` unless you ask or pass `--cdn-domain`), so Iran can re-test (`wattun auto-test NAME`), bond, or
+`8080`, or `8443` unless you ask or pass `--cdn-domain`), so the entry server can re-test (`wattun auto-test NAME`), bond, or
 auto-heal failover at any time without port conflicts or manual carrier toggles. Existing 3.3.3–3.3.7 narrowed or
 finalized tunnels reopen automatically on update.
 
-## Scepter: pair once, manage from Iran
+## Scepter: pair once, manage from the entry server
 
-**4.0.0: old tunnels link Kharej by themselves (update both servers).** Tunnels made before 3.5 carry no pairing
-in their token. Once both servers run 4.0.0, each of them pairs as if its token said `pair=full`: the first Iran
-that connects claims that Kharej, and the web panel and "Update all" reach it with no token to paste. Updating Iran
-first is fine: it links within 30 seconds of Kharej's update, with no restart. `pairing: false` in a tunnel's
-config keeps it out. Anyone who holds an old tunnel token could claim that Kharej first, so update Iran before or
-together with Kharej. To give a Kharej to a different Iran, use `wattun pair-token` there and `wattun add-kharej`
-on the new Iran.
+**4.0.0: old tunnels link the exit server by themselves (update both servers).** Tunnels made before 3.5 carry no pairing
+in their token. Once both servers run 4.0.0, each of them pairs as if its token said `pair=full`: the first entry server
+that connects claims that exit server, and the web panel and "Update all" reach it with no token to paste. Updating the entry server
+first is fine: it links within 30 seconds of the exit server's update, with no restart. `pairing: false` in a tunnel's
+config keeps it out. Anyone who holds an old tunnel token could claim that exit server first, so update the entry server before or
+together with the exit server. To give an exit server to a different entry server, use `wattun pair-token` there and `wattun add-kharej`
+on the new entry server.
 
-**3.6.1: pairing in one step (both servers need 3.6.1).** The installer asks for the role. On Kharej it shows
+**3.6.1: pairing in one step (both servers need 3.6.1).** The installer asks for the role. On the exit server it shows
 the **pairing token** right away; later, `wattun` and then `t` on the dashboard shows it again, with a Rotate
-button (the old token stops working, and the Iran server has to add this Kharej again). On Iran, `t` on the
-dashboard (or `a` in Kharej servers, or **Add Kharej** in the web panel) asks for that token, tests which
-carriers reach Kharej, and pairs. One Iran server can add several Kharej servers this way. Behind it sits a
+button (the old token stops working, and the entry server has to add this exit server again). On the entry server, `t` on the
+dashboard (or `a` in exit servers, or **Add the exit server** in the web panel) asks for that token, tests which
+carriers reach the exit server, and pairs. One entry server can add several exit servers this way. Behind it sits a
 small **pairing link**: a tunnel of its own that carries only the management channel. It never shows in the
-tunnel lists, only as "pairing link" on the Kharej servers page; heal and start/restart all keep it running.
-Tunnels are then made from Iran with New tunnel, "On Kharej and here". The commands are `wattun pair-token
-[--rotate]` (Kharej), `wattun add-kharej --token wat1:...` and `wattun remove-kharej HOST` (Iran). Removing a
-Kharej keeps its tunnels running. Older pairs made with a tunnel token keep working as before.
+tunnel lists, only as "pairing link" on the exit servers page; heal and start/restart all keep it running.
+Tunnels are then made from the entry server with New tunnel, "On the exit server and here". The commands are `wattun pair-token
+[--rotate]` (Kharej), `wattun add-kharej --token wat1:...` and `wattun remove-kharej HOST` (the entry server). Removing a
+the exit server keeps its tunnels running. Older pairs made with a tunnel token keep working as before.
 
 3.5.0 adds an optional pairing between the two servers (both ends need 3.5.0) and makes it automatic — the
-setup has no manual pairing steps: install on Kharej and let the wizard create tunnel 1 (the token it prints
-ONCE carries the pairing inside it, and the wizard writes the latch port for you), install on Iran and paste
-that token, and the cockpit is live. The token only starts the pairing: the first Iran that connects
-receives its own fresh key, and after that the token alone cannot manage Kharej (it still runs the tunnel).
-No SSH to Kharej after setup. The tunnel then carries a hidden, encrypted
+setup has no manual pairing steps: install on the exit server and let the wizard create tunnel 1 (the token it prints
+ONCE carries the pairing inside it, and the wizard writes the latch port for you), install on the entry server and paste
+that token, and the cockpit is live. The token only starts the pairing: the first entry server that connects
+receives its own fresh key, and after that the token alone cannot manage the exit server (it still runs the tunnel).
+No SSH to the exit server after setup. The tunnel then carries a hidden, encrypted
 management channel — a reserved stream inside the session's encryption, with a capability tier on the
 credential (`tunnel` < `create` < `manage` < `full`) and every command checked, rate-limited and journaled on
-Kharej. If the tunnel dies, revival is automatic: it keeps dialing on its own, and a client config that also
-carries the latch port contacts Kharej's **scepter latch** — a shaped wss listener that arms while every unit
+the exit server. If the tunnel dies, revival is automatic: it keeps dialing on its own, and a client config that also
+carries the latch port contacts the exit server's **scepter latch** — a shaped wss listener that arms while every unit
 of the pair is down — first after 30 seconds, then less often up to every 10 minutes, until the channel is
 back; a contact must prove the 32-byte pairing key before anything is served, and the listener closes again
-on first contact. Reverse tunnels need no latch: Kharej keeps dialing Iran by itself. The channel never
+on first contact. Reverse tunnels need no latch: the exit server keeps dialing the entry server by itself. The channel never
 appears on any dashboard; only the doctor sees it. Rotating the pairing key works from the cockpit or the
-Kharej console; revoking stays a Kharej-console action (Pairing: revoke) — the channel must not be able to
-revoke itself, that is the trust boundary. A revoked Kharej stays unpaired until its owner picks "Allow a new
-Iran to pair" there, which is also the way back after losing the Iran server. Kharej never forwards to its
+the exit console; revoking stays an exit-console action (Pairing: revoke) — the channel must not be able to
+revoke itself, that is the trust boundary. A revoked exit server stays unpaired until its owner picks "Allow a new
+the entry server to pair" there, which is also the way back after losing the entry server. The exit server never forwards to its
 own SSH, metrics or latch ports, whatever the pairing asks.
 
-What Iran can do over the channel — all of it from the Go manager's `wattun scepter` cockpit (`wattun -scepter-call CMD` is the scriptable one-shot form):
+What the entry server can do over the channel — all of it from the Go manager's `wattun scepter` cockpit (`wattun -scepter-call CMD` is the scriptable one-shot form):
 
 | Area | Commands |
 |---|---|
 | Read | live state, the tunnel list, per-tunnel stats, logs, events, history |
-| Write | create, edit and delete tunnels, start/stop/restart, per-port limits, presets — each is validate → backup → apply → verify, rolled back on failure. A tunnel created from Iran is set up on both servers at once, with no token to copy |
-| Remote carrier work | open a probe listener on Kharej and speed-test it from Iran (`test.open`/`test.close`), switch a remote tunnel's carrier with an automatic rollback (`carrier.change`), run and apply the carrier ranking (`auto.test`/`auto.rows`/`auto.apply`) |
-| Operations | update Kharej's binary with a rollback watchdog (`update.run`), structured doctor output, a full config backup as a verified tarball, the audit trail |
+| Write | create, edit and delete tunnels, start/stop/restart, per-port limits, presets — each is validate → backup → apply → verify, rolled back on failure. A tunnel created from the entry server is set up on both servers at once, with no token to copy |
+| Remote carrier work | open a probe listener on the exit server and speed-test it from the entry server (`test.open`/`test.close`), switch a remote tunnel's carrier with an automatic rollback (`carrier.change`), run and apply the carrier ranking (`auto.test`/`auto.rows`/`auto.apply`) |
+| Operations | update the exit server's binary with a rollback watchdog (`update.run`), structured doctor output, a full config backup as a verified tarball, the audit trail |
 
 Details and the full command table:
 [TECHNICAL.md](docs/TECHNICAL.md#scepter-the-pairing-and-management-plane-350).
 
-## Web panel (Iran server)
+## Web panel (the entry server)
 
-3.6.0 adds an optional browser dashboard on the Iran server: live download and upload per tunnel, a health
-gauge, a 24-hour outage watchdog, per-tunnel history and logs, and the paired Kharej servers seen through the
+3.6.0 adds an optional browser dashboard on the entry server: live download and upload per tunnel, a health
+gauge, a 24-hour outage watchdog, per-tunnel history and logs, and the paired exit servers seen through the
 scepter channel. It also manages them: start, stop and restart, ports and limits, speed tests, new tunnels
-(on Kharej and here in one go), delete, updates and rollback, backups and restore, 30 days of traffic, alerts,
+(on the exit server and here in one go), delete, updates and rollback, backups and restore, 30 days of traffic, alerts,
 and its own certificate (your own, a private CA for your phone, or ACME for a domain or the server's IP). It also
-shows per-port use and quotas (with reset), rotates or forgets a Kharej pairing, deletes a tunnel on both servers,
+shows per-port use and quotas (with reset), rotates or forgets an exit pairing, deletes a tunnel on both servers,
 moves itself to another port, encrypts backup downloads with a passphrase, previews a restore before it writes
 anything, warns about quotas, new releases and speed drops, and can show dates in the Persian calendar. Carrier
 tests run live in the page; when one ends you can switch to any working carrier or bond several, and a bonded
@@ -191,7 +192,7 @@ tunnel's mode and legs (mute, unmute) are in its drawer. The map finds where you
 IP-location service, so that service sees their IPs). Actions that
 show a key or cannot be undone need 2FA plus your password and a fresh code.
 
-The installer asks `Turn on the web panel ...? [Y/n]` when you pick Iran (Enter = yes). Later, or on an
+The installer asks `Turn on the web panel ...? [Y/n]` when you pick the entry server (Enter = yes). Later, or on an
 existing server:
 
 ```bash
@@ -200,7 +201,7 @@ wattun panel 2fa       # optional: authenticator app 2FA from the console (or in
 wattun panel off       # stop it; --forget also deletes its address and password
 ```
 
-It listens on a random port behind a random secret path, with its own certificate (Iran servers often cannot
+It listens on a random port behind a random secret path, with its own certificate (entry servers often cannot
 get one from a CA, so the browser warns once: compare the fingerprint the console printed). Anything outside the
 secret path looks like a default nginx 404, and 5 wrong passwords ban the address for 15 minutes.
 Authenticator-app 2FA with 10 one-time recovery codes is in the panel's Settings.
@@ -208,7 +209,7 @@ Details: [TECHNICAL.md](docs/TECHNICAL.md#web-panel-360).
 
 ## What it does
 
-WatTunnel connects an **Iran** server (where your users connect) to a **Kharej** server (where your service runs) and
+WatTunnel connects an **the entry server** server (where your users connect) to a **the exit server** server (where your service runs) and
 forwards any TCP or UDP port between them. One static binary, no dependencies.
 
 - **Rides what your route lets through:** `icmp`, `udp`, `tcp`, `tls`, `ws`, `wss`, `h2`, `h2c`, `grpc`, `gre`, `ipip`,
@@ -241,7 +242,7 @@ Real servers, unfiltered path. Full tables and how each was measured:
 
 ### On filtered routes
 
-On a route that **cuts every direct Iran → Kharej flow within a second** (UDP after 3 datagrams, TCP after 3 KB, on every
+On a route that **cuts every direct entry server → the exit server flow within a second** (UDP after 3 datagrams, TCP after 3 KB, on every
 port, with every payload), plain tunnels connect for a moment and die. Through that filter (3.0.0, one vCPU per server,
 82 ms, one run each, so read these as orders of magnitude):
 
@@ -249,9 +250,9 @@ port, with every payload), plain tunnels connect for a moment and die. Through t
 |---|---|---|
 | Direct `udp-dns`: every datagram looks like DNS on port 53 | **36 MB/s** | **29 MB/s** |
 | Direct `tcp` + fake-SNI `rst`, pool-rotate | 28 MB/s | 32 MB/s |
-| Reverse `tcp` (Kharej dials Iran), pool-rotate | 28 MB/s | 32 MB/s |
+| Reverse `tcp` (The exit server dials the entry server), pool-rotate | 28 MB/s | 32 MB/s |
 | Reverse `wss` / `tls` / `h2` | 22-25 MB/s | 27-30 MB/s |
-| Reverse `udp` (Iran never sends first) | 21 MB/s | 19 MB/s |
+| Reverse `udp` (The entry server never sends first) | 21 MB/s | 19 MB/s |
 
 On another route, where Cloudflare passes only flows named `www.cloudflare.com`, `wss` with `fake-mode: rst` connected in
 2 s at 9-15 MB/s down and 2-5 MB/s up
@@ -261,7 +262,7 @@ On another route, where Cloudflare passes only flows named `www.cloudflare.com`,
 
 Same servers, same filtered route (only ICMP passes), real VLESS traffic through each tunnel:
 
-| Tool | Throughput | Latency p50 | Iran CPU per MB | RAM |
+| Tool | Throughput | Latency p50 | the entry CPU per MB | RAM |
 |---|---|---|---|---|
 | **WatTunnel** | **up to ~33 MB/s** | **40-45 ms** | **0.026 CPU-s** | **~40 MB** |
 | GOST v3 ICMP | 1.6-5.4 MB/s | ~51 ms | 0.15-0.20 CPU-s | 50-70 MB |
@@ -299,10 +300,10 @@ and about +5 % on `udp` or `icmp` with `mtu: 1400`.
 
 - **Encryption:** ChaCha20-Poly1305 with an X25519 exchange on every session, so recorded traffic stays unreadable if a key
   file leaks later.
-- **Only the Iran ↔ Kharej leg is protected.** Between your users and Iran, run an end-to-end encrypted protocol such as
+- **Only the entry server ↔ the exit server leg is protected.** Between your users and the entry server, run an end-to-end encrypted protocol such as
   VLESS+Reality, TLS or WireGuard inside the tunnel.
 - **The token contains the key.** Treat it like a password and share it only over a private channel.
-- **Kharej dials only its own `127.0.0.1`,** and only allowed ports. On a direct carrier, `allow-clients` also limits the key
+- **the exit server dials only its own `127.0.0.1`,** and only allowed ports. On a direct carrier, `allow-clients` also limits the key
   to the client IPs you name. Keep `metrics` on `127.0.0.1`.
 - **Signed installs:** the installer checks the binary and manager against an RSA-signed `SHA256SUMS` and refuses a bad
   signature. The script itself, fetched through a mirror, is only trust-on-first-use.

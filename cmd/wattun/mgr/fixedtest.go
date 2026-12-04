@@ -22,11 +22,11 @@ type fixedTest struct {
 
 func fixedTestOpen(name string) (*fixedTest, error) {
 	if !IsPaired(name) {
-		return nil, fmt.Errorf("%s was made with one carrier (%s) and is not paired with its Kharej, so this server cannot ask Kharej to open the other carriers for a test. Pair it (Kharej servers, Add Kharej) and test again", name, orStr(Cfg(name, "carrier"), "?"))
+		return nil, fmt.Errorf("%s was made with one carrier (%s) and is not paired with its exit server, so this server cannot ask the exit server to open the other carriers for a test. Pair it (exit servers, Add the exit server) and test again", name, orStr(Cfg(name, "carrier"), "?"))
 	}
 	doc, err := scepterFetchDocOr(name)
 	if err != nil {
-		return nil, fmt.Errorf("cannot reach Kharej for %s: %v", name, err)
+		return nil, fmt.Errorf("cannot reach the exit server for %s: %v", name, err)
 	}
 	var names []string
 	for _, r := range doc.Tunnels {
@@ -40,7 +40,7 @@ func fixedTestOpen(name string) (*fixedTest, error) {
 		}
 	}
 	if twin == "" || ports == "" {
-		return nil, fmt.Errorf("could not tell which tunnel on Kharej is %s's other side", name)
+		return nil, fmt.Errorf("could not tell which tunnel on the exit server is %s's other side", name)
 	}
 	nw := ""
 	for i := 1; i < 50 && nw == ""; i++ {
@@ -50,21 +50,21 @@ func fixedTestOpen(name string) (*fixedTest, error) {
 		}
 	}
 	if nw == "" {
-		return nil, fmt.Errorf("no free name on Kharej for the test tunnel")
+		return nil, fmt.Errorf("no free name on the exit server for the test tunnel")
 	}
-	Hint("Kharej opens every carrier for " + name + " as " + nw + " (its own tunnel " + twin + " keeps running) ...")
+	Hint("The exit server opens every carrier for " + name + " as " + nw + " (its own tunnel " + twin + " keeps running) ...")
 	if NonInteractive {
 		fmt.Fprintf(Stdout, "KHAREJ_TEST=%s\n", nw)
 	}
 	raw, err := KharejCreate(name, nw, "auto", ports, "")
 	if err != nil {
-		return nil, fmt.Errorf("Kharej could not open the carriers for the test: %v", err)
+		return nil, fmt.Errorf("The exit server could not open the carriers for the test: %v", err)
 	}
 	tok, err := ReadToken(raw)
 	if err != nil || tok.Auto == "" {
 		ft := &fixedTest{name: name, newTwin: nw}
 		ft.close()
-		return nil, fmt.Errorf("Kharej's test tunnel has no test plan (update Kharej to 3.6.1 or newer)")
+		return nil, fmt.Errorf("The exit server's test tunnel has no test plan (update the exit server to 3.6.1 or newer)")
 	}
 	return &fixedTest{name: name, oldTwin: twin, newTwin: nw, raw: raw, tok: tok}, nil
 }
@@ -75,7 +75,7 @@ func (f *fixedTest) close() {
 		return
 	}
 	if _, refused, err := KharejCall(f.name, "tunnel.delete", map[string]any{"name": f.newTwin, "confirm": f.newTwin}); err != nil || refused != "" {
-		Warn(fmt.Sprintf("Could not remove the test tunnel %s on Kharej (%v %s): delete it there.", f.newTwin, err, refused))
+		Warn(fmt.Sprintf("Could not remove the test tunnel %s on the exit server (%v %s): delete it there.", f.newTwin, err, refused))
 	}
 }
 
@@ -123,9 +123,9 @@ func (f *fixedTest) adopt(ch atChoice, tuneKeys []string) error {
 	delete(twins, n)
 	twinMu.Unlock()
 	if _, refused, err := KharejCall(n, "tunnel.delete", map[string]any{"name": f.oldTwin, "confirm": f.oldTwin}); err != nil || refused != "" {
-		Warn(fmt.Sprintf("%s now runs on Kharej's %s; its old side %s could not be removed (%v %s): delete it on Kharej.", n, f.newTwin, f.oldTwin, err, refused))
+		Warn(fmt.Sprintf("%s now runs on the exit server's %s; its old side %s could not be removed (%v %s): delete it on the exit server.", n, f.newTwin, f.oldTwin, err, refused))
 	} else {
-		Ok(n + " now runs on Kharej's " + f.newTwin + "; the old side " + f.oldTwin + " was removed.")
+		Ok(n + " now runs on the exit server's " + f.newTwin + "; the old side " + f.oldTwin + " was removed.")
 	}
 	return nil
 }

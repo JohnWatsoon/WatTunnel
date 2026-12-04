@@ -243,15 +243,15 @@ func TestPairedBadge(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "irp.yml"), []byte(ir+"pairing: true\n"), 0o600)
 	os.WriteFile(filepath.Join(dir, "kh.yml"), []byte("mode: server\ncarrier: udp\npairing: true\n"), 0o600)
 	if got := PairedBadge("ir"); got != "" {
-		t.Errorf("unpaired Iran badge = %q, want empty", got)
+		t.Errorf("unpaired entry server badge = %q, want empty", got)
 	}
 	if got := PairedBadge("irp"); got != " [paired]" {
-		t.Errorf("paired Iran badge = %q, want \" [paired]\"", got)
+		t.Errorf("paired entry server badge = %q, want \" [paired]\"", got)
 	}
 	// pairing on a Kharej config is not the Iran badge (the Kharej side stores
 	// the credential in .pairing, not in a tunnel yml — Phase A.2)
 	if got := PairedBadge("kh"); got != "" {
-		t.Errorf("Kharej badge = %q, want empty", got)
+		t.Errorf("The exit server badge = %q, want empty", got)
 	}
 	if !IsPaired("irp") || IsPaired("ir") || IsPaired("kh") {
 		t.Error("IsPaired disagrees with PairedBadge")
@@ -383,7 +383,7 @@ func TestScepterCodeHints(t *testing.T) {
 		{scepterCodeUnknownCmd, nil, "3.5.0"},
 		{scepterCodeNotFound, nil, "no such tunnel"},
 		{scepterCodeInternal, map[string]any{"rolled_back": true, "detail": "unit did not come up"}, "rolled back"},
-		{scepterCodeInternal, nil, "Kharej-side failure"},
+		{scepterCodeInternal, nil, "Exit-side failure"},
 		{scepterCodeUnpaired, nil, "pairing is not active"},
 		{scepterCodeNameTaken, map[string]any{"name": "t1"}, "'t1' is already used"},
 		{scepterCodePortBusy, map[string]any{"port": float64(443), "user": "t2"}, "port 443 is already bound by t2"},
@@ -861,7 +861,7 @@ func TestScepterWizardPortBusyReasksListen(t *testing.T) {
 	if len(sent) != 2 {
 		t.Fatalf("sends = %d, want 2:\n%s", len(sent), out)
 	}
-	if n := strings.Count(out, "Listen port on Kharej"); n != 2 {
+	if n := strings.Count(out, "Listen port on the exit server"); n != 2 {
 		t.Errorf("listen prompts = %d, want 2 (initial + exactly one re-ask):\n%s", n, out)
 	}
 	if n := strings.Count(out, "Forwarded ports"); n != 1 {
@@ -883,7 +883,7 @@ func TestScepterWizardCarrierNeedsRebuilds(t *testing.T) {
 	InitColor(false, 8)
 	NonInteractive = false
 	needs := ScepterResult{Code: scepterCodeCarrierNeeds, Params: map[string]any{
-		"carrier": "tls", "need": "a cert store on Kharej"}}
+		"carrier": "tls", "need": "a cert store on the exit server"}}
 	done := ScepterResult{Code: scepterCodeOK, Params: map[string]any{"name": "tunnel", "carrier": "tcp"}}
 	cl := &scriptClient{byCmd: map[string][]scriptAns{
 		"tunnel.create": {{r: needs}, {r: done}},
@@ -906,7 +906,7 @@ func TestScepterWizardCarrierNeedsRebuilds(t *testing.T) {
 	if !present || len(p) != 1 || p["listen"] != ":8443" {
 		t.Errorf("the rebuilt params must keep only the confirmed listen: %v (present %v)", sent[1]["params"], present)
 	}
-	if n := strings.Count(out, "Listen port on Kharej"); n != 2 {
+	if n := strings.Count(out, "Listen port on the exit server"); n != 2 {
 		t.Errorf("listen prompts = %d, want 2 (the new carrier's bind is re-confirmed):\n%s", n, out)
 	}
 }
@@ -1065,7 +1065,7 @@ func TestIsPairedTokenField(t *testing.T) {
 		t.Error("pairing: true is explicit")
 	}
 	if IsPaired("kh") {
-		t.Error("a Kharej config is never an Iran pair")
+		t.Error("an exit config is never an entry server pair")
 	}
 }
 
@@ -1088,7 +1088,7 @@ func TestScepterPairCapsFallback(t *testing.T) {
 		t.Errorf("fallback caps = %v, want the manage tower", got)
 	}
 	if got := scepterPairCaps("ir", map[string]any{}, ""); got != 0 {
-		t.Errorf("an answered hello without caps = %v, want none (Kharej's word stands)", got)
+		t.Errorf("an answered hello without caps = %v, want none (the exit server's word stands)", got)
 	}
 }
 
@@ -1332,7 +1332,7 @@ func TestScepterRemoteKeyrotateSavePath(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "ir.token")); err == nil {
 		t.Error("the peerless twin's token must not be written")
 	}
-	if !strings.Contains(out, "New token for this tunnel's Iran side") {
+	if !strings.Contains(out, "New token for this tunnel's entry side") {
 		t.Errorf("the token is not shown:\n%s", out)
 	}
 	// the bare name resolved into the conf dir next to the tunnel's files
@@ -1374,10 +1374,10 @@ func TestScepterRemoteKeyrotateWrongPeerTwin(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "pk.key")); err == nil {
 		t.Error("a declined pick must not rewrite any key file")
 	}
-	if !strings.Contains(out, "Which local tunnel is 'ir's Iran side?") {
+	if !strings.Contains(out, "Which local tunnel is 'ir's entry side?") {
 		t.Errorf("the pick screen did not open:\n%s", out)
 	}
-	if !strings.Contains(out, "New token for this tunnel's Iran side") {
+	if !strings.Contains(out, "New token for this tunnel's entry side") {
 		t.Errorf("the declined pick must hand the token out:\n%s", out)
 	}
 }
@@ -1405,7 +1405,7 @@ func TestScepterRemoteMute(t *testing.T) {
 	if sent[0]["name"] != "web" || sent[0]["carrier"] != "udp" || sent[0]["mute"] != true {
 		t.Errorf("args = %v", sent[0])
 	}
-	if !strings.Contains(out, "muted on Kharej") {
+	if !strings.Contains(out, "muted on the exit server") {
 		t.Errorf("outcome missing:\n%s", out)
 	}
 }
@@ -1444,7 +1444,7 @@ func TestScepterPairStatusCache(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "ir.yml"), []byte("mode: client\ncarrier: udp\npairing: true\n"), 0o600)
 	calls := 0
 	oldFetch, oldTTL, oldBy := scepterStatusFetch, scepterStatusTTL, scepterStatusBy
-	scepterStatusFetch = func(string) string { calls++; return "Kharej 3.5.0 · manage · seq 4" }
+	scepterStatusFetch = func(string) string { calls++; return "Exit server 3.5.0 · manage · seq 4" }
 	scepterStatusTTL = time.Hour
 	scepterStatusBy = map[string]scepterStatusEntry{}
 	defer func() { scepterStatusFetch, scepterStatusTTL, scepterStatusBy = oldFetch, oldTTL, oldBy }()
@@ -1493,7 +1493,7 @@ func TestScepterKharejView(t *testing.T) {
 	defer feed("0")()
 	ok := false
 	out := capture(t, func() { ok = ScepterKharejView("ir") })
-	if !ok || !strings.Contains(out, "on Kharej ir") {
+	if !ok || !strings.Contains(out, "on exit server ir") {
 		t.Errorf("the twin's remote page did not open (ok %v):\n%s", ok, out)
 	}
 	// no same-named remote tunnel: the pair screen lists instead
@@ -1507,7 +1507,7 @@ func TestScepterKharejView(t *testing.T) {
 	defer feed("0")()
 	ok = false
 	out = capture(t, func() { ok = ScepterKharejView("ir") })
-	if !ok || !strings.Contains(out, "paired Kharej") {
+	if !ok || !strings.Contains(out, "paired exit server") {
 		t.Errorf("the pair screen did not open (ok %v):\n%s", ok, out)
 	}
 }
@@ -1555,7 +1555,7 @@ func TestScepterAppliedGateOnCode(t *testing.T) {
 		{
 			"ports", func(cl ScepterClient) { scepterRemotePorts(cl, "web", "443", 6) },
 			map[string][]scriptAns{"tunnel.edit": {{r: denied}}},
-			"443\n0", "applied on Kharej",
+			"443\n0", "applied on exit server",
 		},
 		{
 			"preset catalog", func(cl ScepterClient) { scepterRemotePreset(cl, "web", 6) },
@@ -1564,7 +1564,7 @@ func TestScepterAppliedGateOnCode(t *testing.T) {
 					"presets": []any{map[string]any{"name": "stealth", "desc": "pad"}}}}}},
 				"preset.apply": {{r: denied}},
 			},
-			"\ry0", "applied on Kharej",
+			"\ry0", "applied on exit server",
 		},
 		{
 			"preset plain", func(cl ScepterClient) { scepterRemotePreset(cl, "web", 6) },
@@ -1572,7 +1572,7 @@ func TestScepterAppliedGateOnCode(t *testing.T) {
 				"preset.list":  {{r: ScepterResult{Code: scepterCodeUnknownCmd}}},
 				"preset.apply": {{r: denied}},
 			},
-			"s0", "applied on Kharej",
+			"s0", "applied on exit server",
 		},
 		{
 			"keyrotate", func(cl ScepterClient) { scepterRemoteKeyrotate("ir", cl, "web", 6) },
@@ -1582,14 +1582,14 @@ func TestScepterAppliedGateOnCode(t *testing.T) {
 		{
 			"wizard create", func(cl ScepterClient) { scepterWizardCreate("ir", cl, scepterDoc{StateSeq: 7}) },
 			map[string][]scriptAns{"tunnel.create": {{r: internal}}},
-			"\n3\n\n443\ny", "created on Kharej",
+			"\n3\n\n443\ny", "created on exit server",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cl := &scriptClient{byCmd: c.script}
 			defer feed(c.feed)()
 			out := capture(t, func() { c.run(cl) })
-			if !strings.Contains(out, "Kharej refused it (code") {
+			if !strings.Contains(out, "The exit server refused it (code") {
 				t.Errorf("the rejection was not printed:\n%s", out)
 			}
 			if strings.Contains(out, c.noLine) {
@@ -1753,7 +1753,7 @@ func TestScepterCachePruned(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "ir.yml"), []byte("mode: client\ncarrier: udp\npairing: true\n"), 0o600)
 	oldFetch, oldBy := scepterStatusFetch, scepterStatusBy
 	fetches := 0
-	scepterStatusFetch = func(string) string { fetches++; return "Kharej 3.5.0" }
+	scepterStatusFetch = func(string) string { fetches++; return "Exit server 3.5.0" }
 	scepterStatusBy = map[string]scepterStatusEntry{
 		"gone": {txt: "stale", at: time.Now().Add(-25 * time.Hour)},
 	}
@@ -1801,7 +1801,7 @@ func TestScepterRemoteDeleteBand(t *testing.T) {
 	if len(cl.cmds["tunnel.delete"]) != 1 || cl.cmds["tunnel.delete"][0]["confirm"] != "web" {
 		t.Errorf("delete args = %v", cl.cmds["tunnel.delete"])
 	}
-	if !strings.Contains(out, "Deleted. Backup on Kharej") {
+	if !strings.Contains(out, "Deleted. Backup on the exit server") {
 		t.Errorf("the outcome is missing:\n%s", out)
 	}
 	if !strings.Contains(out, strings.Repeat("─", uiW())) {

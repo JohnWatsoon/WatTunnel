@@ -87,11 +87,11 @@ func ApplyPreset(tun, rawPreset string) bool {
 	r := Role(tun)
 	if IsPoolList(cr) && IsReverse(tun) {
 		if r != "Kharej" {
-			Err(fmt.Sprintf("'%s' is a reverse Iran tunnel (the listener). Anti-censorship desync runs on the dialer (Kharej).", tun))
+			Err(fmt.Sprintf("'%s' is a reverse entry tunnel (the listener). Anti-censorship desync runs on the dialer (the exit server).", tun))
 			return false
 		}
 	} else if r != "Iran" {
-		Err(fmt.Sprintf("'%s' is not an Iran tunnel (anti-censorship presets run on the dialer).", tun))
+		Err(fmt.Sprintf("'%s' is not an entry tunnel (anti-censorship presets run on the dialer).", tun))
 		return false
 	}
 	if !binVerOKFn("2.7.0") {

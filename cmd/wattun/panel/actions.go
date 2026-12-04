@@ -211,7 +211,7 @@ func (s *Server) runSpeedTest(t Tunnel, mb int, auto bool, say func(string, ...a
 		return fmt.Errorf("%s is stopped: start it, then run the test", t.Name)
 	}
 	if c, ok := s.be.Stats(t.Name); ok && !c.Alive {
-		return fmt.Errorf("%s has no session with Kharej right now: the test needs a live link (Re-test carriers, or check the journal)", t.Name)
+		return fmt.Errorf("%s has no session with the exit server right now: the test needs a live link (Re-test carriers, or check the journal)", t.Name)
 	}
 	var errs []string
 	for _, dir := range []string{"down", "up"} {
@@ -307,7 +307,7 @@ func (s *Server) apiSpeedTest(c *call) {
 	mb := speedMB(c.body)
 	t, ok := s.tunnel(c.arg[0])
 	if !ok || t.Role != "Iran" {
-		c.fail(http.StatusBadRequest, "The speed test runs on Iran tunnels of this server.")
+		c.fail(http.StatusBadRequest, "The speed test runs on the entry tunnels of this server.")
 		return
 	}
 	id, err := s.jobs.do("speedtest", "Speed test of "+t.Name, c.sess.User, func(say func(string, ...any)) error {
@@ -343,7 +343,7 @@ func (s *Server) jobReply(c *call, action, target, id string, err error) {
 func (s *Server) apiRetest(c *call) {
 	t, ok := s.tunnel(c.arg[0])
 	if !ok || t.Role != "Iran" {
-		c.fail(http.StatusBadRequest, "Carrier re-tests run on Iran tunnels made from an auto token.")
+		c.fail(http.StatusBadRequest, "Carrier re-tests run on the entry tunnels made from an auto token.")
 		return
 	}
 	var in struct{ Test, Pick string }
@@ -381,7 +381,7 @@ func (s *Server) apiRename(c *call) {
 func (s *Server) apiTune(c *call) {
 	t, ok := s.tunnel(c.arg[0])
 	if !ok || t.Role != "Iran" {
-		c.fail(http.StatusBadRequest, "Auto tune runs on Iran tunnels.")
+		c.fail(http.StatusBadRequest, "Auto tune runs on the entry tunnels.")
 		return
 	}
 	id, err := s.jobs.run("tune", "Auto tune "+t.Name, c.sess.User, s.be.ManagerArgv("tune-live", t.Name, "--yes"))
@@ -466,7 +466,7 @@ func (s *Server) apiACPreset(c *call) {
 	}
 	argv, err := s.be.ACPreset(c.arg[0], in.Preset)
 	if err != nil || argv == nil {
-		s.audit(c, "anti-censor "+in.Preset+" on Kharej", c.arg[0], errText(err))
+		s.audit(c, "anti-censor "+in.Preset+" on exit server", c.arg[0], errText(err))
 		if err != nil {
 			c.fail(http.StatusConflict, err.Error())
 			return
@@ -509,7 +509,7 @@ func (s *Server) apiMovePorts(c *call) {
 	f, ok := s.tunnel(c.arg[0])
 	t, ok2 := s.tunnel(in.To)
 	if !ok || !ok2 || f.Role != "Iran" || t.Role != "Iran" {
-		c.fail(http.StatusBadRequest, "Ports move between two Iran tunnels.")
+		c.fail(http.StatusBadRequest, "Ports move between two the entry tunnels.")
 		return
 	}
 	err := s.be.MovePorts(f.Name, t.Name, in.Ports)
@@ -535,7 +535,7 @@ func (s *Server) apiTunnelTool(c *call) {
 	tool, known := tunnelTools[in.Op]
 	t, ok := s.tunnel(c.arg[0])
 	if !known || !ok || (in.Op != "resettraffic" && t.Role != "Iran") {
-		c.fail(http.StatusBadRequest, "That tool runs on an Iran tunnel.")
+		c.fail(http.StatusBadRequest, "That tool runs on an entry tunnel.")
 		return
 	}
 	id, err := s.jobs.run("tool", tool.title+t.Name, c.sess.User, s.be.ManagerArgv(tool.cmd, t.Name, "--yes"))
@@ -569,7 +569,7 @@ func (s *Server) apiServerTool(c *call) {
 func (s *Server) apiCarriers(c *call) {
 	t, ok := s.tunnel(c.arg[0])
 	if !ok || t.Role != "Iran" {
-		c.fail(http.StatusNotFound, "no such Iran tunnel")
+		c.fail(http.StatusNotFound, "no such the entry tunnel")
 		return
 	}
 	at, preset, rows, use := s.be.Carriers(t.Name)
@@ -680,7 +680,7 @@ func (s *Server) apiNew(c *call) {
 	}
 	in.Map = strings.ReplaceAll(strings.TrimSpace(in.Map), " ", "")
 	if in.Map == "" || strings.ContainsAny(in.Map, "\n\t") {
-		c.fail(http.StatusBadRequest, "Give the ports, for example 39901:18999,8443:443 (public port here : port on Kharej).")
+		c.fail(http.StatusBadRequest, "Give the ports, for example 39901:18999,8443:443 (public port here : port on the exit server).")
 		return
 	}
 	if in.Name != "" && !nameRe.MatchString(in.Name) {
@@ -713,7 +713,7 @@ func (s *Server) apiNew(c *call) {
 	case "here":
 		in.Token = strings.TrimSpace(in.Token)
 		if !strings.HasPrefix(in.Token, "wat1:") || strings.ContainsAny(in.Token, " \n\t") {
-			c.fail(http.StatusBadRequest, "Paste the token Kharej printed (it starts with wat1:).")
+			c.fail(http.StatusBadRequest, "Paste the token exit server printed (it starts with wat1:).")
 			return
 		}
 		id, err := s.jobs.run("create", "New tunnel from a token", c.sess.User, s.be.ManagerArgv(iranArgs(in.Token)...))
@@ -739,26 +739,26 @@ func (s *Server) apiNew(c *call) {
 				kports = append(kports, p)
 			}
 		}
-		id, err := s.jobs.doID("create", "New tunnel on Kharej and here", c.sess.User, func(id string, say func(string, ...any)) error {
-			say("Creating the tunnel on Kharej (%s, ports %s) ...", in.Carrier, strings.Join(kports, ","))
+		id, err := s.jobs.doID("create", "New tunnel on the exit server and here", c.sess.User, func(id string, say func(string, ...any)) error {
+			say("Creating the tunnel on the exit server (%s, ports %s) ...", in.Carrier, strings.Join(kports, ","))
 			tok, err := s.be.KharejCreate(viaName, in.Name, in.Carrier, strings.Join(kports, ","), in.Domain)
-			if err != nil && strings.Contains(err.Error(), "already used on Kharej") {
+			if err != nil && strings.Contains(err.Error(), "already used on the exit server") {
 				// usually the Kharej half of a tunnel deleted here only
-				return fmt.Errorf("%v. Pick another name, or delete %s on Kharej first (Servers, the Kharej card, Delete on that row)", err, in.Name)
+				return fmt.Errorf("%v. Pick another name, or delete %s on the exit server first (Servers, the exit card, Delete on that row)", err, in.Name)
 			}
 			if err != nil {
 				return err
 			}
-			say("Kharej made it. Writing this side and starting it ...")
+			say("The exit server made it. Writing this side and starting it ...")
 			err = runInto(s.be.ManagerArgv(iranArgs(tok)...), say, "WAT_AT_CTL="+s.jobs.path(id, "ctl"))
 			if err != nil && in.Name != "" {
 				// undo both halves, so the same name can be tried again (a kept half blocked it: "already used")
-				say("This side failed: removing %s here and on Kharej so the name is free again ...", in.Name)
+				say("This side failed: removing %s here and on the exit server so the name is free again ...", in.Name)
 				if _, ok := s.tunnel(in.Name); ok {
 					_ = runInto(s.be.ManagerArgv("delete", in.Name, "--yes"), say)
 				}
 				if _, refused, derr := s.be.KharejCall(viaName, "tunnel.delete", map[string]any{"name": in.Name, "confirm": in.Name}); derr != nil || refused != "" {
-					say("Could not delete %s on Kharej (%v %s): delete it there by hand.", in.Name, derr, refused)
+					say("Could not delete %s on the exit server (%v %s): delete it there by hand.", in.Name, derr, refused)
 				}
 				s.refreshKharej()
 			}
@@ -813,9 +813,9 @@ func (s *Server) viaOf(host string) (string, int, string) {
 				return v, 0, ""
 			}
 		}
-		return "", http.StatusConflict, "No running tunnel reaches " + host + ": start one, or use Kharej's own console."
+		return "", http.StatusConflict, "No running tunnel reaches " + host + ": start one, or use the exit server's own console."
 	}
-	return "", http.StatusNotFound, "no such Kharej server"
+	return "", http.StatusNotFound, "no such the exit server"
 }
 
 // kharejDo runs CMD on Kharej; TARGET is "host" or "host/tunnel" (the audit's target).
@@ -829,7 +829,7 @@ func (s *Server) kharejDo(c *call, action, target, cmd string, args map[string]a
 	switch {
 	case err != nil:
 		s.audit(c, action, target, err.Error())
-		c.fail(http.StatusBadGateway, "No answer from Kharej: "+err.Error())
+		c.fail(http.StatusBadGateway, "No answer from the exit server: "+err.Error())
 		return nil, false
 	case refused != "":
 		s.audit(c, action, target, refused)
@@ -894,7 +894,7 @@ func (s *Server) apiKharejUpdate(c *call) {
 	}
 	s.audit(c, "kharej update", c.arg[0], "accepted")
 	c.ok(map[string]any{"ok": true, "run": p["run"], "to": p["to"], "already_running": p["already_running"],
-		"note": "Kharej updates itself. Its tunnels restart, so this page loses it for about two minutes."})
+		"note": "The exit server updates itself. Its tunnels restart, so this page loses it for about two minutes."})
 }
 
 func (s *Server) apiKharejBackup(c *call) {
@@ -951,7 +951,7 @@ func (s *Server) apiUpdateAll(c *call) {
 	id, err := s.jobs.do("update-all", "Update every server", c.sess.User, func(say func(string, ...any)) error {
 		latest := s.refreshLatest(time.Now()) // fresh, not the 6-hourly cache: that cache kept a stale release here
 		if latest == "" {
-			return fmt.Errorf("the newest version is not known: GitHub did not answer and no Kharej reported one")
+			return fmt.Errorf("the newest version is not known: GitHub did not answer and no exit server reported one")
 		}
 		here := s.be.Host().Version
 		say("Newest release: %s.", latest)
@@ -1001,7 +1001,7 @@ func orAny(v any, def string) any {
 func (s *Server) apiUpdateCheck(c *call) {
 	latest := s.refreshLatest(time.Now())
 	if latest == "" {
-		c.fail(http.StatusBadGateway, "GitHub did not answer and no Kharej reported a version. Try again in a minute.")
+		c.fail(http.StatusBadGateway, "GitHub did not answer and no exit server reported a version. Try again in a minute.")
 		return
 	}
 	c.ok(map[string]any{"latest": latest, "here": s.be.Host().Version})

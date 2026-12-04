@@ -384,7 +384,7 @@ func askKharej(k *panel.Kharej, via string) error {
 		return err
 	}
 	if r.Code != wat.CodeOK {
-		return fmt.Errorf("Kharej refused (code %d)", r.Code)
+		return fmt.Errorf("The exit server refused (code %d)", r.Code)
 	}
 	k.Version, _ = r.Params["ver"].(string)
 	k.Caps, _ = r.Params["caps"].(string)

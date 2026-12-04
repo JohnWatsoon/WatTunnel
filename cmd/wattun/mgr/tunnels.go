@@ -137,7 +137,7 @@ func p2PortsSummary(n string, max int) string {
 func p2ShowToken(n string) {
 	tok := strings.TrimSpace(p2ReadText(filepath.Join(P.Conf, n+".token")))
 	if tok == "" {
-		Err("No token stored for '" + n + "' (tokens exist only on Kharej tunnels).")
+		Err("No token stored for '" + n + "' (tokens exist only on the exit tunnels).")
 		return
 	}
 	_ = RefreshToken(n) // keep the allowed ports in step (bash refresh_token)
@@ -399,7 +399,7 @@ func (pe *portEditor) ownedHas(o string) bool {
 func (pe *portEditor) tryAdd(item string, idx int) bool {
 	L, T, P := SpecL(item), SpecT(item), SpecP(item)
 	if pe.Role == "Kharej" && L != T {
-		pe.msg(RED + "✗" + RST + " " + SpecHuman(item) + ": on Kharej list only the port your service uses (like 443 or 53/udp).")
+		pe.msg(RED + "✗" + RST + " " + SpecHuman(item) + ": on the exit list only the port your service uses (like 443 or 53/udp).")
 		return false
 	}
 	for i := range pe.Maps {
@@ -408,7 +408,7 @@ func (pe *portEditor) tryAdd(item string, idx int) bool {
 		}
 		if pe.Role == "Iran" {
 			if SpecL(pe.Maps[i]) == L && SpecP(pe.Maps[i]) == P {
-				pe.msg(RED + "✗" + RST + " Iran port " + L + "/" + P + " is already mapped (row " + strconv.Itoa(i+1) + ").")
+				pe.msg(RED + "✗" + RST + " Entry port " + L + "/" + P + " is already mapped (row " + strconv.Itoa(i+1) + ").")
 				return false
 			}
 		} else if SpecT(pe.Maps[i]) == T && SpecP(pe.Maps[i]) == P {
@@ -424,7 +424,7 @@ func (pe *portEditor) tryAdd(item string, idx int) bool {
 			if u != "" {
 				ex = " by " + u
 			}
-			pe.msg(RED + "✗" + RST + " Port " + L + "/" + P + " is already in use on this server" + ex + ". Pick another Iran port.")
+			pe.msg(RED + "✗" + RST + " Port " + L + "/" + P + " is already in use on this server" + ex + ". Pick another entry port.")
 			return false
 		}
 		if who := p2TunnelUsingPublic(L, P, pe.Tunnel); who != "" {
@@ -432,7 +432,7 @@ func (pe *portEditor) tryAdd(item string, idx int) bool {
 			return false
 		}
 		if !allowedHas(pe.Allow, T, P) {
-			pe.msg(YEL + "!" + RST + " Kharej does not allow " + T + "/" + P + ". Add it to Kharej's ports or it will be refused.")
+			pe.msg(YEL + "!" + RST + " The exit server does not allow " + T + "/" + P + ". Add it to the exit server's ports or it will be refused.")
 		}
 	} else if P == "tcp" && !p2LocalAnswers(T) {
 		pe.msg(YEL + "!" + RST + " Nothing answers on 127.0.0.1:" + T + " yet. Fine if you start your service later.")
@@ -472,7 +472,7 @@ func (pe *portEditor) draw() {
 		ClearScreen()
 		pe.Head(Stdout)
 	} else {
-		Page("Ports", tun+" · "+pe.Role)
+		Page("Ports", tun+" · "+RoleLabel(pe.Role))
 	}
 	if pe.Role == "Iran" {
 		fmt.Fprintf(Stdout, "  %s%3s  %-19s      %-23s %s%s\n", GRY, "#", "Listen", "Target", "Proto", RST)
@@ -501,14 +501,14 @@ func (pe *portEditor) draw() {
 		}
 	}
 	if warned {
-		Hint("! Port not in Kharej allowlist")
+		Hint("! Port not in the exit server allowlist")
 	}
 	if pe.Role == "Iran" && len(pe.Allow) > 0 {
 		var bad []string
 		for _, it := range pe.Allow {
 			bad = append(bad, SpecT(it)+"/"+SpecP(it))
 		}
-		Hint("Kharej allows:" + strings.ReplaceAll(strings.Join(bad, " "), "/tcp", ""))
+		Hint("Exit server allows:" + strings.ReplaceAll(strings.Join(bad, " "), "/tcp", ""))
 	}
 	fmt.Fprintln(Stdout)
 	if len(pe.Msg) > 0 {
@@ -520,7 +520,7 @@ func (pe *portEditor) draw() {
 	}
 	if pe.Role == "Iran" {
 		Hint("Add: 443 · 8443:443 · 53/udp")
-		Hint("Note: encrypts Iran <-> Kharej only; use TLS, Reality or Shadowsocks on panel inbound.")
+		Hint("Note: encrypts the entry server <-> the exit server only; use TLS, Reality or Shadowsocks on panel inbound.")
 	} else {
 		Hint("Add: 443 · 8443 · 53/udp")
 	}
@@ -532,12 +532,12 @@ func (pe *portEditor) guidedAdd() {
 	var l, t string
 	fmt.Fprintln(Stdout)
 	if pe.Role == "Iran" {
-		if !AskOK("Iran port (users connect here)", "", vPort) {
+		if !AskOK("The entry port (users connect here)", "", vPort) {
 			pe.msg("Cancelled.")
 			return
 		}
 		l = ReplyV
-		if !AskOK("Kharej port (where your service listens)", l, vPort) {
+		if !AskOK("The exit port (where your service listens)", l, vPort) {
 			pe.msg("Cancelled.")
 			return
 		}
@@ -581,11 +581,11 @@ func (pe *portEditor) edit(arg string) {
 	fmt.Fprintln(Stdout)
 	var l, t string
 	if pe.Role == "Iran" {
-		if !AskOK("Iran port", SpecL(cur), vPort) {
+		if !AskOK("Entry port", SpecL(cur), vPort) {
 			return
 		}
 		l = ReplyV
-		if !AskOK("Kharej port", SpecT(cur), vPort) {
+		if !AskOK("Exit port", SpecT(cur), vPort) {
 			return
 		}
 		t = ReplyV
@@ -684,7 +684,7 @@ func (pe *portEditor) run() bool {
 				continue
 			}
 			if pe.Role == "Kharej" && len(pe.Maps) == 0 {
-				if !Confirm("No list: Iran can reach any port on this server. Save?", false) {
+				if !Confirm("No list: the entry server can reach any port on this server. Save?", false) {
 					continue
 				}
 			}
@@ -704,7 +704,7 @@ func (pe *portEditor) run() bool {
 			pe.copyFrom(arg)
 		case "?", "h", "help":
 			pe.msg("Examples: 443   8443:443   8443->443/udp   53/both   (several at once: 443, 8443:443, 53/udp)")
-			pe.msg("Iran port = what users connect to on this server. Kharej port = your service.")
+			pe.msg("The entry port = what users connect to on this server. The exit port = your service.")
 		default:
 			if strings.ContainsAny(line, "0123456789") {
 				pe.bulk(line)
@@ -1099,7 +1099,7 @@ func listenPortsOf(n string) []string {
 
 func changeKey(n string) {
 	if Role(n) == "Kharej" {
-		Warn("Every Iran server on this tunnel disconnects until it gets the new token.")
+		Warn("Every entry server on this tunnel disconnects until it gets the new token.")
 		if !Confirm("Make a new key and token?", false) {
 			return
 		}
@@ -1121,13 +1121,13 @@ func changeKey(n string) {
 			}
 		}
 		fmt.Fprintln(Stdout)
-		Ok("New token. Paste it on each Iran server (tunnel page, t):")
+		Ok("New token. Paste it on each entry server (tunnel page, t):")
 		fmt.Fprintln(Stdout)
 		p2ShowToken(n)
 		return
 	}
 	// Iran: paste the new Kharej token (bash 7108-7185)
-	if !AskOK("Token from Kharej", "", vToken) {
+	if !AskOK("Token from exit server", "", vToken) {
 		return
 	}
 	t, err := ReadToken(ReplyV)
@@ -1215,7 +1215,7 @@ func changeKey(n string) {
 		}
 	}
 	if len(missing) > 0 {
-		Warn("Kharej does not allow: " + strings.ReplaceAll(strings.Join(missing, " "), "/tcp", "") + " — those ports will be refused until you list them on Kharej (tunnel page, p).")
+		Warn("The exit server does not allow: " + strings.ReplaceAll(strings.Join(missing, " "), "/tcp", "") + " — those ports will be refused until you list them on the exit server (tunnel page, p).")
 	}
 }
 
@@ -1313,19 +1313,19 @@ func buildDeck(n, r, run, car string) *deck {
 	item('R', "o", "Advanced", "", "MTU, FEC, batching, sessions, bind, direction")
 	hdr('R', "Identity")
 	if r == "Kharej" {
-		item('R', "t", "Token", "", "Show token for Iran setup")
+		item('R', "t", "Token", "", "Show token for the entry server setup")
 		item('R', "k", "New key", "", "Rotate PSK and regenerate token")
 		if IsReverse(n) && CompanionOf(n) == "" {
-			item('R', "h", "Iran IP", "", "Change Iran peer address (reverse tunnel)")
+			item('R', "h", "Entry IP", "", "Change the entry peer address (reverse tunnel)")
 		}
 	} else {
-		item('R', "t", "New token", "", "Replace Kharej, key and carrier (ports stay)")
+		item('R', "t", "New token", "", "Replace the exit server, key and carrier (ports stay)")
 		if IsReverse(n) {
 			if car != "icmp" {
 				item('R', "h", "Listen port", "", "Change reverse carrier listen port")
 			}
 		} else {
-			item('R', "h", "Kharej IP", "", "Change Kharej peer address")
+			item('R', "h", "Exit IP", "", "Change the exit peer address")
 		}
 		item('R', "a", "Auto mode", "", "Probe carriers and pick fastest route")
 	}
@@ -1356,7 +1356,7 @@ func tunnelMenuKeys(n string, d *deck) {
 	}
 	fmt.Fprintf(Stdout, "  %s %-14s %s%s%s\n", KeyLabel("x"), "Delete", GRY, "Remove tunnel and all files (confirms first)", RST)
 	if tunnelKharejKeyWanted(n) { // the K row exists in the menu, so it belongs here too (round 3)
-		fmt.Fprintf(Stdout, "  %s %-14s %s%s%s\n", KeyLabel("K"), "On Kharej", GRY, "this tunnel's Kharej side: carrier, settings, restart, logs", RST)
+		fmt.Fprintf(Stdout, "  %s %-14s %s%s%s\n", KeyLabel("K"), "On exit server", GRY, "this tunnel's exit side: carrier, settings, restart, logs", RST)
 	}
 	fmt.Fprintf(Stdout, "  %s %-14s %s%s%s\n", KeyLabel("s"), "Spoofing & shaping", GRY, "How each anti-censor option behaves", RST)
 	fmt.Fprintln(Stdout)
@@ -1476,7 +1476,7 @@ func tunnelHead(w io.Writer, n, r, car string, ti *tunnelInfo) {
 	}
 	fmt.Fprintln(w, "  "+kv("Health", health))
 	if fileExists(filepath.Join(P.Conf, n+".repaste")) {
-		fmt.Fprintln(w, "  "+YEL+"new token: press t and paste it on Iran"+RST)
+		fmt.Fprintln(w, "  "+YEL+"new token: press t and paste it on the entry server"+RST)
 	}
 	fmt.Fprintln(w, "  "+kv("Users", users))
 	fmt.Fprintln(w, "  "+kv("Usage", Human(ti.In)+" in · "+Human(ti.Out)+" out"))
@@ -1534,7 +1534,7 @@ func tunnelPage(n string) {
 		d := buildDeck(n, r, run, car)
 		items := deckItems(d)
 		if tunnelKharejKeyWanted(n) { // the paired Kharej side, one key away
-			items = append(items, Item{Key: "K", Label: "On Kharej", Desc: "this tunnel's Kharej side: carrier, settings, restart, logs"})
+			items = append(items, Item{Key: "K", Label: "On exit server", Desc: "this tunnel's exit side: carrier, settings, restart, logs"})
 		}
 		ti := tinfo(n)
 		if first { // land on what this state most likely needs
@@ -1580,7 +1580,7 @@ func tunnelPage(n string) {
 				p2ShowToken(orStr(par, n))
 			} else {
 				Page("New token", n)
-				Hint("Replaces Kharej, key and carrier; ports stay.")
+				Hint("Replaces the exit server, key and carrier; ports stay.")
 				fmt.Fprintln(Stdout)
 				runFlow("change_key", n)
 			}
@@ -1654,11 +1654,11 @@ func tunnelPage(n string) {
 			title := ""
 			switch {
 			case r == "Kharej" && IsReverse(n) && CompanionOf(n) == "":
-				title = "Iran address"
+				title = "Entry address"
 			case r == "Iran" && IsReverse(n) && Cfg(n, "carrier") != "icmp":
 				title = "Carrier listen port"
 			case r == "Iran" && !IsReverse(n):
-				title = "Kharej address"
+				title = "Exit address"
 			}
 			if title != "" {
 				Page(title, n)

@@ -623,7 +623,7 @@ func autoExtWriteUnits(name, entries string, mapsBlock []string) error {
 			m = strconv.Itoa(envFreeMetricsPort())
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "# WatTunnel - Kharej extended test listener for auto tunnel '%s' (%s). Hidden; created by wattun-manager.\n", name, c)
+		fmt.Fprintf(&b, "# WatTunnel - the exit server extended test listener for auto tunnel '%s' (%s). Hidden; created by wattun-manager.\n", name, c)
 		b.WriteString("mode: server\n")
 		b.WriteString("key-file: " + keyf + "\n")
 		b.WriteString("carrier: " + c + "\n")
@@ -904,7 +904,7 @@ func wizardKharejAuto(suggested string, o autoWizardOpts) autoWizardResult {
 	os.MkdirAll(P.Conf, 0o700)
 	os.WriteFile(filepath.Join(P.Conf, name+".key"), []byte(keyText+"\n"), 0o600)
 	var b strings.Builder
-	b.WriteString("# WatTunnel - Kharej (server), auto: every carrier at once. Created by wattun-manager.\n")
+	b.WriteString("# WatTunnel - the exit server (server), auto: every carrier at once. Created by wattun-manager.\n")
 	b.WriteString("mode: server\n")
 	b.WriteString("key-file: " + filepath.Join(P.Conf, name+".key") + "\n")
 	b.WriteString("carrier: icmp" + cars + "\n")
@@ -1048,7 +1048,7 @@ func companionCreate(name, ip string, noStart bool) error {
 		_ = Enable(Unit(r))
 		_ = Restart(Unit(r))
 	}
-	envLogger("wattun-auto", fmt.Sprintf("learned Iran IP %s for %s; synced %s (hidden reverse companion)", ip, name, Unit(r)))
+	envLogger("wattun-auto", fmt.Sprintf("learned the entry IP %s for %s; synced %s (hidden reverse companion)", ip, name, Unit(r)))
 	return nil
 }
 
@@ -1112,7 +1112,7 @@ func autoSyncCompanion(name string) {
 func autoIP(name, ip string) error {
 	ip = strings.Trim(ip, "[]")
 	if !IsAutoKharej(name) {
-		return fmt.Errorf("'%s' is not an auto Kharej tunnel.", name)
+		return fmt.Errorf("'%s' is not an auto exit tunnel.", name)
 	}
 	if !isIPv4(ip) && !strings.Contains(ip, ":") {
 		return fmt.Errorf("Usage: wattun-manager auto-ip %s IRAN_IP", name)
@@ -1122,7 +1122,7 @@ func autoIP(name, ip string) error {
 	}
 	_ = systemctlQ("stop", P.Prefix+"-autowatch-"+name+".service")
 	ensureHealTimer()
-	Ok(fmt.Sprintf("Reverse side for '%s' is set for Iran %s. Run the test again on Iran.", name, ip))
+	Ok(fmt.Sprintf("Reverse side for '%s' is set for the entry server %s. Run the test again on the entry server.", name, ip))
 	return nil
 }
 
@@ -1450,7 +1450,7 @@ func autoReopen(n string) error {
 		rebuildKharejToken(n)
 	}
 	if !IsAutoKharej(n) {
-		return fmt.Errorf("'%s' is not an auto Kharej tunnel.", n)
+		return fmt.Errorf("'%s' is not an auto exit tunnel.", n)
 	}
 	tok, err := readTokFile(n)
 	if err != nil || tok.Auto == "" {
@@ -2427,13 +2427,13 @@ func atNone() {
 		if s, err := statsOf(atTunnel); err == nil && get(s, "alive") == "true" {
 			// the live tunnel works, so the route and the key are fine: Kharej's test listeners are not where
 			// Iran's saved plan says (a token rebuilt on Kharej moves them) — the field case of 2026-11-15/22
-			Warn("Your running tunnel works, but none of Kharej's test carriers answered on the ports this server saved.")
-			Hint(" · Kharej's test ports most likely changed. On Kharej: " + P.Self + ", open the tunnel, t (token); paste it here with t, then test again")
+			Warn("Your running tunnel works, but none of the exit server's test carriers answered on the ports this server saved.")
+			Hint(" · the exit server's test ports most likely changed. On the exit server: " + P.Self + ", open the tunnel, t (token); paste it here with t, then test again")
 		}
 	}
 	// nothing direct linked, so Kharej may never have learned this server's IP for its reverse companion
-	Hint(" · Reverse didn't start? On Kharej run:  " + P.Self + " auto-ip <kharej tunnel name> " + orStr(envPublicIP(), "<this server's IP>"))
-	Hint(" · Check that the Kharej tunnel runs, that the token is current, and Kharej's cloud firewall")
+	Hint(" · Reverse didn't start? On the exit server run:  " + P.Self + " auto-ip <kharej tunnel name> " + orStr(envPublicIP(), "<this server's IP>"))
+	Hint(" · Check that the exit tunnel runs, that the token is current, and the exit server's cloud firewall")
 }
 
 // at_preset_ask — normal | fast | anti | reverse | CDN domain. Non-interactive path takes NI_TEST.
@@ -2457,7 +2457,7 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 		domLbl = "none (optional)"
 	}
 	for t := 0; t < 6; t++ {
-		Hint(fmt.Sprintf("Kharej %s · any port", atAddr))
+		Hint(fmt.Sprintf("Exit server %s · any port", atAddr))
 		Box(Stdout, "Test mode",
 			keyLabel("Enter")+"  Standard carriers     "+GRY+"Direct, CDN, Reverse        "+atEstNormal+RST,
 			keyLabel("f")+"      Anti-censor fast      "+GRY+"rst/synrst x 3 SNIs,       "+atEstFast+RST,
@@ -2479,14 +2479,14 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 			return "anti", nil
 		case "x", "X":
 			if autoPlanExtNames(planPart(avTok.Auto, "d")) == "" {
-				Warn("This token has no extended carriers: Kharej made it before 3.6.0 or cannot run them. Update Kharej, show its token (t) and paste it here.")
+				Warn("This token has no extended carriers: the exit server made it before 3.6.0 or cannot run them. Update the exit server, show its token (t) and paste it here.")
 				continue
 			}
 			return "extended", nil
 		case "r", "R":
 			return "reverse", nil
 		case "d", "D":
-			Hint("Domain proxied to Kharej via Cloudflare (orange cloud, SSL Full).")
+			Hint("Domain proxied to the exit server via Cloudflare (orange cloud, SSL Full).")
 			avTok.SNI = Ask("Cloudflare domain", avTok.SNI)
 			domLbl = avTok.SNI
 			if domLbl == "" {
@@ -2503,7 +2503,7 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 func autoIranFront(tok Token) (atChoice, error) {
 	var c atChoice
 	if tok.Auto == "" {
-		return c, fmt.Errorf("This auto token has no test plan. Make a new token on Kharej (wattun 2.1.0 or newer).")
+		return c, fmt.Errorf("This auto token has no test plan. Make a new token on the exit server (wattun 2.1.0 or newer).")
 	}
 	preset, err := atPresetAsk(NonInteractive, NI.Test, &tok)
 	if err != nil {
@@ -2921,7 +2921,7 @@ func atTuneExtra(ch *atChoice, tune string) {
 // auto_test_cmd — re-run the test for an existing auto Iran tunnel, offer to switch.
 func autoTestCmd(name string) error {
 	if Role(name) != "Iran" {
-		return fmt.Errorf("'%s' is not an Iran tunnel: the carrier test runs on the Iran side.", name)
+		return fmt.Errorf("'%s' is not an entry tunnel: the carrier test runs on the entry side.", name)
 	}
 	var tok Token
 	var ft *fixedTest
@@ -3003,7 +3003,7 @@ func autoTestCmd(name string) error {
 // finished test. No tuning pass; the engine's auto values apply.
 func autoUse(name, labels string) error {
 	if Role(name) != "Iran" || !fileExists(filepath.Join(P.Conf, name+".auto")) {
-		return fmt.Errorf("'%s' is not an auto Iran tunnel.", name)
+		return fmt.Errorf("'%s' is not an auto entry tunnel.", name)
 	}
 	tok, err := readAutoTok(name)
 	if err != nil || tok.Auto == "" {
@@ -3153,7 +3153,7 @@ func autoMenu(name string) {
 		case "p":
 			if !isAuto {
 				Warn("The selection policy is read only by auto tunnels; this one was made with a fixed type.")
-				Hint("For an auto tunnel: make one on Kharej, paste its token here (t), run auto-test.")
+				Hint("For an auto tunnel: make one on the exit server, paste its token here (t), run auto-test.")
 				Pause()
 				continue
 			}

@@ -44,10 +44,10 @@ func TestTunnelOptionsRows(t *testing.T) {
 	}
 	ir, kh := keys("ir"), keys("kh")
 	if !ir["icmp-type"].BothEnds || ir["bind"].Key == "" {
-		t.Fatalf("Iran icmp rows: %v", ir)
+		t.Fatalf("The entry server icmp rows: %v", ir)
 	}
 	if _, ok := kh["icmp-type"]; ok {
-		t.Fatal("Kharej offers a both-ends row")
+		t.Fatal("The exit server offers a both-ends row")
 	}
 	for _, c := range ir["mtu"].Choices {
 		if c.Value != "" && atoi(c.Value) > mtuMaxFor("icmp") {

@@ -163,7 +163,7 @@ func pickCarrier(auto bool, head func(io.Writer)) string {
 		items = append(items, Item{Key: key, Label: v, Desc: desc})
 	}
 	if auto {
-		add("", "auto", "recommended · accepts every type; the Iran server tests them and keeps the best")
+		add("", "auto", "recommended · accepts every type; the entry server tests them and keeps the best")
 	}
 	add("", "icmp", "ping packets; gets through the strictest filters")
 	add("", "udp", "fastest and lowest latency, if UDP passes")
@@ -181,7 +181,7 @@ func pickCarrier(auto bool, head func(io.Writer)) string {
 		head(w)
 		fmt.Fprintf(w, "  %sConnection type%s  %show the two servers talk to each other%s\n", BOLD, RST, GRY, RST)
 		if auto {
-			hintLine(w, "A fixed type stays until you make a new tunnel; auto can be switched later on Iran.")
+			hintLine(w, "A fixed type stays until you make a new tunnel; auto can be switched later on the entry server.")
 		}
 		fmt.Fprintln(w)
 	}
@@ -228,7 +228,7 @@ func allowToMaps(allow string) []string {
 // kharejYML: the write_server heredoc, key for key (bash 2816-2842).
 func kharejYML(p kharejParams) string {
 	var b strings.Builder
-	b.WriteString("# WatTunnel - Kharej (server). Created by wattun-manager.\n")
+	b.WriteString("# WatTunnel - the exit server (server). Created by wattun-manager.\n")
 	b.WriteString("mode: server\n")
 	b.WriteString("key-file: " + P.Conf + "/" + p.Name + ".key" + "\n")
 	b.WriteString("carrier: " + p.Carrier + "\n")
@@ -281,7 +281,7 @@ type wizSummary []string
 func (s *wizSummary) add(l, v string) { *s = append(*s, kv(l, v)) }
 
 func wizardKharej() bool {
-	kHead := func(w io.Writer) { wizHead(w, "Kharej", 0, kharejSteps) }
+	kHead := func(w io.Writer) { wizHead(w, "Exit server", 0, kharejSteps) }
 	name := suggestName("kharej")
 	if NI.Name != "" {
 		name = NI.Name
@@ -294,7 +294,7 @@ func wizardKharej() bool {
 		// wizard_kharej_auto (bash 4056) is the auto pass's screen; route to it.
 		return dispatch("wizard_kharej_auto", name) == 0
 	}
-	wizStep("Kharej", 1, kharejSteps)
+	wizStep("Exit server", 1, kharejSteps)
 	Ok("Carrier  " + cr)
 	if isShapedList(cr) {
 		if !shapedSupportedHere(cr) {
@@ -355,7 +355,7 @@ func wizardKharej() bool {
 		addr = p2PublicIP()
 	}
 	if NI.Addr == "" && NI.CDN == "" && addr != "" && ipPrivateStr(addr) {
-		Warn(addr + " is a private address; Iran cannot reach it.")
+		Warn(addr + " is a private address; the entry server cannot reach it.")
 		if !Confirm("Use "+addr+" anyway?", false) {
 			addr = ""
 		}
@@ -396,7 +396,7 @@ func wizardKharej() bool {
 	}
 
 	// advanced (bash 2761-2793)
-	wizStep("Kharej", 2, kharejSteps)
+	wizStep("Exit server", 2, kharejSteps)
 	def := name + " · " + addr
 	if listen != "" {
 		def += ":" + listen
@@ -421,8 +421,8 @@ func wizardKharej() bool {
 			itype = ReplyV
 			fmt.Fprintln(Stdout)
 			reverseHint("icmp")
-			if Confirm("Reverse direction (Kharej pings Iran)?", false) {
-				if !AskOK("Iran IPv4 address", "", vIPv4) {
+			if Confirm("Reverse direction (the exit server pings the entry server)?", false) {
+				if !AskOK("Entry server IPv4 address", "", vIPv4) {
 					return false
 				}
 				iranip, rev = ReplyV, true
@@ -437,8 +437,8 @@ func wizardKharej() bool {
 			if IsRpool(cr) && !strings.Contains(cr, "+") {
 				fmt.Fprintln(Stdout)
 				reverseHint(cr)
-				if Confirm(fmt.Sprintf("Reverse direction (Kharej dials Iran:%s)?", listen), false) {
-					if !AskOK("Iran IP address", "", vHost) {
+				if Confirm(fmt.Sprintf("Reverse direction (the exit server dials the entry server:%s)?", listen), false) {
+					if !AskOK("Entry IP address", "", vHost) {
 						return false
 					}
 					iranip = strings.TrimSuffix(strings.TrimPrefix(ReplyV, "["), "]")
@@ -479,9 +479,9 @@ func wizardKharej() bool {
 	}
 
 	// summary (bash 2798-2811)
-	wizStep("Kharej", 3, kharejSteps)
+	wizStep("Exit server", 3, kharejSteps)
 	var sum wizSummary
-	sum.add("Name", name+" (Kharej)")
+	sum.add("Name", name+" (Exit server)")
 	car := cr
 	if itype != "" {
 		car += " (" + itype + ")"
@@ -548,12 +548,12 @@ func wizardKharej() bool {
 		kreplyOffer()
 	}
 	fmt.Fprintln(Stdout)
-	fmt.Fprintf(Stdout, "  %s✓%s %sKharej tunnel '%s' is ready%s\n\n", GRN, RST, BOLD, name, RST)
+	fmt.Fprintf(Stdout, "  %s✓%s %sExit tunnel '%s' is ready%s\n\n", GRN, RST, BOLD, name, RST)
 	fmt.Fprintf(Stdout, "  %sToken%s  %scontains the secret key; share it privately%s\n", BOLD, RST, GRY, RST)
 	fmt.Fprintf(Stdout, "  %s%s%s\n\n", BOLD+YEL, tok, RST)
-	fmt.Fprintf(Stdout, "  %sNext, on the Iran server%s\n", BOLD, RST)
+	fmt.Fprintf(Stdout, "  %sNext, on the entry server%s\n", BOLD, RST)
 	fmt.Fprintf(Stdout, "  %s1%s  run %s%s%s\n", CYN, RST, CYN, P.Self, RST)
-	fmt.Fprintf(Stdout, "  %s2%s  New tunnel › Iran\n", CYN, RST)
+	fmt.Fprintf(Stdout, "  %s2%s  New tunnel › the entry server\n", CYN, RST)
 	fmt.Fprintf(Stdout, "  %s3%s  paste the token\n", CYN, RST)
 	Hint("Show it again any time: " + P.Self + " token " + name)
 	if NonInteractive {
@@ -573,13 +573,13 @@ func revFlag(b bool) string {
 // reverse_hint (bash 1452)
 func reverseHint(cr string) {
 	if cr == "udp" {
-		Hint("Reverse: Kharej sends first and Iran only answers. For filters that punish flows Iran starts.")
+		Hint("Reverse: the exit server sends first and the entry server only answers. For filters that punish flows the entry server starts.")
 		Hint("Set it on both sides (wattun 3.0.0+).")
 	} else if IsPool(cr) {
-		Hint("Reverse: Kharej connects to Iran. For when Iran cannot reach Kharej's port, but Kharej can reach Iran.")
+		Hint("Reverse: the exit server connects to the entry server. For when the entry server cannot reach the exit server's port, but the exit server can reach the entry server.")
 		Hint("Set it on both sides.")
 	} else {
-		Hint("Reverse: Kharej pings Iran. For a one-way block where Iran cannot ping Kharej.")
+		Hint("Reverse: the exit server pings the entry server. For a one-way block where the entry server cannot ping the exit server.")
 		Hint("Set it on both sides (wattun 2.0.0+).")
 	}
 }
@@ -626,7 +626,7 @@ type iranParams struct {
 // iranYML: the write_client heredoc, key for key (bash 3656-3695).
 func iranYML(p iranParams) string {
 	var b strings.Builder
-	b.WriteString("# WatTunnel - Iran (client). Created by wattun-manager.\n")
+	b.WriteString("# WatTunnel - the entry server (client). Created by wattun-manager.\n")
 	b.WriteString("mode: client\n")
 	b.WriteString("key-file: " + P.Conf + "/" + p.Name + ".key" + "\n")
 	b.WriteString("carrier: " + p.Carrier + "\n")
@@ -731,12 +731,12 @@ func iranYML(p iranParams) string {
 }
 
 func wizardIran() bool {
-	wizStep("Iran", 0, iranSteps)
+	wizStep("Entry server", 0, iranSteps)
 	name := suggestName("iran")
 	if NI.Name != "" {
 		name = NI.Name
 	}
-	if !AskOK("Token from Kharej (wat1:...)", NI.Token, vToken) {
+	if !AskOK("Token from the exit server (wat1:...)", NI.Token, vToken) {
 		return false
 	}
 	return wizardIranWith(ReplyV, name)
@@ -795,9 +795,9 @@ func wizardIranWith(tok, name string) bool {
 	}
 	if t.Rev == "1" {
 		if IsRpool(t.Carrier) {
-			Hint("Reverse: Kharej dials Iran :" + p2LastPort(t.Peer))
+			Hint("Reverse: the exit server dials the entry server :" + p2LastPort(t.Peer))
 		} else {
-			Hint("Reverse: Kharej sends pings, Iran replies")
+			Hint("Reverse: the exit server sends pings, the entry server replies")
 		}
 	}
 	// CDN carrier + domain: automatic edge / TLS tuning (wattun >= 2.2.0), silent otherwise
@@ -812,7 +812,7 @@ func wizardIranWith(tok, name string) bool {
 	if t.Rev == "1" && !strings.Contains(t.Carrier, "+") && IsRpool(t.Carrier) {
 		rp := p2LastPort(t.Peer)
 		if n, e := strconv.Atoi(rp); e != nil || n < 1 || n > 65535 {
-			Err("The Kharej address has no valid carrier port, so reverse cannot be set up.")
+			Err("The exit address has no valid carrier port, so reverse cannot be set up.")
 			return false
 		}
 		rports = append(rports, rp+"/"+p2Rproto(t.Carrier))
@@ -830,7 +830,7 @@ func wizardIranWith(tok, name string) bool {
 
 	// port mappings: pre-fill from the token allowlist (bash 3436-3462)
 	pe := &portEditor{Role: "Iran", Tunnel: name, Allow: allowToArray(t.Ports),
-		Head: func(w io.Writer) { wizHead(w, "Iran", 1, iranSteps) }}
+		Head: func(w io.Writer) { wizHead(w, "Entry server", 1, iranSteps) }}
 	if len(pe.Allow) > 0 {
 		pe.Msg = append(pe.Msg, GRN+"✓"+RST+" Pre-filled from token (Enter keeps, e # edits)")
 		skipped := 0
@@ -853,12 +853,12 @@ func wizardIranWith(tok, name string) bool {
 		// listeners only: the carrier test's reverse probe just closed on this port, and Kharej's dial-ins leave
 		// ownerless ESTAB/SYN-RECV/TIME-WAIT sockets there for a moment that never block our listener (3.6.1)
 		if portBusy(atoi(lv), lproto, false) || tunnelUsingListen(lv, "") != "" || tunnelUsingPublic(lv, lproto, "") != "" || tunnelUsingMisc(lv, "") != "" {
-			Err("Port " + lv + "/" + lproto + " is already in use here by " + listenConflictDesc(lproto, lv) + ". Reverse needs it free: pick another carrier port on Kharej and make a new token.")
+			Err("Port " + lv + "/" + lproto + " is already in use here by " + listenConflictDesc(lproto, lv) + ". Reverse needs it free: pick another carrier port on the exit server and make a new token.")
 			return false
 		}
 		for _, m := range pe.Maps {
 			if SpecL(m) == lv && SpecP(m) == lproto {
-				Err("Port " + lv + "/" + lproto + " is also a port you publish here. The carrier port must differ: pick another one on Kharej and make a new token.")
+				Err("Port " + lv + "/" + lproto + " is also a port you publish here. The carrier port must differ: pick another one on the exit server and make a new token.")
 				return false
 			}
 		}
@@ -866,7 +866,7 @@ func wizardIranWith(tok, name string) bool {
 
 	// advanced (bash 3464-3475); a --max-mbps flag opens the block unattended
 	// (bash 3399: advdef=y when a flag is set)
-	wizStep("Iran", 2, iranSteps)
+	wizStep("Entry server", 2, iranSteps)
 	var fec, sni, path, itype string
 	bind := NI.Bind
 	mbps := NI.Mbps
@@ -888,7 +888,7 @@ func wizardIranWith(tok, name string) bool {
 		}
 		fec = ReplyV
 		if t.Carrier == "icmp" {
-			if !AskOK("ICMP type (must match Kharej)", orStr(t.Icmp, "echo"), vIcmp) {
+			if !AskOK("ICMP type (must match the exit server)", orStr(t.Icmp, "echo"), vIcmp) {
 				return false
 			}
 			itype = ReplyV
@@ -970,7 +970,7 @@ func wizardIranWith(tok, name string) bool {
 					{Label: "Skip", Desc: "no disguise"},
 				}
 				head := func(w io.Writer) {
-					wizHead(w, "Iran", 2, iranSteps)
+					wizHead(w, "Entry server", 2, iranSteps)
 					fmt.Fprintf(w, "  %sAnti-censor profile%s  %ssni · mode · churn · ech%s\n", BOLD, RST, GRY, RST)
 					hintLine(w, "Irancell and Low churn (seq mode) only help against SNI-allowlist filters.")
 					fmt.Fprintln(w)
@@ -1047,7 +1047,7 @@ func wizardIranWith(tok, name string) bool {
 	}
 
 	// summary (bash 3594-3641)
-	wizStep("Iran", 3, iranSteps)
+	wizStep("Entry server", 3, iranSteps)
 	var sum wizSummary
 	var note []string
 	for _, m := range pe.Maps {
@@ -1055,7 +1055,7 @@ func wizardIranWith(tok, name string) bool {
 	}
 	sum.add("Name", name)
 	sum.add("Carrier", t.Carrier+p2OptPar(itype))
-	sum.add("Kharej", t.Peer)
+	sum.add("Exit server", t.Peer)
 	if fakesni != "" {
 		sum.add("Fake SNI", fakesni+" ("+orStr(fakemode, "seq")+" mode)")
 	}
@@ -1074,9 +1074,9 @@ func wizardIranWith(tok, name string) bool {
 	}
 	if t.Rev == "1" {
 		if rp := p2LastPort(t.Peer); rp != "" {
-			sum.add("Direction", "reverse (Kharej dials :"+rp+")")
+			sum.add("Direction", "reverse (the exit server dials :"+rp+")")
 		} else {
-			sum.add("Direction", "reverse (Kharej sends pings)")
+			sum.add("Direction", "reverse (the exit server sends pings)")
 		}
 	}
 	sum.add("Publishes", strings.Join(note, " "))
@@ -1164,7 +1164,7 @@ func wizardIranWith(tok, name string) bool {
 	if NonInteractive && linkok && IsPoolList(t.Carrier) && runtime.GOOS == "linux" &&
 		fakesni+poolrot+poolbytes == "" && !extraHas(autoExtra, "fake-sni") {
 		if t.Rev == "1" {
-			Hint("If a censor blocks it: anti-censor is set on Kharej (the side that dials), tunnel page, z.")
+			Hint("If a censor blocks it: anti-censor is set on the exit server (the side that dials), tunnel page, z.")
 		} else {
 			Hint("If a censor blocks it: tunnel page, z.")
 		}
@@ -1232,8 +1232,8 @@ func p2LastPort(peer string) string {
 // newTunnelScreen: the dashboard's n menu (bash main_menu case n).
 func newTunnelScreen() {
 	items := []Item{
-		{Key: "k", Label: "Kharej", Desc: "server outside Iran · makes the token"},
-		{Key: "i", Label: "Iran", Desc: "server users connect to · paste the Kharej token"},
+		{Key: "k", Label: "Exit server", Desc: "server outside Iran · makes the token"},
+		{Key: "i", Label: "Entry server", Desc: "server users connect to · paste the exit token"},
 	}
 	sel := 0
 	if serverSide() == "iran" {
@@ -1245,12 +1245,12 @@ func newTunnelScreen() {
 		pairs = pairedIranTunnels()
 	}
 	if len(pairs) > 0 {
-		items = append([]Item{{Key: "b", Label: "On Kharej and here", Desc: "the paired Kharej makes it; no token to copy"}}, items...)
+		items = append([]Item{{Key: "b", Label: "On the exit server and here", Desc: "the paired exit server makes it; no token to copy"}}, items...)
 		sel = 0
 	}
 	head := func(w io.Writer) {
 		Title(w, "New tunnel", "which side is this server?")
-		hintLine(w, "Set up Kharej first; its token sets up Iran.")
+		hintLine(w, "Set up the exit server first; its token sets up the entry server.")
 		fmt.Fprintln(w)
 	}
 	for {

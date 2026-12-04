@@ -139,7 +139,7 @@ func main() {
 	probeGuard := flag.Bool("probe-guard", false, "ws|wss|h2|h2c|grpc carriers: the server answers a tunnel request only when it carries the key-derived X-Request-Id token, so an active prober gets the decoy/nginx pages instead of a real 101/200 (3.3.8; both ends; default off keeps older peers interoperable)")
 	shape := flag.Bool("shape", true, "randomize idle traffic: pad small packets (acks, keepalives, key exchange) to random sizes and jitter the keepalive interval around -ping-every (3.0.0; wire-compatible with older peers)")
 	pingEvery := flag.Int("ping-every", 2, "idle keepalive interval, seconds (raise on paths whose filter rate-limits steady periodic packets into a penalty box: live 2026-10-22 saw 30 echo req/min collapse to 95% loss until a ~5 min cooldown; both ends use their own value)")
-	dnsUpstream := flag.String("dns-relay-upstream", "8.8.8.8:53", "Kharej recursive resolver used by the internal DNS relay (port 53, -ech ladder); empty = 8.8.8.8:53")
+	dnsUpstream := flag.String("dns-relay-upstream", "8.8.8.8:53", "The exit server recursive resolver used by the internal DNS relay (port 53, -ech ladder); empty = 8.8.8.8:53")
 	icmpType := flag.String("icmp-type", "echo", "icmp carrier: echo|timestamp - the ICMP request type the client sends (the server answers with the matching reply: 8/0, 13/14); both ends must use the same. info|mask are accepted, but the Linux kernel does not answer them")
 	carrier := flag.String("carrier", "icmp", "icmp|udp|tcp|tls|ws|wss|h2|h2c|grpc|gre|ipip|sit|6to4|xfrm-ipsec|etherip|l2tpv3|fou-gre|gue-ipip|vxlan|geneve|dnscrypt-udp|ntp-direct|openvpn-dco|srtp-direct (gre/ipip: IP protocol 47/4 on a raw socket, root and Linux, -peer is a bare IP like icmp, 3.2.0 on both ends; sit/6to4/xfrm-ipsec/etherip/l2tpv3: F19 raw-tier shaped carriers, IP protocol 41/41/50/97/115 on a raw socket, root and Linux, bare-IP -peer, 3.3.0 on both ends; fou-gre/gue-ipip/vxlan/geneve/dnscrypt-udp/ntp-direct/openvpn-dco/srtp-direct: F19 UDP-shaped carriers, the udp carrier with a fixed per-protocol header and conventional port (5555/6080/4789/6081/443/123/1194/5004, an explicit port wins), client dials -peer host:port, server listens on -listen, 3.3.0 on both ends; F19 shapes are wattun-internal: both ends must use the same name, they do not talk to the real protocol; all but icmp/gre/ipip and the F19 raw shapes: client dials -peer host:port, server listens on -listen; h2 through Cloudflare: not supported, use grpc or wss); join several with '+' (icmp+udp+tcp) to bond them into ONE session that survives any one being blocked; then -peer / -listen are the defaults and -peer-NAME / -listen-NAME (e.g. -peer-udp, -listen-tcp, also keys in the config file) override them per carrier; fortress = alias the manager writes for blackout mode (icmp+tcp+tls+wss+udp on ports 80/443/8443/53)")
 	udpListen := flag.String("listen", ":4443", "server, udp carrier: address to listen on (the F19 UDP-shaped carriers listen on their conventional port when this is not set)")
@@ -193,9 +193,9 @@ func main() {
 	pairTo := flag.String("pair-to", "", "client, standalone: attach this watp1: pairing line to the tunnel — stores the credential (.pairing next to the config, mode 0600), marks the tunnel config `pairing: true` (only when the key is not already there) and exits; the next tunnel start opens the reserved management stream (sid 0) toward the paired server and the cockpit channel runs alongside normal forwarding (3.5.0)")
 	pairingKey := flag.String("pairing", "", "config-file key: `pairing: true` opens the management stream with the pairing stored by -pair-to; the value may also be a full watp1: line (3.5.0)")
 	latchPort := flag.Int("latch-port", 0, "server, Scepter (3.5.0): port of the scepter latch — a shaped wss listener (key-derived path) that arms while every unit of the pairing is inactive, so the cockpit can revive the pair; the first contact must prove the pairing key and the listener stands down on it. 0 = off (the default; the latch never exists without a pairing). Client, 3.5.0 (owner directive 2026-11-22): the latch is at peerhost:N — while the tunnel is down the client contacts it automatically (one attempt per 30 s) to revive the cockpit channel; -latch-dial stays the manual one-shot drill")
-	latchDial := flag.String("latch-dial", "", "client, standalone: contact the scepter latch on Kharej at host:port with the pairing from -pair-to (or the stored pairing file), prove the key, run the pairing hello and one ping, then exit — the cockpit revival primitive and the drill tool (3.5.0)")
-	scepterDenyPorts := flag.String("scepter-deny-ports", "", "server (3.5.0, Handoff 4): extra local ports, comma-separated, that a remote tunnel.create/edit may never forward to (sshd, every tunnel's metrics and latch port and the probe range are always refused); Kharej-local, the cockpit cannot set it")
-	scepterCall := flag.String("scepter-call", "", "client, standalone one-shot (3.5.0 phase B): run ONE Scepter command on the paired Kharej through this tunnel's reserved stream (same -config/-pair-to context as the run itself), print every response line as JSONL on stdout (chunk pieces included) and exit; exit 0 once answered — the machine code rides the JSON — exit 1 on a transport failure. This is what the Go manager shells out to (its scepterDial seam)")
+	latchDial := flag.String("latch-dial", "", "client, standalone: contact the scepter latch on the exit server at host:port with the pairing from -pair-to (or the stored pairing file), prove the key, run the pairing hello and one ping, then exit — the cockpit revival primitive and the drill tool (3.5.0)")
+	scepterDenyPorts := flag.String("scepter-deny-ports", "", "server (3.5.0, Handoff 4): extra local ports, comma-separated, that a remote tunnel.create/edit may never forward to (sshd, every tunnel's metrics and latch port and the probe range are always refused); the exit server-local, the cockpit cannot set it")
+	scepterCall := flag.String("scepter-call", "", "client, standalone one-shot (3.5.0 phase B): run ONE Scepter command on the paired exit server through this tunnel's reserved stream (same -config/-pair-to context as the run itself), print every response line as JSONL on stdout (chunk pieces included) and exit; exit 0 once answered — the machine code rides the JSON — exit 1 on a transport failure. This is what the Go manager shells out to (its scepterDial seam)")
 	scepterArgs := flag.String("scepter-args", "", "with -scepter-call: the command's args as a JSON object (e.g. '{\"name\":\"t1\",\"carrier\":\"udp\",\"ports\":\"20030\"}'); a top-level \"id\" is lifted as the command id, so a retried call reuses it and the server journal answers at-most-once (3.5.0)")
 	updateJob := flag.String("update-job", "", "internal, standalone (3.5.0 phase D): run one Scepter update job from a staged dir (job.json) — backup the running binary to wattun.prev, install the staged one, restart the recorded units, watch them stay up and roll back to wattun.prev when the new engine does not; the scepter update.run launches this through systemd-run so the watchdog outlives the engine restart it performs. Not a human entry point")
 	var hdrs []string
@@ -359,7 +359,7 @@ func main() {
 	// tunnel is built below (it dials the live session's reserved stream).
 	if *scepterCall != "" {
 		if *mode != "client" {
-			log.Fatal("-scepter-call is a client action: it dials the paired Kharej through this tunnel")
+			log.Fatal("-scepter-call is a client action: it dials the paired exit server through this tunnel")
 		}
 		args, id, err := parseScepterCallArgs(*scepterArgs)
 		if err != nil {
@@ -379,7 +379,7 @@ func main() {
 			}
 		}
 		if *reverse {
-			fmt.Fprintln(os.Stderr, "scepter-call: the tunnel unit is not running (a reverse tunnel reaches Kharej only through its running unit)")
+			fmt.Fprintln(os.Stderr, "scepter-call: the tunnel unit is not running (a reverse tunnel reaches the exit server only through its running unit)")
 			os.Exit(1)
 		}
 	}
@@ -735,7 +735,7 @@ func main() {
 			// field run (2026-11-14) showed Kharej->Iran cuts nothing, so the reverse direction gains nothing
 			// over a plain tcp carrier. Not field-measured as a carrier yet; only the probe shape is.
 			if *reverse {
-				log.Fatalf("ptcp carrier: -reverse is not supported (the Kharej->Iran direction is unfiltered; use tcp there)")
+				log.Fatalf("ptcp carrier: -reverse is not supported (the exit server->the entry server direction is unfiltered; use tcp there)")
 			}
 			if server {
 				lport := listen // ":443" like every other carrier's -listen, or a bare "443"
@@ -770,7 +770,7 @@ func main() {
 			// range. Not reverse: the downlink's rotation rides the client's hops. Not field-measured as a
 			// carrier yet; only the rotation is.
 			if *reverse {
-				log.Fatalf("spray carrier: -reverse is not supported (the downlink's rotation rides the client's hops; the field run measured no cut on Kharej->Iran, use udp there)")
+				log.Fatalf("spray carrier: -reverse is not supported (the downlink's rotation rides the client's hops; the field run measured no cut on the exit server->the entry server, use udp there)")
 			}
 			if server {
 				r, err := wat.NewSprayServer(listen)
@@ -1166,7 +1166,7 @@ func main() {
 			// (proof + hello + ping, one attempt per latchRetryEvery) and keep the revived channel warm;
 			// -latch-dial stays the manual one-shot. Without a peer address there is nothing to dial.
 			if *latchPort > 0 && *reverse {
-				log.Printf("scepter latch: latch-port %d ignored on a reverse tunnel (Kharej's own re-dial revives it)", *latchPort)
+				log.Printf("scepter latch: latch-port %d ignored on a reverse tunnel (the exit server's own re-dial revives it)", *latchPort)
 			} else if *latchPort > 0 {
 				host := latchPeerHost(pick(peerBy, *peer, bases[0]))
 				if host == "" {
@@ -1503,7 +1503,7 @@ func main() {
 			if *latchPort > 0 && *reverse {
 				// Handoff 4 R6: a reverse Kharej re-dials Iran forever, which already is the revival path; a
 				// latch listener here only adds an open port
-				log.Printf("scepter latch: latch-port %d ignored on a reverse tunnel (Kharej's own re-dial revives it)", *latchPort)
+				log.Printf("scepter latch: latch-port %d ignored on a reverse tunnel (the exit server's own re-dial revives it)", *latchPort)
 			} else if *latchPort > 0 {
 				mon = startLatch(&latchMonitor{pair: cfg.Pairing, scepter: scepter, alive: alive, port: *latchPort,
 					lo: *allowLo, hi: *allowHi, al: al, base: cfg, logf: log.Printf})

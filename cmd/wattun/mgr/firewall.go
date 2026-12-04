@@ -79,7 +79,7 @@ func fwPortArgs(args []string) []string {
 func iranFWFetch() bool {
 	_ = os.MkdirAll(P.Conf, 0o700)
 	tmp := iranCache() + ".tmp"
-	err := spin("Downloading official Iran IPv4 ranges (ipdeny.com)", func() error { return download(tmp, iranIPURL) })
+	err := spin("Downloading official the entry server IPv4 ranges (ipdeny.com)", func() error { return download(tmp, iranIPURL) })
 	if st, e := os.Stat(tmp); err == nil && e == nil && st.Size() > 0 {
 		_ = os.Rename(tmp, iranCache())
 		Ok(fmt.Sprintf("Downloaded %d Iranian CIDR blocks.", len(fields(mustRead(iranCache())))))
@@ -87,7 +87,7 @@ func iranFWFetch() bool {
 	}
 	_ = os.Remove(tmp)
 	if c := fields(mustRead(iranCache())); len(c) > 0 {
-		Warn(fmt.Sprintf("Download failed; using previously cached Iran CIDR list (%d ranges).", len(c)))
+		Warn(fmt.Sprintf("Download failed; using previously cached the entry server CIDR list (%d ranges).", len(c)))
 		return true
 	}
 	Err("Download failed and there is no cached list, so nothing was changed. Check this server's internet access and try again.")
@@ -229,7 +229,7 @@ func iranFirewallCmd(a []string) bool {
 		if !iranFWFetch() {
 			return false
 		}
-		Ok("Updated cached Iran CIDRs.")
+		Ok("Updated cached the entry server CIDRs.")
 	default:
 		iranFWStatus()
 		fmt.Fprintln(Stdout)

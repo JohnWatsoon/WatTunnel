@@ -93,7 +93,7 @@ func PairingToken() (string, error) {
 		deleteQuiet(n) // a link without a token cannot pair anyone: make it again
 	}
 	if serverSide() == "iran" {
-		return "", fmt.Errorf("this server is the Iran side; the pairing token is made on Kharej")
+		return "", fmt.Errorf("this server is the entry side; the pairing token is made on the exit server")
 	}
 	name := freeLinkName()
 	r := wizardKharejAuto(name, autoWizardOpts{Name: name, Ports: "1", Link: true})
@@ -130,16 +130,16 @@ func PairingState() string {
 	_, st := pairLoad()
 	switch st {
 	case 3:
-		return "revoked: no Iran manages this server (rotate the token to pair again)"
+		return "revoked: no entry server manages this server (rotate the token to pair again)"
 	case 1:
 		return "unreadable pairing store " + pairStorePath()
 	case 0:
 		if b, _ := os.ReadFile(pairStorePath()); strings.Contains(string(b), "\n# claimed") {
-			return "paired with an Iran server"
+			return "paired with an entry server"
 		}
 		return "paired by hand (watp1: line)"
 	}
-	return "waiting: the first Iran server that adds this token pairs with it"
+	return "waiting: the first entry server that adds this token pairs with it"
 }
 
 // deleteQuiet removes a tunnel and its helpers without printing the delete's own lines.
@@ -154,7 +154,7 @@ func deleteQuiet(n string) {
 func pairTokenCmd(rotate bool) bool {
 	if rotate {
 		if !NonInteractive {
-			Warn("The old token stops working. The Iran server paired now loses its link and has to add this Kharej again.")
+			Warn("The old token stops working. The entry server paired now loses its link and has to add this exit server again.")
 			if !Confirm("Make a new pairing token?", false) {
 				return false
 			}
@@ -189,14 +189,14 @@ func showPairingToken(tok string) bool {
 	for {
 		state := PairingState()
 		head := func(w io.Writer) {
-			Title(w, "Pairing token", "add this Kharej on the Iran server")
+			Title(w, "Pairing token", "add this exit server on the entry server")
 			fmt.Fprintln(w)
 			fmt.Fprintf(w, "%s%s%s\n\n", BOLD, tok, RST)
 			fmt.Fprintln(w, KV(9, "pairing", state))
 			fmt.Fprintln(w)
-			hintLine(w, "On the Iran server: wattun, Kharej servers, Add Kharej (or the web panel: Kharej servers, Add Kharej),")
+			hintLine(w, "On the entry server: wattun, exit servers, Add the exit server (or the web panel: exit servers, Add the exit server),")
 			hintLine(w, "then paste this token. It holds the link's secret key: send it only over a private chat.")
-			hintLine(w, "Your tunnels are then made from Iran, on both servers at once.")
+			hintLine(w, "Your tunnels are then made from the entry server, on both servers at once.")
 			fmt.Fprintln(w)
 		}
 		i, k := Choose(head, []Item{{Key: "r", Label: "Rotate", Desc: "a new token; the old one stops working"}},
@@ -208,7 +208,7 @@ func showPairingToken(tok string) bool {
 		case "r":
 			ClearScreen()
 			Title(Stdout, "Rotate the pairing token", "")
-			Warn("The old token stops working. The Iran server paired now loses its link and has to add this Kharej again.")
+			Warn("The old token stops working. The entry server paired now loses its link and has to add this exit server again.")
 			if !Confirm("Make a new pairing token?", false) {
 				continue
 			}
@@ -254,7 +254,7 @@ func linkHost(n string) string {
 // pairLabel names a pair in lists: a link by its Kharej address, an older paired tunnel by its own name.
 func pairLabel(n string) string {
 	if IsLink(n) {
-		return "Kharej " + linkHost(n)
+		return "Exit server " + linkHost(n)
 	}
 	return n
 }
@@ -286,13 +286,13 @@ func AddKharej(tok, test string) (string, error) {
 		return "", fmt.Errorf("that is not a WatTunnel token (it starts with wat1:)")
 	}
 	if !strings.HasPrefix(t.Pair, "pair") {
-		return "", fmt.Errorf("this token cannot pair. Use the pairing token Kharej shows (wattun on Kharej, then t; wattun 3.6.1 or newer there)")
+		return "", fmt.Errorf("this token cannot pair. Use the pairing token the exit server shows (wattun on the exit server, then t; wattun 3.6.1 or newer there)")
 	}
 	if serverSide() == "kharej" {
-		return "", fmt.Errorf("this server is the Kharej side; add Kharej servers on the Iran server")
+		return "", fmt.Errorf("this server is the exit side; add exit servers on the entry server")
 	}
 	if test == "reverse" { // reverse needs Kharej to know this server's address, learned on a first direct contact
-		return "", fmt.Errorf("a new Kharej needs a direct carrier first: use --test fast, normal or anti")
+		return "", fmt.Errorf("a new exit server needs a direct carrier first: use --test fast, normal or anti")
 	}
 	host, _ := SplitHP(strings.SplitN(t.Peer, ",", 2)[0])
 	old := linkTo(host) // replaced only once the new link works: a failed add keeps it
@@ -311,7 +311,7 @@ func AddKharej(tok, test string) (string, error) {
 	NonInteractive, NI = saved, savedNI
 	if !ok || !fileExists(filepath.Join(P.Conf, name+".yml")) {
 		deleteQuiet(name)
-		return "", fmt.Errorf("no carrier reached %s; check that Kharej is up and try again", host)
+		return "", fmt.Errorf("no carrier reached %s; check that exit server is up and try again", host)
 	}
 	// the token as key file arms the pairing; the token file marks the tunnel paired (IsPaired)
 	if atomicWrite(filepath.Join(P.Conf, name+".key"), []byte(tok+"\n"), 0o600) != nil ||
@@ -340,14 +340,14 @@ func waitPaired(n string, d time.Duration) error {
 			}
 		}
 		last = err
-		if last != nil && strings.Contains(last.Error(), "another Iran") {
+		if last != nil && strings.Contains(last.Error(), "another entry server") {
 			break
 		}
 	}
 	if last == nil {
 		last = fmt.Errorf("no answer")
 	}
-	return fmt.Errorf("the link is up but Kharej did not answer the pairing yet: %v", last)
+	return fmt.Errorf("the link is up but the exit server did not answer the pairing yet: %v", last)
 }
 
 func addKharejCmd() bool {
@@ -357,9 +357,9 @@ func addKharejCmd() bool {
 			Err("add-kharej needs --token wat1:...")
 			return false
 		}
-		Page("Add Kharej", "pair this Iran server with a Kharej server")
-		Hint("On the Kharej server run wattun and press t: it shows the pairing token.")
-		if !AskOK("Pairing token from Kharej (wat1:...)", "", vToken) {
+		Page("Add exit server", "pair this entry server with an exit server")
+		Hint("On the exit server run wattun and press t: it shows the pairing token.")
+		if !AskOK("Pairing token from the exit server (wat1:...)", "", vToken) {
 			return false
 		}
 		tok = ReplyV
@@ -372,13 +372,13 @@ func addKharejCmd() bool {
 			{Label: "Fast", Desc: "anti-censor fast: rst/synrst on 3 SNIs, " + atEstFast},
 			{Label: "Anti-censor", Desc: "the full anti-censor grid, " + atEstAnti},
 		}
-		i, k := Choose(func(w io.Writer) { Title(w, "Carrier test", "which test finds the link to Kharej") }, items, &sel, []string{"⏎", "pick", "esc", "cancel"}, 0)
+		i, k := Choose(func(w io.Writer) { Title(w, "Carrier test", "which test finds the link to the exit server") }, items, &sel, []string{"⏎", "pick", "esc", "cancel"}, 0)
 		if k == "esc" || k == "q" || k == "eof" || i < 0 {
 			return false
 		}
 		test = []string{"normal", "fast", "anti"}[i]
 	}
-	Hint("Testing which carriers reach Kharej and making the link (a few minutes at most) ...")
+	Hint("Testing which carriers reach the exit server and making the link (a few minutes at most) ...")
 	name, err := AddKharej(tok, test)
 	if name == "" {
 		Err(err.Error())
@@ -387,10 +387,10 @@ func addKharejCmd() bool {
 	host := linkHost(name)
 	if err != nil {
 		Warn(err.Error())
-		Hint("It usually pairs within a minute; Kharej servers shows it when it does.")
+		Hint("It usually pairs within a minute; exit servers shows it when it does.")
 	} else {
-		Ok("Paired with Kharej " + host + ".")
-		Hint("Make tunnels on both servers at once: New tunnel → On Kharej and here.")
+		Ok("Paired with exit server " + host + ".")
+		Hint("Make tunnels on both servers at once: New tunnel → On the exit server and here.")
 	}
 	if NonInteractive {
 		Say("LINK=" + name)
@@ -407,7 +407,7 @@ func RemoveKharej(which string) error {
 		n = linkTo(which)
 	}
 	if n == "" {
-		return fmt.Errorf("no Kharej %s is added here", which)
+		return fmt.Errorf("no exit server %s is added here", which)
 	}
 	deleteQuiet(n)
 	return nil
@@ -415,17 +415,17 @@ func RemoveKharej(which string) error {
 
 func removeKharejCmd(which string) bool {
 	if which == "" {
-		Err("remove-kharej needs the Kharej address")
+		Err("remove-kharej needs the exit address")
 		return false
 	}
-	if !NonInteractive && !Confirm("Remove Kharej "+which+"? Its tunnels keep running but are no longer managed from here.", false) {
+	if !NonInteractive && !Confirm("Remove exit server "+which+"? Its tunnels keep running but are no longer managed from here.", false) {
 		return false
 	}
 	if err := RemoveKharej(which); err != nil {
 		Err(err.Error())
 		return false
 	}
-	Ok("Kharej " + which + " removed.")
+	Ok("Exit server " + which + " removed.")
 	return true
 }
 

@@ -92,7 +92,7 @@ func (s *Server) apiPairRotate(c *call) {
 		}
 	}
 	if len(via) == 0 {
-		c.fail(http.StatusNotFound, "no such Kharej server")
+		c.fail(http.StatusNotFound, "no such the exit server")
 		return
 	}
 	if _, ok := s.via(c, c.arg[0]); !ok {
@@ -116,7 +116,7 @@ func (s *Server) apiKharejDelete(c *call) {
 		return
 	}
 	if in.Confirm != in.Name {
-		c.fail(http.StatusBadRequest, "Type the tunnel's name to delete it on Kharej.")
+		c.fail(http.StatusBadRequest, "Type the tunnel's name to delete it on the exit server.")
 		return
 	}
 	if err := s.kharejDelete(c, c.arg[0], in.Name); err == nil {

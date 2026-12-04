@@ -106,7 +106,7 @@ func TestDeleteAlsoOnKharej(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	if len(fakeCalls) == 0 || fakeCalls[0] != "kharej tunnel.delete" {
-		t.Fatalf("Kharej delete must run first: %v", fakeCalls)
+		t.Fatalf("The exit server delete must run first: %v", fakeCalls)
 	}
 }
 
@@ -124,7 +124,7 @@ func TestDeleteUnpairedAlsoOnKharej(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	if len(fakeCalls) == 0 || fakeCalls[0] != "kharej tunnel.delete" {
-		t.Fatalf("Kharej half must be deleted: %v", fakeCalls)
+		t.Fatalf("The exit half must be deleted: %v", fakeCalls)
 	}
 }
 

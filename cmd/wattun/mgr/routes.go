@@ -58,7 +58,7 @@ func errRC(err error) int {
 func autoIPCmd(n, ip string) error {
 	ip = strings.Trim(ip, "[]")
 	if !IsAutoKharej(n) {
-		return fmt.Errorf("'%s' is not an auto Kharej tunnel.", n)
+		return fmt.Errorf("'%s' is not an auto exit tunnel.", n)
 	}
 	if !isIPv4(ip) && !Ipv6OK(ip) {
 		return fmt.Errorf("Usage: %s auto-ip %s IRAN_IP", P.Self, n)
@@ -68,7 +68,7 @@ func autoIPCmd(n, ip string) error {
 	}
 	_ = Systemctl("stop", P.Prefix+"-autowatch-"+n+".service")
 	ensureHealTimer()
-	Ok("Reverse side for '" + n + "' is set for Iran " + ip + ". Run the test again on Iran.")
+	Ok("Reverse side for '" + n + "' is set for the entry server " + ip + ". Run the test again on the entry server.")
 	return nil
 }
 
@@ -79,7 +79,7 @@ func autoWatch(n string) {
 	if t, err := readTokFile(n); err == nil {
 		cdn = t.SNI
 	}
-	envLogger("wattun-auto", "watching "+n+" for Iran's first connection")
+	envLogger("wattun-auto", "watching "+n+" for the entry server's first connection")
 	for fileExists(filepath.Join(P.Conf, n+".yml")) {
 		if ip := autoDetectIranIP(n, cdn); ip != "" {
 			if err := companionCreate(n, ip, false); err != nil {
@@ -118,7 +118,7 @@ func showToken(n string) bool {
 		rebuildKharejToken(n)
 	}
 	if !fileExists(f) {
-		Err("No token stored for '" + n + "' (tokens exist only on Kharej tunnels).")
+		Err("No token stored for '" + n + "' (tokens exist only on the exit tunnels).")
 		return false
 	}
 	_ = RefreshToken(n)
@@ -135,7 +135,7 @@ func showToken(n string) bool {
 	fmt.Fprintln(Stdout)
 	tokenBox(tok)
 	if fileExists(rp) {
-		Warn("This token is new: paste it on Iran (Iran tunnel page, key t) or Iran's auto test keeps failing.")
+		Warn("This token is new: paste it on the entry server (the entry tunnel page, key t) or the entry server's auto test keeps failing.")
 		os.Remove(rp)
 	}
 	return true
@@ -146,7 +146,7 @@ func showToken(n string) bool {
 func tokenBox(tok string) {
 	lines := []string{
 		BOLD + tok + RST,
-		GRY + "On the Iran server: New tunnel → Paste a token." + RST,
+		GRY + "On the entry server: New tunnel → Paste a token." + RST,
 		GRY + "It holds the tunnel key. Send it only over a private chat." + RST,
 	}
 	if rlen(tok)+8 > TermCols() {
@@ -205,7 +205,7 @@ func presetCmd(n, p string) bool {
 		return false
 	}
 	if !AcDialer(n) {
-		Err("'" + n + "' does not dial the carrier, so presets run on its other end (Iran normally, Kharej when reverse).")
+		Err("'" + n + "' does not dial the carrier, so presets run on its other end (the entry server normally, the exit server when reverse).")
 		return false
 	}
 	if p == "" && !NonInteractive {

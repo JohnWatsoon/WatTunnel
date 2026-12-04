@@ -41,12 +41,12 @@ func TestNewTunnelOffersBothSides(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "ir.yml"), []byte("mode: client\ncarrier: udp\npeer: 198.51.100.9:4443\npairing: true\n"), 0o600)
 	_ = ConfSet("side", "iran")
 	defer feed("0")()
-	if out := capture(t, newTunnelScreen); !strings.Contains(out, "On Kharej and here") {
-		t.Errorf("a paired Iran must offer both sides:\n%s", out)
+	if out := capture(t, newTunnelScreen); !strings.Contains(out, "On the exit server and here") {
+		t.Errorf("a paired entry server must offer both sides:\n%s", out)
 	}
 	_ = ConfSet("side", "kharej")
 	defer feed("0")()
-	if out := capture(t, newTunnelScreen); strings.Contains(out, "On Kharej and here") {
-		t.Errorf("Kharej must not offer it:\n%s", out)
+	if out := capture(t, newTunnelScreen); strings.Contains(out, "On the exit server and here") {
+		t.Errorf("The exit server must not offer it:\n%s", out)
 	}
 }

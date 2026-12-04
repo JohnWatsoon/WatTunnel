@@ -50,7 +50,7 @@ func TestWizardKharejAutoEndToEnd(t *testing.T) {
 	}
 	yml := string(ymlB)
 	for _, w := range []string{
-		"# WatTunnel - Kharej (server), auto: every carrier at once. Created by wattun-manager.\n",
+		"# WatTunnel - the exit server (server), auto: every carrier at once. Created by wattun-manager.\n",
 		"mode: server\n",
 		"carrier: icmp+",
 		"listen-udp: \":",

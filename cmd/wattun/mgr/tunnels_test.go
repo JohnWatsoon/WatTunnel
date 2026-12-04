@@ -27,7 +27,7 @@ func TestKharejYMLAllKeys(t *testing.T) {
 		Mbps: "50", FEC: "auto", Allow: "443,53/udp", MetricsPort: 19750, Key: "kkk",
 	})
 	want := []string{
-		"# WatTunnel - Kharej (server). Created by wattun-manager.\n",
+		"# WatTunnel - the exit server (server). Created by wattun-manager.\n",
 		"mode: server\n",
 		"key-file: /etc/wattun/kharej.key\n",
 		"carrier: tls\n",
@@ -164,7 +164,7 @@ func TestPortEditorRoundTrip(t *testing.T) {
 	}
 	pe.bulk("443")
 	if len(pe.Maps) != 3 {
-		t.Errorf("duplicate Iran port accepted: %v", pe.Maps)
+		t.Errorf("duplicate the entry port accepted: %v", pe.Maps)
 	}
 	pe.remove("2")
 	if len(pe.Maps) != 2 || SpecT(pe.Maps[1]) != "53" {
@@ -177,7 +177,7 @@ func TestPortEditorRoundTrip(t *testing.T) {
 	pk := &portEditor{Role: "Kharej", Tunnel: "k"}
 	pk.bulk("8443->443")
 	if len(pk.Maps) != 0 {
-		t.Error("Kharej must reject L!=T rows")
+		t.Error("The exit server must reject L!=T rows")
 	}
 }
 

@@ -340,7 +340,7 @@ func tinfo(name string) *tunnelInfo {
 		if get(m, "alive") == "true" {
 			ti.State = "up"
 		} else if pm, err := statsOf(par); err == nil && get(pm, "alive") == "true" {
-			ti.State, ti.Why = "standby", "not in use, Iran is connected through "+par
+			ti.State, ti.Why = "standby", "not in use, the entry server is connected through "+par
 		} else {
 			ti.State = "down"
 		}
@@ -386,9 +386,9 @@ func tinfo(name string) *tunnelInfo {
 	} else if om == nil || get(om, "alive") != "true" {
 		ti.State = "down"
 	} else if par != "" {
-		ti.State, ti.Why = "standby", "not in use, Iran is connected through "+par
+		ti.State, ti.Why = "standby", "not in use, the entry server is connected through "+par
 	} else {
-		ti.State, ti.Why = "up", "Iran is connected through "+other
+		ti.State, ti.Why = "up", "The entry server is connected through "+other
 	}
 	fillTI(ti, ti.stats)
 	return ti
@@ -791,11 +791,11 @@ func dashTable(w io.Writer) {
 		fmt.Fprintf(w, "  No tunnels configured. Press %s to create one", keyLabel("n"))
 		switch p1ServerSide() { // bash server_side(): saved role first, else the tunnels' roles
 		case "kharej":
-			fmt.Fprint(w, " (Kharej).\n")
+			fmt.Fprint(w, " (Exit server).\n")
 		case "iran":
-			fmt.Fprint(w, " (paste token from Kharej).\n")
+			fmt.Fprint(w, " (paste token from the exit server).\n")
 		default:
-			fmt.Fprint(w, " (Kharej first, then Iran).\n")
+			fmt.Fprint(w, " (The exit server first, then the entry server).\n")
 		}
 		return
 	}
@@ -861,7 +861,7 @@ func StatusAll(w io.Writer) {
 		StatusRow(w, n)
 	}
 	if !any {
-		warnLine(w, "No tunnels yet. Start with Kharej: run wattun-manager and press n.")
+		warnLine(w, "No tunnels yet. Start with the exit server: run wattun-manager and press n.")
 	}
 }
 
@@ -955,7 +955,7 @@ func TunnelCard(w io.Writer, n string) {
 	// sub-role detail row
 	switch {
 	case par != "":
-		boxRow(w, kv("reverse", "to Iran "+p1Cfg(n, "peer-icmp")))
+		boxRow(w, kv("reverse", "to entry server "+p1Cfg(n, "peer-icmp")))
 	case cr == "icmp" && IsReverse(n):
 		if r == "Iran" {
 			boxRow(w, kv("reverse", "pinged by "+dash(peer)))
@@ -969,7 +969,7 @@ func TunnelCard(w io.Writer, n string) {
 			boxRow(w, kv("reverse", "dials "+dash(peer)))
 		}
 	case r == "Iran":
-		boxRow(w, kv("Kharej", dash(peer)))
+		boxRow(w, kv("Exit server", dash(peer)))
 	case lis != "":
 		boxRow(w, kv("listen", lis))
 	}
@@ -1174,7 +1174,7 @@ func Doctor(name string, io_ *DoctorIO) {
 	if r == "Iran" {
 		switch {
 		case cr == "icmp" && IsReverse(n):
-			hintLine(w, " · Reverse ICMP: Kharej pings this server — run Doctor on Kharej")
+			hintLine(w, " · Reverse ICMP: the exit server pings this server — run Doctor on the exit server")
 		case cr == "icmp":
 			if d.ping(host) {
 				okLine(w, "Ping        "+host+" reachable")
@@ -1262,12 +1262,12 @@ func Doctor(name string, io_ *DoctorIO) {
 		}
 	} else {
 		if r == "Kharej" {
-			errLine(w, "Link        no Iran client connected")
+			errLine(w, "Link        no entry server client connected")
 		} else {
 			errLine(w, "Link        DISCONNECTED")
 		}
-		hintLine(w, " · Key/carrier mismatch -> re-paste Kharej token")
-		hintLine(w, " · Peer down or port blocked -> check Kharej status & firewall")
+		hintLine(w, " · Key/carrier mismatch -> re-paste the exit token")
+		hintLine(w, " · Peer down or port blocked -> check the exit server status & firewall")
 		hintLine(w, " · Route filtered -> run auto-test or blackout")
 		if r == "Iran" && IsPool(cr) && !IsReverse(n) && host != "" && port != "" && d.tcp(host, port) {
 			fmt.Fprintln(w)
@@ -1283,7 +1283,7 @@ func Doctor(name string, io_ *DoctorIO) {
 				for _, l := range hits {
 					fmt.Fprintf(w, "        %s%s%s\n", GRY, l, RST)
 				}
-				hintLine(w, " · Fix rule above so Kharej pings reach this host")
+				hintLine(w, " · Fix rule above so the exit server pings reach this host")
 			} else {
 				okLine(w, "Local firewall allows ICMP")
 			}
@@ -1297,12 +1297,12 @@ func Doctor(name string, io_ *DoctorIO) {
 		idle := strings.Count(log, "idle, closing")
 		fmt.Fprintln(w)
 		if seen > 0 {
-			warnLine(w, fmt.Sprintf("Iran connected %d time(s) in 6h, went idle %d time(s) (return path blocked?)", seen, idle))
+			warnLine(w, fmt.Sprintf("The entry server connected %d time(s) in 6h, went idle %d time(s) (return path blocked?)", seen, idle))
 		} else {
-			warnLine(w, "No Iran connection in the last 6h")
+			warnLine(w, "No entry server connection in the last 6h")
 			if cr == "udp" || IsPool(cr) || cr == "icmp" {
 				if IsReverse(n) {
-					hintLine(w, fmt.Sprintf(" · Verify Iran listens on :%s/%s and firewall allows it", lastColon(peer), rproto(cr)))
+					hintLine(w, fmt.Sprintf(" · Verify the entry server listens on :%s/%s and firewall allows it", lastColon(peer), rproto(cr)))
 				} else {
 					hintLine(w, " · Verify key, carrier, and open port/ICMP in cloud firewall")
 				}
@@ -1346,7 +1346,7 @@ func Doctor(name string, io_ *DoctorIO) {
 			SpeedTestDefault(n, w)
 		}
 	} else if r == "Kharej" {
-		hintLine(w, " · Speed test runs on Iran (press [v] there)")
+		hintLine(w, " · Speed test runs on the entry server (press [v] there)")
 	}
 	e := tailErrors(d.journal(n, "-n", "200", "--no-pager", "-o", "cat"), 5)
 	if e != "" {
@@ -1463,9 +1463,9 @@ func icmpPathReport(n, host string, d *DoctorIO) {
 	secHdr(w, "Diagnosis")
 	switch {
 	case okSizes == "":
-		errLine(w, "Kharej drops ping at every size")
-		hintLine(w, " · Allow ICMP in Kharej's cloud firewall (or wait if route blocks ICMP)")
-		hintLine(w, " · One-way block? Test from Kharej; switch both sides to reverse ICMP (Adv -> d)")
+		errLine(w, "The exit server drops ping at every size")
+		hintLine(w, " · Allow ICMP in the exit server's cloud firewall (or wait if route blocks ICMP)")
+		hintLine(w, " · One-way block? Test from the exit server; switch both sides to reverse ICMP (Adv -> d)")
 	case badSizes != "" && maxOK < 256:
 		errLine(w, fmt.Sprintf("Max ICMP size ~%d B (below tunnel 256 B minimum)", maxOK))
 		hintLine(w, " · Switch both sides to another carrier (udp, tcp, wss)")
@@ -1474,7 +1474,7 @@ func icmpPathReport(n, host string, d *DoctorIO) {
 		hintLine(w, fmt.Sprintf(" · Set  mtu: %d  in /etc/wattun/<name>.yml on both sides and restart", maxOK))
 	case pout > 0 && pin == 0:
 		errLine(w, "Ping passes, tunnel packets get no reply")
-		hintLine(w, " · Re-paste Kharej token (key/icmp-type check) or try icmp-type: timestamp")
+		hintLine(w, " · Re-paste the exit token (key/icmp-type check) or try icmp-type: timestamp")
 		hintLine(w, " · Otherwise switch carrier (udp, tcp, wss)")
 	case pin > 0:
 		warnLine(w, "Ping passes; tunnel went silent recently (auto-heal retries)")

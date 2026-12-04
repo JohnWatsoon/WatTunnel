@@ -40,7 +40,7 @@ func resetPairCache() {
 func TestMainMenuItemsScepterPromoted(t *testing.T) {
 	homeTestHost(t) // no tunnels, side unset: the union menu keeps all 6 slots
 	items := mainMenuItems(3)
-	want := []string{"Tunnels", "New tunnel", "Kharej server", "Tools", "Settings", "Exit"}
+	want := []string{"Tunnels", "New tunnel", "Exit server", "Tools", "Settings", "Exit"}
 	if len(items) != len(want) {
 		t.Fatalf("home menu has %d rows, want %d", len(items), len(want))
 	}
@@ -70,7 +70,7 @@ func TestRoleAwareHome(t *testing.T) {
 		t.Errorf("iran routes %q, want scepter_fleet", got)
 	}
 	items := mainMenuItems(1)
-	if items[2].Label != "Kharej server" || !strings.Contains(items[2].Desc, "paired Kharej") {
+	if items[2].Label != "Exit server" || !strings.Contains(items[2].Desc, "paired exit server") {
 		t.Errorf("iran scepter row = %q %q, want the cockpit", items[2].Label, items[2].Desc)
 	}
 	var b strings.Builder
@@ -108,7 +108,7 @@ func TestRoleAwareHome(t *testing.T) {
 	}
 	b.Reset()
 	homeHead(&b, nil, map[string]*tunnelInfo{}, nil, false)
-	if out := b.String(); !strings.Contains(out, "Kharej + Iran — this host does both") {
+	if out := b.String(); !strings.Contains(out, "The exit server + the entry server — this host does both") {
 		t.Errorf("mixed head missing the both-roles banner:\n%s", out)
 	}
 }
@@ -163,7 +163,7 @@ func TestSettingsItemsBoostAndScepterGate(t *testing.T) {
 	// explicit Iran and no store: the row hides — Iran pairs from the cockpit.
 	os.WriteFile(filepath.Join(dir, "ir.yml"), []byte("mode: client\ncarrier: udp\n"), 0o600)
 	if has(labels(), "Pairing") {
-		t.Error("Scepter console row must hide on an explicit Iran host with no store")
+		t.Error("Scepter console row must hide on an explicit entry host with no store")
 	}
 	// Iran with an existing store: bash pairing_active bypasses the side gate.
 	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
@@ -360,7 +360,7 @@ func TestPairLinesStates(t *testing.T) {
 	pairAt = time.Now()
 	pairDocs["irp"] = &scepterDoc{Ver: "3.5.0", StateSeq: 42, UptimeS: 3750, Tunnels: []scepterTunRow{{Name: "web"}}}
 	out := render()
-	for _, want := range []string{"Kharej irp", "1 tunnel", "62m"} {
+	for _, want := range []string{"Exit server irp", "1 tunnel", "62m"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("fleet line missing %q:\n%s", want, out)
 		}
@@ -494,14 +494,14 @@ func TestTunnelKharejKeyGate(t *testing.T) {
 		defer feed("x")() // the keys page ends on a key read
 		return capture(t, func() { tunnelMenuKeys("ir", &deck{}) })
 	}
-	if out := keys(); strings.Contains(out, "On Kharej") {
+	if out := keys(); strings.Contains(out, "On exit server") {
 		t.Errorf("the ?-keys page must hide the K row when the item is hidden:\n%s", out)
 	}
 	os.WriteFile(filepath.Join(P.Conf, "ir.yml"), []byte("mode: client\ncarrier: udp\npairing: true\n"), 0o600)
 	if !tunnelKharejKeyWanted("ir") {
 		t.Error("pairing:true must show the K row")
 	}
-	if out := keys(); !strings.Contains(out, "On Kharej") {
+	if out := keys(); !strings.Contains(out, "On exit server") {
 		t.Errorf("the ?-keys page must list the K row exactly when the menu shows it:\n%s", out)
 	}
 }

@@ -63,7 +63,7 @@
       <div class="sb-g">Network</div>
       <button data-v="overview" data-ic="grid"><span class="nl">Overview</span></button>
       <button data-v="tunnels" data-ic="route"><span class="nl">Tunnels</span><span class="cnt n" id="cTun"></span></button>
-      <button data-v="kharej" data-ic="globe"><span class="nl">Kharej servers</span><span class="cnt n" id="cKh"></span></button>
+      <button data-v="kharej" data-ic="globe"><span class="nl">Exit servers</span><span class="cnt n" id="cKh"></span></button>
       <button data-v="traffic" data-ic="bars"><span class="nl">Traffic</span></button>
       <div class="sb-g">This server</div>
       <button data-v="system" data-ic="server"><span class="nl">System</span></button>
@@ -94,7 +94,7 @@
     <main id="vOverview" class="grid pane">
       <section class="card s2 c-map">
         <div class="ch"><div class="ct">Routes <span class="lab" id="mapSub"></span></div><div class="chips" id="mapChips"></div></div>
-        <div class="mapw" id="mapw"><canvas id="map" role="img" aria-label="Map of the routes from this server to the Kharej servers"></canvas></div>
+        <div class="mapw" id="mapw"><canvas id="map" role="img" aria-label="Map of the routes from this server to the exit servers"></canvas></div>
         <div class="routes" id="routes"></div>
       </section>
       <div class="stack">
@@ -155,7 +155,7 @@
           <div class="kv"><span>Two-factor</span><span id="srv2fa">–</span></div>
         </section>
       <section class="card c-kh">
-        <div class="ch"><div class="ct">Kharej servers</div><span class="lab" id="khSub"></span></div>
+        <div class="ch"><div class="ct">Exit servers</div><span class="lab" id="khSub"></span></div>
         <div id="khList" class="khgrid"></div>
       </section>
       <section class="card s4">

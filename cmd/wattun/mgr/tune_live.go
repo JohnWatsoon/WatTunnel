@@ -11,7 +11,7 @@ import (
 // dialing side) and are set there through the pairing; the rest is this side's config.
 func TuneLive(name string) error {
 	if Role(name) != "Iran" {
-		return fmt.Errorf("auto tune runs on the Iran side")
+		return fmt.Errorf("auto tune runs on the entry side")
 	}
 	car, rev := Cfg(name, "carrier"), IsReverse(name)
 	kind := car
@@ -27,19 +27,19 @@ func TuneLive(name string) error {
 		return nil
 	}
 	if rev && !IsPaired(name) {
-		return fmt.Errorf("a reverse tunnel's connections are set on Kharej, and %s is not paired", name)
+		return fmt.Errorf("a reverse tunnel's connections are set on the exit server, and %s is not paired", name)
 	}
 	twin := ""
 	if rev {
 		if twin = KharejTwin(name, nil); twin == "" {
-			return fmt.Errorf("could not tell which tunnel on Kharej is %s's other side", name)
+			return fmt.Errorf("could not tell which tunnel on the exit server is %s's other side", name)
 		}
 	}
 	set := func(k, v string) error {
 		if rev {
 			_, refused, err := KharejCall(name, "tunnel.edit", map[string]any{"name": twin, "set": map[string]string{k: v}})
 			if err == nil && refused != "" {
-				err = fmt.Errorf("Kharej refused: %s", refused)
+				err = fmt.Errorf("Exit server refused: %s", refused)
 			}
 			return err
 		}

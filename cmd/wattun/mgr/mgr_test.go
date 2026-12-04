@@ -159,7 +159,7 @@ func TestUsageTextVerbatimShape(t *testing.T) {
 		"  preset NAME [PRESET]  apply built-in anti-censorship preset",
 		"  blackout NAME [SNI|PRESET] turn on resilience",
 		"  matrix NAME",
-		"  heal                  restart Iran tunnels whose link is down (used by the timer)",
+		"  heal                  restart the entry tunnels whose link is down (used by the timer)",
 		"Sandbox: WAT_PREFIX=wattest wattun-manager",
 	} {
 		if !strings.Contains(usageText, want) {

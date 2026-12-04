@@ -23,7 +23,7 @@ func (s *Server) apiPairingMake(c *call) {
 		return
 	}
 	if role := s.be.Host().Role; role == "iran" {
-		c.fail(http.StatusConflict, "This is the Iran server; the pairing token is made on Kharej.")
+		c.fail(http.StatusConflict, "This is the entry server; the pairing token is made on the exit server.")
 		return
 	}
 	switch in.Action {
@@ -53,7 +53,7 @@ func (s *Server) apiKharejAdd(c *call) {
 	}
 	in.Token = strings.TrimSpace(in.Token)
 	if !strings.HasPrefix(in.Token, "wat1:") || strings.ContainsAny(in.Token, " \n\t") {
-		c.fail(http.StatusBadRequest, "Paste the pairing token Kharej shows (it starts with wat1:).")
+		c.fail(http.StatusBadRequest, "Paste the pairing token the exit server shows (it starts with wat1:).")
 		return
 	}
 	if !testPresets[in.Test] {
@@ -61,14 +61,14 @@ func (s *Server) apiKharejAdd(c *call) {
 		return
 	}
 	if s.be.Host().Role == "kharej" {
-		c.fail(http.StatusConflict, "This is a Kharej server; add Kharej servers on the Iran server.")
+		c.fail(http.StatusConflict, "This is an exit server; add exit servers on the entry server.")
 		return
 	}
 	args := []string{"add-kharej", "--token", in.Token}
 	if in.Test != "" {
 		args = append(args, "--test", in.Test)
 	}
-	id, err := s.jobs.run("pair", "Add Kharej", c.sess.User, s.be.ManagerArgv(append(args, "--yes")...))
+	id, err := s.jobs.run("pair", "Add exit server", c.sess.User, s.be.ManagerArgv(append(args, "--yes")...))
 	s.jobReply(c, "add kharej", "", id, err)
 }
 
@@ -79,13 +79,13 @@ func (s *Server) apiKharejRemove(c *call) {
 			continue
 		}
 		if k.Link == "" {
-			c.fail(http.StatusConflict, "This Kharej is paired through a tunnel of its own ("+strings.Join(k.Via, ", ")+"): forget the pairing in that tunnel's drawer.")
+			c.fail(http.StatusConflict, "This exit server is paired through a tunnel of its own ("+strings.Join(k.Via, ", ")+"): forget the pairing in that tunnel's drawer.")
 			return
 		}
-		id, err := s.jobs.run("pair", "Remove Kharej "+k.Host, c.sess.User, s.be.ManagerArgv("remove-kharej", k.Host, "--yes"))
+		id, err := s.jobs.run("pair", "Remove exit server "+k.Host, c.sess.User, s.be.ManagerArgv("remove-kharej", k.Host, "--yes"))
 		s.jobReply(c, "remove kharej", k.Host, id, err)
 		s.refreshKharej()
 		return
 	}
-	c.fail(http.StatusNotFound, "no such Kharej server")
+	c.fail(http.StatusNotFound, "no such the exit server")
 }

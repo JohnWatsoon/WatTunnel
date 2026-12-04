@@ -279,7 +279,7 @@ func TestScepterFollowLocalNoLocal(t *testing.T) {
 		}
 	})
 	if !strings.Contains(out, "No local tunnel changed") || !strings.Contains(out, "is on tcp") {
-		t.Errorf("the skip must say what happened and what Kharej holds:\n%s", out)
+		t.Errorf("the skip must say what happened and what the exit server holds:\n%s", out)
 	}
 }
 
@@ -437,7 +437,7 @@ func TestScepterCarrierChangeFlow(t *testing.T) {
 	if !strings.Contains(cfg, "carrier: tcp") || !strings.Contains(cfg, "peer: 198.51.100.7:8443") {
 		t.Errorf("the local tunnel did not follow:\n%s", cfg)
 	}
-	for _, want := range []string{"Kharej switched", "Link is up"} {
+	for _, want := range []string{"Exit server switched", "Link is up"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)
 		}
@@ -563,7 +563,7 @@ func TestScepterAutoApplyFlow(t *testing.T) {
 	if !strings.Contains(cfg, "carrier: wss") || !strings.Contains(cfg, "peer: 198.51.100.7:20501") {
 		t.Errorf("the local tunnel did not follow the applied row:\n%s", cfg)
 	}
-	if !strings.Contains(out, "Row 1 applied on Kharej") || !strings.Contains(out, "Link is up") {
+	if !strings.Contains(out, "Row 1 applied on the exit server") || !strings.Contains(out, "Link is up") {
 		t.Errorf("output missing the apply verdicts:\n%s", out)
 	}
 	if *calls != 1 {
@@ -694,13 +694,13 @@ func TestChangeTypePairedRoutesRemote(t *testing.T) {
 	if len(cl.cmds["carrier.change"]) != 1 {
 		t.Fatalf("paired [c] must send carrier.change, got %v (%s)", cl.cmds, out)
 	}
-	if strings.Contains(out, "Kharej fixed this type") {
+	if strings.Contains(out, "The exit server fixed this type") {
 		t.Error("the dead-end message must not appear on a paired tunnel")
 	}
 	// unpaired twin: the honest dead-end stays
 	writeTestYml(t, dir, "plain", "mode: client\ncarrier: tcp\npeer: 198.51.100.7:4443\npairing: false\n")
 	out2 := capture(t, func() { changeType("plain") })
-	if !strings.Contains(out2, "Kharej fixed this type") {
+	if !strings.Contains(out2, "The exit server fixed this type") {
 		t.Errorf("unpaired [c] keeps the honest dead-end:\n%s", out2)
 	}
 }
@@ -726,17 +726,17 @@ func TestScepterCreatedToken(t *testing.T) {
 	// 4.0.8: a reverse pair whose peer is Kharej builds from it; one whose peer is this server, with nobody dialing in, builds none
 	writeTestYml(t, dir, "rev", "mode: client\ncarrier: tcp\npeer: 203.0.113.5:9000\nreverse: true\n")
 	if got, _ := ReadToken(scepterCreatedToken("rev", ans, nil)); got.Peer != "203.0.113.5:8443" {
-		t.Fatalf("reverse pair with Kharej's address: %+v", got)
+		t.Fatalf("reverse pair with the exit server's address: %+v", got)
 	}
 	writeTestYml(t, dir, "revown", "mode: client\ncarrier: tcp\npeer: 127.0.0.1:9000\nreverse: true\nlisten: \":9000\"\n")
 	oldE := envEstablished
 	envEstablished = func(string) string { return "" }
 	defer func() { envEstablished = oldE }()
 	if scepterCreatedToken("revown", ans, nil) != "" {
-		t.Fatal("a reverse pair's own address is not Kharej")
+		t.Fatal("a reverse pair's own address is not the exit server")
 	}
 	if tok := scepterCreatedToken("rev", map[string]any{"token": "wat1:x"}, nil); tok != "wat1:x" {
-		t.Fatal("Kharej's own token wins")
+		t.Fatal("The exit server's own token wins")
 	}
 }
 
@@ -755,7 +755,7 @@ func TestScepterChannelForSibling(t *testing.T) {
 		}
 	}
 	if !tunnelKharejKeyWanted("made") {
-		t.Error("the sibling's tunnel page must offer On Kharej")
+		t.Error("the sibling's tunnel page must offer On the exit server")
 	}
 }
 
@@ -779,8 +779,8 @@ func TestScepterWizardCreateReversePair(t *testing.T) {
 	if p["reverse"] != "true" || p["peer"] != "203.0.113.5:28000" || p["listen"] != "" {
 		t.Errorf("reverse create params = %v", p)
 	}
-	if strings.Contains(out, "Listen port on Kharej") {
-		t.Errorf("a reverse tunnel binds nothing on Kharej; no listen question:\n%s", out)
+	if strings.Contains(out, "Listen port on the exit server") {
+		t.Errorf("a reverse tunnel binds nothing on the exit server; no listen question:\n%s", out)
 	}
 }
 

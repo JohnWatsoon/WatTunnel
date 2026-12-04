@@ -94,7 +94,7 @@ func bondRetestSet(n, v string) bool {
 		return false
 	}
 	if !bondRetestVisible(Role(n), Cfg(n, "carrier")) {
-		Err("Bond auto-retest applies to a bonded tunnel on Iran (carrier list with '+'), not '" + n + "'.")
+		Err("Bond auto-retest applies to a bonded tunnel on the entry server (carrier list with '+'), not '" + n + "'.")
 		return false
 	}
 	if atomicWrite(filepath.Join(P.Conf, n+".bondretest"), []byte(v+"\n"), 0o600) != nil {
@@ -210,7 +210,7 @@ func bondRetestJob(n string) bool {
 		return false
 	}
 	if Role(n) != "Iran" {
-		Err("Bond auto-retest runs on Iran (the side that dials the bond), not on Kharej.")
+		Err("Bond auto-retest runs on the entry server (the side that dials the bond), not on the exit server.")
 		return false
 	}
 	cur := Cfg(n, "carrier")
@@ -219,7 +219,7 @@ func bondRetestJob(n string) bool {
 		return false
 	}
 	if IsReverse(n) {
-		Err("Bond auto-retest does not support a reverse bond: Kharej is the dialing side there.")
+		Err("Bond auto-retest does not support a reverse bond: the exit server is the dialing side there.")
 		return false
 	}
 	legs := strings.Split(cur, "+")
@@ -373,8 +373,8 @@ func bondingMenu(n string) {
 		}
 		items = append(items,
 			Item{Key: "t", Label: "Mute or unmute a path"},
-			Item{Key: "a", Label: "Add a carrier", Desc: "auto tunnels on Iran"},
-			Item{Key: "d", Label: "Remove a carrier", Desc: "auto tunnels on Iran"})
+			Item{Key: "a", Label: "Add a carrier", Desc: "auto tunnels on the entry server"},
+			Item{Key: "d", Label: "Remove a carrier", Desc: "auto tunnels on the entry server"})
 		acts = append(acts, "mute", "add", "del")
 		i, k := Choose(func(w io.Writer) { Title(w, "Bonding", n+" · "+cr); bondPaths(w, ti) }, items, &sel,
 			[]string{"⏎", "change", "esc", "back"}, 2*time.Second)
@@ -444,9 +444,9 @@ func bondingMenu(n string) {
 			restart("Restart '" + n + "' to apply the mode?")
 		case "add":
 			if !isAuto {
-				Warn("Adding a carrier here is for auto tunnels on Iran: the plan already made Kharej listen on every type.")
+				Warn("Adding a carrier here is for auto tunnels on the entry server: the plan already made the exit server listen on every type.")
 				Hint("A hand-made bond needs peer-<carrier> and listen-<carrier> in Advanced YAML (tunnel page, o).")
-				Hint("To get a bond the easy way: make an auto tunnel on Kharej, then join the tested types on Iran (tunnel page, m).")
+				Hint("To get a bond the easy way: make an auto tunnel on the exit server, then join the tested types on the entry server (tunnel page, m).")
 				break
 			}
 			pd := planPart(tok.Auto, "d")
@@ -473,7 +473,7 @@ func bondingMenu(n string) {
 			default:
 				p := planPort(pd, nc)
 				if p == "" {
-					Err("Carrier '" + nc + "' is not in this tunnel's auto plan, so Kharej does not listen for it.")
+					Err("Carrier '" + nc + "' is not in this tunnel's auto plan, so the exit server does not listen for it.")
 					break
 				}
 				SetValue(n, "peer-"+nc, JoinHP(tok.Peer, p))
@@ -486,7 +486,7 @@ func bondingMenu(n string) {
 			}
 		case "del":
 			if !isAuto {
-				Warn("Removing a carrier here is for auto tunnels on Iran; for a hand-made bond edit the YAML (tunnel page, o).")
+				Warn("Removing a carrier here is for auto tunnels on the entry server; for a hand-made bond edit the YAML (tunnel page, o).")
 				break
 			}
 			legs := strings.Split(cr, "+")

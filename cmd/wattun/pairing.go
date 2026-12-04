@@ -73,8 +73,8 @@ var errPairingRevoked = errors.New("pairing revoked on this server")
 // storePairingClaim writes the credential the first Iran claimed (Handoff 4 R2) as the server's .pairing
 // store: from now on it, not the token, is the pairing, and every other unit's poller adopts it.
 func storePairingClaim(path string, p *wat.PairingConfig) error {
-	body := p.Line() + "\n# claimed by the first paired Iran over the token bootstrap, " + time.Now().UTC().Format(time.RFC3339) + "\n" +
-		"# revoke: replace this file with a 'revoked' line; allow a new Iran to pair: delete this file\n"
+	body := p.Line() + "\n# claimed by the first paired entry server over the token bootstrap, " + time.Now().UTC().Format(time.RFC3339) + "\n" +
+		"# revoke: replace this file with a 'revoked' line; allow a new entry server to pair: delete this file\n"
 	f, err := os.CreateTemp(dirOf(path), ".pairing.claim-*") // 0600
 	if err != nil {
 		return err
@@ -91,7 +91,7 @@ func storePairingClaim(path string, p *wat.PairingConfig) error {
 	// second claim in that window is refused rather than overwriting the first Iran's credential
 	if err := os.Link(f.Name(), path); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return errors.New("another Iran claimed this pairing first")
+			return errors.New("another entry server claimed this pairing first")
 		}
 		return err
 	}
@@ -431,7 +431,7 @@ func (p *pairingPoller) check() {
 				p.latch.rePair(p.derived)
 			}
 			p.armed, p.fileSeen = true, false
-			p.logf("scepter: pairing file %s removed — the token bootstrap is claimable again (the next Iran to connect pairs)", p.path)
+			p.logf("scepter: pairing file %s removed — the token bootstrap is claimable again (the next entry server to connect pairs)", p.path)
 			p.mt, p.sz = time.Time{}, -1
 			return
 		}

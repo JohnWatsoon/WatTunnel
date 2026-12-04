@@ -6,7 +6,7 @@ const usageText = `
 Usage: $SELF [command]
 
   (no command)          dashboard: all tunnels; manage one, create, update...
-  new [kharej|iran]     create a tunnel (do Kharej FIRST: it makes the token)
+  new [kharej|iran]     create a tunnel (do the exit server FIRST: it makes the token)
   kharej | iran         same as new kharej / new iran
   status | list         one line per tunnel
   monitor               live dashboard (any key exits)
@@ -16,30 +16,30 @@ Usage: $SELF [command]
   mute NAME PATH        mute one bonded path (PATH = the leg name from /stats, e.g. udp or udp:up)
   unmute NAME PATH      unmute it again; both talk to the running tunnel's metrics server (no root)
   logs NAME             follow the log
-  token NAME            print the Kharej token again
+  token NAME            print the exit token again
   panel [on|off|url|reset|2fa|2fa-reset]   web panel: turn on/off, show its address, new password, 2FA
-  pair-token [--rotate] Kharej: show this server's pairing token (made on first use: a hidden
+  pair-token [--rotate] the exit server: show this server's pairing token (made on first use: a hidden
                         link tunnel); --rotate makes a new one, the old one stops working
-                        (the dashboard's t on Kharej). Both servers need wattun 3.6.1
+                        (the dashboard's t on the exit server). Both servers need wattun 3.6.1
   add-kharej --token T [--test fast|normal|anti]
-                        Iran: pair with one more Kharej from its pairing token (the
-                        dashboard's t on Iran, or a in Kharej servers); tests the carriers
+                        Entry server: pair with one more the exit server from its pairing token (the
+                        dashboard's t on the entry server, or a in exit servers); tests the carriers
                         and makes the hidden link, then waits for the pairing
-  remove-kharej HOST    Iran: drop the link to that Kharej; its tunnels keep running
-  scepter [NAME]        pairing cockpit (Iran; also on the main menu). Setup: paste the
-                        Kharej token once — the token carries the pairing credential, so
+  remove-kharej HOST    the entry server: drop the link to that exit server; its tunnels keep running
+  scepter [NAME]        pairing cockpit (the entry server; also on the main menu). Setup: paste the
+                        Exit token once — the token carries the pairing credential, so
                         the pair and the cockpit open together (attach with a watp1: line
-                        stays for older pairs). Without a name, the fleet of paired Kharej
+                        stays for older pairs). Without a name, the fleet of paired exit server
                         servers with their live remote state; with a name, that pair's
-                        cockpit — create tunnels on Kharej (the wizard over the encrypted
+                        cockpit — create tunnels on the exit server (the wizard over the encrypted
                         channel), open its remote tunnels (state, stats, logs, events,
                         ports, limits reset, presets from preset.list, mute, keyrotate),
                         start/stop/restart, edit and delete (per-key prompts walk every
-                        change); test carrier shapes remotely (a probe listener on Kharej,
+                        change); test carrier shapes remotely (a probe listener on the exit server,
                         measured from this server), switch a remote tunnel's carrier with
                         automatic rollback (this tunnel follows, reverted if its link
                         dies), run/apply the fleet carrier ranking; Operations:
-                        update.status/run (Kharej updates its own binary over the channel
+                        update.status/run (the exit server updates its own binary over the channel
                         — the cockpit drops mid-update, the scepter latch revives it on
                         its own, a watchdog rolls back to wattun.prev; full capability),
                         doctor.fetch, backup.export (the config dir as a verified
@@ -52,12 +52,12 @@ Usage: $SELF [command]
   blackout NAME [SNI|PRESET] turn on resilience: accepts operator preset (rst-fast, mci, irancell, blackout, conservative)
                         or custom allowlisted SNI (e.g. mci.ir), restarts, tests filter bypass.
                         Fine-tuning (mode, ttl, pool-rotate, ech): tunnel page -> o -> k. Linux only.
-  arm-blackout NAME     arm Kharej in Fortress mode (multi-carrier listeners, sysctls, firewall)
-                        or arm Iran for autonomous failover (silence detection, heal timer)
+  arm-blackout NAME     arm the exit server in Fortress mode (multi-carrier listeners, sysctls, firewall)
+                        or arm the entry server for autonomous failover (silence detection, heal timer)
   audit-blackout NAME   audit blackout readiness (capabilities, sysctls, port conflicts, DNS relay)
   matrix NAME           anti-censor matrix: test EVERY resilience combination (fake-SNI x mode x ECH)
-                        from this Iran server with throw-away clients, apply the best that connects.
-                        Bonded tunnels: every pool leg is tested. Kharej is never contacted except
+                        from this entry server with throw-away clients, apply the best that connects.
+                        Bonded tunnels: every pool leg is tested. The exit server is never contacted except
                         through the tunnel itself. Linux only.
   reset-traffic NAME    zero the lifetime traffic counters the dashboard shows for a tunnel (restarts it)
   boost [--status|--undo|--yes]  kernel speed boost (BBR, 64MB buffers, FQ)
@@ -67,15 +67,15 @@ Usage: $SELF [command]
   start-all | stop-all  bulk start or stop all tunnels
   restart-all           restart all tunnels
   auto-optimize         run off-peak carrier re-evaluation for auto tunnels
-  auto-test NAME        test every connection type again for an auto Iran tunnel, offer to switch
-  auto-ip NAME IP       auto Kharej tunnel: set Iran's IP by hand (creates internal reverse companion)
-  move-ports FROM TO "8443:443[,53/udp]"  move port mappings between Iran tunnels (adds them to TO's Kharej allowlist when paired)
-  auto-use NAME "LABEL[,LABEL]"  switch an auto Iran tunnel to tested variants by their result labels, no re-test (several = a bond)
+  auto-test NAME        test every connection type again for an auto entry tunnel, offer to switch
+  auto-ip NAME IP       auto the exit tunnel: set the entry server's IP by hand (creates internal reverse companion)
+  move-ports FROM TO "8443:443[,53/udp]"  move port mappings between the entry tunnels (adds them to TO's exit server allowlist when paired)
+  auto-use NAME "LABEL[,LABEL]"  switch an auto entry tunnel to tested variants by their result labels, no re-test (several = a bond)
   bond-mode NAME MODE   bonded tunnel: balanced, active-backup or replicate, then restart
-  bond-retest NAME      bonded Iran tunnel: re-test every leg plus the last failures and add one that works again
-  cdn-tune NAME [full]  Iran CDN tunnel (ws/wss/h2/h2c/grpc): find the Cloudflare edges that serve the domain over ECH + TLS settings, apply (needs wattun 2.2.0)
-  heal                  restart Iran tunnels whose link is down (used by the timer)
-  bundle [amd64|arm64] [OUT.tar.gz]  build a signed offline install/update bundle (e.g. on Kharej for Iran)
+  bond-retest NAME      bonded the entry tunnel: re-test every leg plus the last failures and add one that works again
+  cdn-tune NAME [full]  the entry server CDN tunnel (ws/wss/h2/h2c/grpc): find the Cloudflare edges that serve the domain over ECH + TLS settings, apply (needs wattun 2.2.0)
+  heal                  restart the entry tunnels whose link is down (used by the timer)
+  bundle [amd64|arm64] [OUT.tar.gz]  build a signed offline install/update bundle (e.g. on the exit server for the entry server)
   update [--from PATH]  install the latest release (or offline from a verified bundle .tar.gz / directory)
   rollback              go back one version
   delete NAME           stop a tunnel and delete its config, key and token (asks you to type the name)
@@ -91,15 +91,15 @@ or NONINTERACTIVE=1). Plain output, errors on stderr, exit code 0 = done, 1 = fa
          5555/6080/4789/6081/443/123/1194/5004 unless --listen gives one). F19 shapes are wattun-internal: both ends
          need 3.3.0+ and the SAME name, they do not talk to the real protocol.
          [--sni HOST] [--cdn-domain D] [--ports 18999,2000,53/udp] [--max-mbps N] [--extended] --yes
-         creates and starts the Kharej tunnel; the last lines are TUNNEL=NAME and TOKEN=wat1:...
-         C=auto: the token makes Iran test the standard transports (icmp, udp, tcp/tls/ws/wss/h2/h2c/grpc and
+         creates and starts the exit tunnel; the last lines are TUNNEL=NAME and TOKEN=wat1:...
+         C=auto: the token makes the entry server test the standard transports (icmp, udp, tcp/tls/ws/wss/h2/h2c/grpc and
          gre/ipip, which need 3.2.0 on both ends). Since 3.6.0 it also always opens the 13 F19 shaped carriers when
          this engine can run them (3.3.0+), one hidden single-carrier listener per shape (wattun@NAME-e-<shape>, ~10 MB
-         each); Iran tests them with --test extended. --extended makes that a hard requirement (fails on an old engine). Raw tier needs CAP_NET_RAW
+         each); the entry server tests them with --test extended. --extended makes that a hard requirement (fails on an old engine). Raw tier needs CAP_NET_RAW
          and the cloud firewall to pass IP protocols 41/50/97/115.
          (--addr skips the public-IP detection; --cdn-domain is for auto; --listen/--path/--sni/--max-mbps for the others)
   iran --token TOKEN --map 39901:18999[,8443:443] [--name NAME] [--pick best|bond|N|N,N...] [--test normal|anti|fast|reverse|extended] [--sessions N] [--max-mbps N] --yes
-         creates and starts the Iran tunnel. Auto token: runs the test, --pick chooses a row (default best, bond = all
+         creates and starts the entry tunnel. Auto token: runs the test, --pick chooses a row (default best, bond = all
          working direct carriers, 1,3 = join those rows). CDN token: automatic CDN tuning. Ends with LINK=up|down and TUNNEL=NAME; exit 1 if down.
          The shaped carriers of an extended token are tested only with --test extended; carriers this engine cannot run
          are skipped with a hint and never written into the config.
@@ -118,7 +118,7 @@ or NONINTERACTIVE=1). Plain output, errors on stderr, exit code 0 = done, 1 = fa
          [--ech off|auto|ladder] Encrypted Client Hello mode (ladder relays DoH via tunnel port 53; 2.9.0+)
          [--governor on|off] ICMP volume pacer against reroute triggers (2.9.0+)
   cdn-tune NAME [full] --yes      apply the best CDN variant without asking
-  auto-test NAME --yes            re-test an auto Iran tunnel, switch to --pick (default best) without asking
+  auto-test NAME --yes            re-test an auto entry tunnel, switch to --pick (default best) without asking
   delete NAME --yes               delete a tunnel without asking
   uninstall --yes                 uninstall without asking; also deletes the config directory
   Flags also accept --flag=value.

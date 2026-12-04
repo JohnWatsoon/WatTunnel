@@ -399,24 +399,24 @@ func scepterOpsItems(caps ScepterCaps) []Item {
 	var items []Item
 	if caps.Has(CapManage) { // every ops command needs at least manage
 		items = append(items,
-			Item{Key: "s", Label: "Update status", Desc: "wattun version on Kharej, the previous one, tunnel states"},
-			Item{Key: "d", Label: "Health check", Desc: "Kharej checks itself and reports"},
-			Item{Key: "a", Label: "Audit trail", Desc: "who did what on Kharej, newest last"},
+			Item{Key: "s", Label: "Update status", Desc: "wattun version on the exit server, the previous one, tunnel states"},
+			Item{Key: "d", Label: "Health check", Desc: "The exit server checks itself and reports"},
+			Item{Key: "a", Label: "Audit trail", Desc: "who did what on the exit server, newest last"},
 		)
 	}
 	if caps.Has(CapFull) {
 		items = append(items,
-			Item{Key: "b", Label: "Export backup", Desc: "Kharej's settings as a checked archive, saved here"},
+			Item{Key: "b", Label: "Export backup", Desc: "The exit server's settings as a checked archive, saved here"},
 			Item{Key: "u", Label: RED + "Run update" + RST,
-				Desc: "Kharej updates wattun (this connection drops; it rolls back if the new one fails)"})
+				Desc: "The exit server updates wattun (this connection drops; it rolls back if the new one fails)"})
 	}
-	return append(items, Item{Key: "g", Label: "Diagnostics", Desc: "Kharej's raw state, recent changes, versions"})
+	return append(items, Item{Key: "g", Label: "Diagnostics", Desc: "The exit server's raw state, recent changes, versions"})
 }
 
 func scepterOpsHead(w io.Writer, pair string, caps ScepterCaps) {
 	Title(w, "Operations", pair+" · access: "+orStr(capTier(caps), "none"))
 	GradBand(w, uiW()) // the screen's one bright moment
-	hintLine(w, "Everything below runs on Kharej; the answers are Kharej's own.")
+	hintLine(w, "Everything below runs on the exit server; the answers are the exit server's own.")
 	fmt.Fprintln(w)
 }
 
@@ -461,9 +461,9 @@ func scepterOpsScreen(pair string, cl ScepterClient, caps ScepterCaps) {
 func scepterDiagScreen(pair string, cl ScepterClient) {
 	sel := 0
 	items := []Item{
-		{Key: "s", Label: "Current state", Desc: "what Kharej reports right now: version, uptime, tunnels"},
-		{Key: "e", Label: "Recent changes", Desc: "what happened on Kharej lately"},
-		{Key: "h", Label: "Versions and access", Desc: "Kharej's version and what this server may do there"},
+		{Key: "s", Label: "Current state", Desc: "what the exit server reports right now: version, uptime, tunnels"},
+		{Key: "e", Label: "Recent changes", Desc: "what happened on the exit server lately"},
+		{Key: "h", Label: "Versions and access", Desc: "The exit server's version and what this server may do there"},
 	}
 	head := func(w io.Writer) { Title(w, "Diagnostics", pair) }
 	for {
@@ -489,7 +489,7 @@ func scepterDiagScreen(pair string, cl ScepterClient) {
 
 func scepterUpdateStatusView(cl ScepterClient) {
 	fmt.Fprintln(Stdout)
-	Hint("Kharej's wattun version and its last update")
+	Hint("The exit server's wattun version and its last update")
 	GradBand(Stdout, uiW())
 	res, ok := scepterActSpin(cl, "update.status", nil)
 	if !ok {
@@ -534,7 +534,7 @@ func scepterPrintUpdStatus(st scepterUpdStatus) {
 		Say("  " + KV(11, "Unit", u.Name+"  "+col+mark+" "+txt+RST))
 	}
 	if st.Mail == nil {
-		Hint("No update has run on this Kharej yet (no mailbox record).")
+		Hint("No update has run on this exit server yet (no mailbox record).")
 	} else {
 		Say("  " + KV(11, "Update", scepterMailStr(*st.Mail)))
 		key := st.Mail.Run
@@ -543,7 +543,7 @@ func scepterPrintUpdStatus(st scepterUpdStatus) {
 		}
 		scepterStepperShow(key, st.Mail.Phase, false)
 		if st.Mail.Phase == "started" {
-			Hint("'started' means Kharej accepted an update. If the connection dropped")
+			Hint("'started' means the exit server accepted an update. If the connection dropped")
 			Hint("before the answer, asking again shows the same result, never a second update;")
 			Hint("an update that never reports back shows up as interrupted.")
 		}
@@ -700,15 +700,15 @@ func scepterUpdateRun(pair string, cl ScepterClient, caps ScepterCaps) {
 		Warn("Running an update needs the 'full' capability on the pairing line.")
 		return
 	}
-	Page("Run update on Kharej", pair)
+	Page("Run update on the exit server", pair)
 	GradBand(Stdout, uiW())
-	Hint("Kharej downloads the release, verifies the signature, installs the binary")
+	Hint("The exit server downloads the release, verifies the signature, installs the binary")
 	Hint("and restarts every unit that was up — the unit carrying this channel too.")
 	Hint("A watchdog watches 40 s; a new engine that does not stay up rolls back to")
 	Hint("wattun.prev and the units restart on it.")
 	fmt.Fprintln(Stdout)
-	Warn("The connection to Kharej WILL drop during the update and comes back by itself.")
-	Hint("Kharej keeps the result. Afterwards open Update status: it says applied,")
+	Warn("The connection to the exit server WILL drop during the update and comes back by itself.")
+	Hint("The exit server keeps the result. Afterwards open Update status: it says applied,")
 	Hint("failed or rolled back. Asking again never runs a second update.")
 	fmt.Fprintln(Stdout)
 	if !AskOK("Target version (empty = latest release)", "", vScepterTag) {
@@ -716,7 +716,7 @@ func scepterUpdateRun(pair string, cl ScepterClient, caps ScepterCaps) {
 	}
 	to := ReplyV
 	fmt.Fprintln(Stdout)
-	if !Confirm("Update wattun on Kharej now?", false) { // hard confirm: default no
+	if !Confirm("Update wattun on the exit server now?", false) { // hard confirm: default no
 		Warn("Cancelled.")
 		return
 	}
@@ -737,7 +737,7 @@ func scepterUpdateRun(pair string, cl ScepterClient, caps ScepterCaps) {
 	grace := int(scepterU64(res.Params["grace_s"]))
 	Ok(fmt.Sprintf("Update accepted — run %s, target %s.", orStr(run, "?"), orStr(toN, "latest")))
 	scepterStepperShow(orStr(run, "running"), "started", true)
-	Hint(fmt.Sprintf("Nothing moves for %d s; then the channel drops as Kharej's units restart.", grace))
+	Hint(fmt.Sprintf("Nothing moves for %d s; then the channel drops as the exit server's units restart.", grace))
 	Hint("Come back via Update status — the mailbox reveals the outcome.")
 }
 
@@ -745,7 +745,7 @@ func scepterUpdateRun(pair string, cl ScepterClient, caps ScepterCaps) {
 
 func scepterDoctorView(pair string, cl ScepterClient) {
 	fmt.Fprintln(Stdout)
-	Hint("Kharej checks itself and reports")
+	Hint("The exit server checks itself and reports")
 	GradBand(Stdout, uiW())
 	res, ok := scepterActSpin(cl, "doctor.fetch", nil)
 	if !ok {
@@ -754,7 +754,7 @@ func scepterDoctorView(pair string, cl ScepterClient) {
 	scepterLearnLatchPort(pair, res.Params)
 	rows := scepterRenderRows(res.Params)
 	if len(rows) == 0 {
-		Warn("Kharej's health check answered nothing.")
+		Warn("The exit server's health check answered nothing.")
 		return
 	}
 	scepterPrintDoctorRows(Stdout, res.Params, rows)
@@ -769,7 +769,7 @@ func scepterDoctorView(pair string, cl ScepterClient) {
 func scepterLatchDot(latch map[string]any) string {
 	enabled, _ := latch["enabled"].(bool)
 	if !enabled {
-		return GRY + "●" + RST + " off — no automatic revival from this Kharej"
+		return GRY + "●" + RST + " off — no automatic revival from this exit server"
 	}
 	dot := GRN + "●" + RST
 	if UseAnim {
@@ -844,7 +844,7 @@ func scepterLearnLatchPort(pair string, params map[string]any) {
 		return
 	}
 	if err := SetValue(pair, "latch-port", port); err == nil {
-		Ok(fmt.Sprintf("Kharej's backup control port (%s) saved: the Kharej controls reconnect by themselves when the tunnel is down.", port))
+		Ok(fmt.Sprintf("The exit server's backup control port (%s) saved: the exit server controls reconnect by themselves when the tunnel is down.", port))
 	}
 }
 
@@ -853,18 +853,18 @@ func scepterLearnLatchPort(pair string, params map[string]any) {
 func scepterBackupExport(pair string, cl ScepterClient) {
 	Page("Export backup", pair)
 	GradBand(Stdout, uiW())
-	Hint("An archive of Kharej's settings: tunnel configs, keys, tokens and the")
+	Hint("An archive of the exit server's settings: tunnel configs, keys, tokens and the")
 	Hint("pairing with its audit — what a rebuilt server is restored from. It holds")
 	Hint("the keys on purpose: keep it private. Limit: 4 MB per file, 5 MB in all.")
 	fmt.Fprintln(Stdout)
-	Hint("Kharej is packing and sending its settings — a moment.")
+	Hint("The exit server is packing and sending its settings — a moment.")
 	res, ok := scepterActSpin(cl, "backup.export", nil)
 	if !ok {
 		return
 	}
 	docs := scepterLogsOf(res.Params)
 	if len(docs) != 1 {
-		Warn(fmt.Sprintf("Kharej sent %d backup files, want exactly 1.", len(docs)))
+		Warn(fmt.Sprintf("The exit server sent %d backup files, want exactly 1.", len(docs)))
 		return
 	}
 	// The chunk counter and its GradBar fill are honest: n is the number of
@@ -919,10 +919,10 @@ func scepterChunkMeter(n int) {
 // ---- audit.tail ----
 
 func scepterAuditView(cl ScepterClient) {
-	Page("Audit trail", "Kharej")
+	Page("Audit trail", "Exit server")
 	GradBand(Stdout, uiW())
-	Hint("The last lines of Kharej's two records:")
-	Hint("  pairing changes   — allow, rotate, revoke on Kharej's own console")
+	Hint("The last lines of the exit server's two records:")
+	Hint("  pairing changes   — allow, rotate, revoke on the exit server's own console")
 	Hint("  remote commands   — every command this server sent, with its result")
 	fmt.Fprintln(Stdout)
 	if !AskOK("Lines per source (empty = 100, cap 1000)", "", vScepterAuditN) {
@@ -958,7 +958,7 @@ func scepterAuditFetch(cl ScepterClient, nStr string) {
 	}
 	docs := scepterLogsOf(res.Params)
 	if len(docs) != 2 {
-		Warn(fmt.Sprintf("Kharej sent %d audit files, want 2.", len(docs)))
+		Warn(fmt.Sprintf("The exit server sent %d audit files, want 2.", len(docs)))
 		return
 	}
 	labels := []string{".pairing.audit", ".pairing.journal"}

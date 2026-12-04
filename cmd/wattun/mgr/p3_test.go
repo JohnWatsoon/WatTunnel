@@ -92,10 +92,10 @@ func TestTbar(t *testing.T) {
 
 func TestStateCell(t *testing.T) {
 	if _, _, txt := stateCell("Kharej", "down"); txt != "waiting" {
-		t.Errorf("Kharej down = %q, want waiting", txt)
+		t.Errorf("The exit server down = %q, want waiting", txt)
 	}
 	if _, _, txt := stateCell("Iran", "down"); txt != "down" {
-		t.Errorf("Iran down = %q", txt)
+		t.Errorf("The entry server down = %q", txt)
 	}
 	if _, dot, txt := stateCell("Iran", "degraded"); dot != "◐" || txt != "partial" {
 		t.Errorf("degraded = %q %q", dot, txt)
@@ -178,7 +178,7 @@ func TestStatusRow(t *testing.T) {
 	p1Cfg = func(name, key string) string { return map[string]string{"carrier": "tls"}[key] }
 	var b bytes.Buffer
 	StatusRow(&b, "t1")
-	want := "  t1           Iran   tls   ● up           43ms   streams 14  no ports yet"
+	want := "  t1           the entry server   tls   ● up           43ms   streams 14  no ports yet"
 	if got := StripANSI(b.String()); got != want+"\n" && !strings.Contains(got, "streams 14") {
 		t.Errorf("status row = %q", got)
 	}
@@ -257,7 +257,7 @@ func TestSpeedTestKharejRefused(t *testing.T) {
 	p1Cfg = func(name, key string) string { return map[string]string{"mode": "server"}[key] }
 	var b bytes.Buffer
 	SpeedTest("k", 10, &b)
-	if !strings.Contains(b.String(), "Speed test runs on Iran only") {
+	if !strings.Contains(b.String(), "Speed test runs on the entry server only") {
 		t.Errorf("kharej refusal missing: %q", b.String())
 	}
 }
@@ -310,8 +310,8 @@ func TestDoctorDisconnectedKharej(t *testing.T) {
 	Doctor("k", d)
 	s := StripANSI(d.Out.(*bytes.Buffer).String())
 	for _, want := range []string{
-		"Link        no Iran client connected",
-		"Iran connected 2 time(s) in 6h, went idle 1 time(s) (return path blocked?)",
+		"Link        no entry server client connected",
+		"The entry server connected 2 time(s) in 6h, went idle 1 time(s) (return path blocked?)",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("doctor missing %q\ngot:\n%s", want, s)
@@ -352,7 +352,7 @@ func TestIcmpPathReportVerdicts(t *testing.T) {
 	d2.PingHost = func(string) bool { return false }
 	icmpPathReport("t", "5.6.7.8", d2)
 	s2 := StripANSI(d2.Out.(*bytes.Buffer).String())
-	if !strings.Contains(s2, "Kharej drops ping at every size") {
+	if !strings.Contains(s2, "The exit server drops ping at every size") {
 		t.Errorf("drop-all verdict missing:\n%s", s2)
 	}
 	// ping passes, tunnel silent (pkts_out>0, pkts_in==0)
