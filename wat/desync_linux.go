@@ -246,6 +246,7 @@ type desyncInjector struct {
 	closing atomic.Bool
 	wg      sync.WaitGroup
 	closed  sync.Once
+	fmu     sync.Mutex // serializes addPeer: two new peers attaching out of order would leave the older list in force
 }
 
 // newDesyncInjector starts the sniffer. peerIP is the pool's server IP.
@@ -266,6 +267,8 @@ func newDesyncInjector(cfg DesyncConfig, peerIP ipAddr) (*desyncInjector, error)
 
 // addPeer adds a peer IP to the tracker and widens the kernel filter when it is new.
 func (d *desyncInjector) addPeer(ip ipAddr) {
+	d.fmu.Lock()
+	defer d.fmu.Unlock()
 	if d.tr.isPeerLocked(ip) {
 		return
 	}
