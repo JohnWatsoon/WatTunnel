@@ -788,13 +788,13 @@ func atTable(w io.Writer, vs []variant, rs []result, rank []int, mb, secs int) {
 	}
 	boxTop(w, title)
 	if len(rank) > 0 {
-		hdr := fmt.Sprintf("%s %2s  %-22s %6s %6s %6s%s", GRY, "#", "Carrier", "Down", "Up", "RTT", RST)
+		hdr := fmt.Sprintf("%s %2s  %-18s %6s %6s %6s%s", GRY, "#", "Carrier", "Down", "Up", "RTT", RST)
 		boxRow(w, hdr)
 		live := stAnim(w)
 		for k, i := range rank {
 			pk := maxF(rs[i].Down, rs[i].Up)
-			bar := "  " + tbarC(pk, peak, 10)
-			line := fmt.Sprintf("%2d  %-22s %6.1f %6.1f %4.0fms", k+1, atLbl(vs[i].Label, 22), rs[i].Down, rs[i].Up, rs[i].RTT)
+			bar := "  " + tbarC(pk, peak, 6) // 6 cells: with the star the row fits boxW (it was cut with "…")
+			line := fmt.Sprintf("%2d  %-18s %6.1f %6.1f %4.0fms", k+1, atLbl(vs[i].Label, 18), rs[i].Down, rs[i].Up, rs[i].RTT)
 			if k == 0 {
 				mark := BOLD + CYN + "▸" + line + RST
 				if live {
@@ -842,7 +842,11 @@ func atTable(w io.Writer, vs []variant, rs []result, rank []int, mb, secs int) {
 	if stAnim(w) {
 		passRateBar(w, len(rank), len(vs))
 	}
-	hintLine(w, fmt.Sprintf("%d MB/probe · %d s", mb, secs))
+	if secs > 0 {
+		hintLine(w, fmt.Sprintf("%d MB/probe · %d s", mb, secs))
+	} else {
+		hintLine(w, fmt.Sprintf("%d MB/probe", mb))
+	}
 }
 
 // passRateBar: the matrix's summary bar, tweening to the real pass rate over

@@ -233,7 +233,7 @@ func (o *fileScepterOps) refuseSelf(name string) (map[string]any, int) {
 
 // createAuto: carrier "auto" is the manager's Kharej auto tunnel (every carrier at once plus the test plan in its
 // token), so Kharej runs its own manager unattended and hands back the token; Iran then tests and picks (3.6.1).
-func (o *fileScepterOps) createAuto(name, ports, cdn string) (map[string]any, int) {
+func (o *fileScepterOps) createAuto(name, ports, cdn, addr string) (map[string]any, int) {
 	if p := o.capFull(16); p != nil { // an auto tunnel brings up to 15 helpers
 		return p, wat.CodeRateLimited
 	}
@@ -246,6 +246,11 @@ func (o *fileScepterOps) createAuto(name, ports, cdn string) (map[string]any, in
 	argv := []string{"kharej", "--carrier", "auto", "--name", name, "--ports", ports, "--yes"}
 	if cdn != "" { // the Cloudflare domain (4.0.3): CDN carriers on Cloudflare ports, the domain in the token
 		argv = append(argv, "--cdn-domain", cdn)
+	}
+	// addr: where the entry server reaches this one; the token carries it only when this host cannot find its own
+	// public IP, which is otherwise the better answer (the entry server may have dialed a private or old address)
+	if net.ParseIP(addr) != nil && mgr.PublicIPNow() == "" {
+		argv = append(argv, "--addr", addr)
 	}
 	cmd := exec.CommandContext(ctx, bin, argv...)
 	cmd.Env = append(os.Environ(), "WAT_CONF="+o.conf, "NONINTERACTIVE=1", "NO_COLOR=1", "WAT_NO_ANIM=1")
@@ -299,7 +304,7 @@ func (o *fileScepterOps) Create(spec wat.ScepterTunnelSpec) (map[string]any, int
 		return p, code
 	}
 	if spec.Carrier == "auto" {
-		p, code := o.createAuto(name, spec.Ports, spec.Params["sni"])
+		p, code := o.createAuto(name, spec.Ports, spec.Params["sni"], strings.Trim(spec.Params["addr"], "[]"))
 		if ip := net.ParseIP(strings.Trim(spec.Params["iranip"], "[]")); code == wat.CodeOK && ip != nil {
 			// 4.1.2: Iran sends its IP, so the reverse companion dials it now instead of after a direct link
 			// (a reverse-only test never made one, and every reverse row failed)

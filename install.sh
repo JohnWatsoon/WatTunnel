@@ -177,17 +177,6 @@ page() { # title [subtitle] : renders in-flow without wiping scrollback (\e[3J)
   hr; echo
 }
 
-step_diagram() {
-  term_cols
-  if [ "$TERM_COLS" -ge 90 ]; then
-    printf '  %s[1] Exit server%s %s(runs the service) ── pairing token ──►%s %s[2] Entry server%s %s(users connect)%s\n' \
-      "$CYN" "$RST" "$GRY" "$RST" "$BOLD" "$RST" "$GRY" "$RST"
-  else
-    printf '  %s[1] Exit server%s %s· runs the service%s\n' "$CYN" "$RST" "$GRY" "$RST"
-    printf '    %s── pairing token ──►%s  %s[2] Entry server%s %s· users connect%s\n' "$GRY" "$RST" "$BOLD" "$RST" "$GRY" "$RST"
-  fi
-}
-
 # ---- step checklist: bounded single-line rows, live download progress, deferred warnings ----
 SPIN_FR=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
 CL_LABELS=(); CL_N=0; DETAIL=''; ERRMSG=''; WARNINGS=()
@@ -896,6 +885,25 @@ if [ -n "${OLD:-}" ] && [ "$(printf '%s\n%s\n' "$OLD" 3.6.0 | sort -V | head -1)
 fi
 
 # ---- summary & post-install status card ----
+# Configs kept by an uninstall ("keep /etc/wattun") come back with units that are disabled and a panel whose unit is
+# gone: start them again, or the reinstall looks done while nothing runs (field report 2026-12-04).
+is_hidden() { # the pairing link, auto helpers and reverse companions: never counted or listed as tunnels
+  [ -e "$CONF/$1.link" ] || [ -e "$CONF/$1.autoext" ] || { [ "${1%-r}" != "$1" ] && [ -e "$CONF/${1%-r}.yml" ]; }
+}
+if [ -z "${OLD:-}" ] && [ "$(id -u)" -eq 0 ]; then
+  kept=0
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    systemctl is-enabled -q "wattun@$n" 2>/dev/null && continue
+    systemctl --quiet enable --now "wattun@$n" >/dev/null 2>&1 && { is_hidden "$n" || kept=$((kept+1)); }
+  done < <(tunnel_list)
+  said=0
+  [ "$kept" -gt 0 ] && ok "Started $kept tunnel$([ "$kept" = 1 ] || echo s) kept from the last install" && said=1
+  if [ -f "$CONF/panel.conf" ] && ! systemctl is-enabled -q wattun-panel 2>/dev/null; then
+    "$BIN" panel on >/dev/null 2>&1 && ok "Web panel is back on at its old address (wattun panel url shows it)" && said=1
+  fi
+  [ "$said" = 1 ] && echo
+fi
 total=0; running=0; stale_names=''
 is_stale() {
   local pid; pid=$(systemctl show -p MainPID --value "wattun@$1" 2>/dev/null)
@@ -903,6 +911,7 @@ is_stale() {
 }
 while IFS= read -r n; do
   [ -n "$n" ] || continue
+  is_hidden "$n" && continue
   total=$((total+1))
   if systemctl is-active -q "wattun@$n" 2>/dev/null; then
     running=$((running+1))
@@ -935,14 +944,13 @@ echo
 # ---- interactive first-run wizard ----
 if [ "${WAT_FROM_MANAGER:-0}" = 1 ]; then exit 0; fi
 if [ -t 0 ] && [ -t 1 ]; then
-  if [ "$total" -eq 0 ]; then
-    step_diagram
-    echo
+  has_link=0; for f in "$CONF"/*.link; do [ -e "$f" ] && has_link=1 && break; done
+  if [ "$total" -eq 0 ] && [ "$has_link" = 0 ]; then
     printf '  %s Exit server   %swhere the service runs; set it up first%s\n' "$(key_label 1)" "$GRY" "$RST"
     printf '  %s Entry server  %swhere users connect; needs the exit server pairing token%s\n' "$(key_label 2)" "$GRY" "$RST"
     printf '  %s Later         %srun wattun when ready%s\n' "$(key_label 3)" "$GRY" "$RST"
     echo
-    for t in 1 2 3; do
+    while :; do
       printf '  %s?%s This server is %s[1/2/3, Enter = 3]%s ' "$CYN" "$RST" "$GRY" "$RST"
       IFS= read -rsn1 side || { echo; side=3; }
       echo "$side"
@@ -975,7 +983,7 @@ if [ -t 0 ] && [ -t 1 ]; then
     printf '  %s?%s Open wattun now? %s[Y/n]%s ' "$CYN" "$RST" "$GRY" "$RST"
     IFS= read -rsn1 a || a=y
     echo
-    case "$a" in n|N) ;; *) cleanup; exec "$MGR" ;; esac
+    case "$a" in n|N) ;; *) cleanup; exec "$BIN" ;; esac
   fi
 fi
 

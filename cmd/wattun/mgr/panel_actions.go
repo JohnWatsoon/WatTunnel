@@ -211,13 +211,11 @@ func KharejCreate(via, name, carrier, ports, domain string) (string, error) {
 	if domain != "" && carrier == "auto" { // 4.0.3: Kharej opens wss/grpc on Cloudflare ports; an older Kharej ignores it
 		params = map[string]string{"sni": domain}
 	}
-	if carrier == "auto" { // 4.1.2: Kharej starts the reverse side toward this IP at once; older ones ignore it
-		if ip := PublicIPCached(); ip != "" {
-			if params == nil {
-				params = map[string]string{}
-			}
-			params["iranip"] = ip
+	if carrier == "auto" {
+		if params == nil {
+			params = map[string]string{}
 		}
+		autoCreateParams(via, params)
 	}
 	if rc, ok := strings.CutPrefix(carrier, "reverse-"); ok {
 		ip := PublicIPCached()
@@ -403,4 +401,17 @@ func otherVia(via string) string {
 		}
 	}
 	return ""
+}
+
+// autoCreateParams adds what an auto tunnel.create tells the exit server about the pair (older exit servers ignore
+// both): iranip, so its reverse side dials this server at once (4.1.2), and addr, the address this server reaches
+// it at, which the exit server puts in the token when it cannot find its own public IP (a NAT'd host whose
+// ipify/ifconfig.me lookup fails: every first tunnel failed there with "Could not detect this server's public IP").
+func autoCreateParams(via string, params map[string]string) {
+	if ip := PublicIPCached(); ip != "" {
+		params["iranip"] = ip
+	}
+	if h, _, err := net.SplitHostPort(Cfg(via, "peer")); err == nil && h != "" {
+		params["addr"] = h
+	}
 }

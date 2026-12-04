@@ -433,6 +433,14 @@ installer. Every file is still checked against the release's `SHA256SUMS` signed
 only fail, never change what gets installed. Unsigned installs remain explicit opt-ins (`WAT_ALLOW_UNSIGNED_MANAGER=1`,
 `WAT_ALLOW_UNSIGNED_UPDATE=1`).
 
+**Reinstall over kept config (4.1.2).** When `install.sh` runs as a fresh install (no `wattun` binary yet) and
+`/etc/wattun` still holds tunnels from an uninstall that kept the config, it re-enables and starts them ("Started N
+tunnel(s) kept from the last install") and turns the web panel back on at its old address when `panel.conf` is there.
+Hidden helpers (`.link`, `.autoext`, `-r` companions) are not counted as tunnels, and the role question is skipped when
+a link to an exit server is already there. At the end the installer runs the binary (`wattun`), not the bash manager.
+A tunnel the wizard starts is restarted when its unit was still running from an earlier config with the same name
+(both managers): a running process kept the old peer and listen ports and only logged `restart needed`.
+
 Manager-created tunnels pick verified-free random high ports (`10000..32767`, below Linux's default ephemeral range and
 outside the metrics/probe bands `18990..18999` and `19700..20999`) instead of squatting common ports (`80`, `443`,
 `8080`, `8443`, `4443`, `123`), unless you pass `--listen` explicitly or enable Cloudflare CDN (`--cdn-domain`).
@@ -2445,9 +2453,14 @@ by the Go manager never paired. 3.6.1 makes the pairing a thing of its own:
   non-interactively with one map `RANDOM:1` bound to 127.0.0.1, stores the token as the link's key and token
   file, sets `latch-port: 20443` (learned later), restarts it and waits up to 45 s for the first scepter
   answer. Adding an exit server that already has a link here replaces that link. Prints `LINK=` and `KHAREJ=`.
-  Run on a terminal without `--test` (the installer's entry server step), it asks for the test first: Normal, Fast or
-  Anti-censor (4.0.12; before, the installer always ran `fast` with no choice). Without a terminal the default
-  stays `fast`.
+  Run on a terminal without `--test` (the installer's entry server step), it asks for the test first: Normal,
+  Anti-censor quick or Anti-censor full (4.0.12; before, the installer always ran `fast` with no choice). Without a
+  terminal the default stays `fast`. On a terminal (4.1.2) the `LINK=`/`KHAREJ=` lines and the other machine lines of
+  the auto wizard (`ATPICK`, `TUNNEL=` …) are not printed, the wizard that builds the hidden link stays quiet unless
+  it fails, and after pairing it offers the first tunnel, whose carrier test reuses the test picked here instead of
+  asking again. When the exit server answers that another entry server holds its pairing (often this one before a
+  reinstall), it stops with the fix: on the exit server, Pairing, then Allow a new entry server; the kept link takes
+  over on its next contact.
 - **"Connected" means data passes** (4.0.12). After a new entry tunnel reports `alive` (a recent authenticated
   packet, which keepalives alone can give), the wizard moves 1 MB down through the built-in speed test (target
   port 0, 30 s at most). Only then does it print `Connected: data passes`; otherwise it warns that the link
@@ -2578,10 +2591,16 @@ IP) to `tunnel.create`, and the exit server runs `auto-ip NAME IP` once the tunn
 `NAME-r` dials the entry server from the start. Before, the exit server learned the IP only from the first direct link, so a "Reverse
 only" test, or any test on a path where direct carriers are blocked, failed every reverse row ("no link in 32 s").
 Needs the exit server 4.1.2; an older exit server ignores the key (run `wattun auto-ip NAME IRAN_IP` on it by hand).
+The cockpit and the panel also send `params.addr`, the exit host the link reaches. The exit server passes it on as
+`--addr` only when it cannot find its own public IP (a host whose outbound HTTP goes through a proxy), so the auto
+token still names an address the entry server can reach. Neither key is shown in the create summary.
 
 **Remote create writes both sides.** `tunnel.create` answers `listen_port` (the one carrier port the exit server
 bound; absent for icmp and bonds) and `allow`. The cockpit builds the entry token from the pair's exit host
 and those fields, runs the entry server wizard with it and starts the unit; the token is printed only on request.
+Since 4.1.2 the entry side is set up without another question: it maps the same ports the owner typed for the exit
+server (`18080:19090` stays `18080→19090`; before, the token allowlist came back as `19090→19090` on a second port
+page) and skips the advanced and Create confirms. If one of those ports is taken here, the port page opens as before.
 On a reverse pair (the exit server reaches the entry server only by dialing it) the new tunnel is reverse too: the cockpit sends
 `reverse: true` and `peer: <this Iran's address>:<a free port picked here>`, and the exit server's answer carries the
 token itself. A tunnel made this way has no pairing of its own; its tunnel page reaches the exit server through the

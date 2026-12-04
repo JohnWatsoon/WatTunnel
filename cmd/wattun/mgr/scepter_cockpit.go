@@ -248,6 +248,10 @@ func scepterCall(cl ScepterClient, cmd string, args map[string]any) (ScepterResu
 		ch <- ans{r, e}
 	}()
 	sp := &Spinner{}
+	what := "Waiting for the exit server (" + cmd + ")" // the wire name alone read as jargon
+	if cmd == "tunnel.create" {
+		what = "Making the tunnel on the exit server (up to a minute)"
+	}
 	CurHide()
 	defer CurShow()
 	for {
@@ -256,7 +260,7 @@ func scepterCall(cl ScepterClient, cmd string, args map[string]any) (ScepterResu
 			fmt.Fprint(Stdout, "\r\x1b[K")
 			return a.res, a.err
 		case <-time.After(100 * time.Millisecond):
-			fmt.Fprintf(Stdout, "\r\x1b[K  %s%s%s %s…", CYN, sp.Frame(), RST, cmd)
+			fmt.Fprintf(Stdout, "\r\x1b[K  %s%s%s %s…", CYN, sp.Frame(), RST, what)
 		}
 	}
 }
@@ -851,7 +855,7 @@ func scepterCreateParams(pair, cr, listenDef string) (map[string]string, bool) {
 
 func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 	baseSeq := base.StateSeq
-	Page("New tunnel on the exit server and here", n)
+	Page("New tunnel on the exit server and here", orStr(linkHost(n), n))
 	Hint("The exit server checks the request, starts the tunnel and answers; then this server")
 	Hint("sets up its own side of the tunnel, with no token to copy.")
 	fmt.Fprintln(Stdout)
@@ -861,7 +865,7 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 	}
 	name = ReplyV
 	head := func(w io.Writer) {
-		Title(w, "New tunnel on the exit server and here", n)
+		Title(w, "New tunnel on the exit server and here", orStr(linkHost(n), n))
 	}
 	// auto: Kharej opens every carrier it can and this server tests them, the same plan the panel creates; a
 	// reverse pair cannot, since Kharej dials one carrier back here
@@ -875,6 +879,8 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 		if params, pok = scepterCreateParams(n, cr, ""); !pok {
 			return
 		}
+	} else {
+		autoCreateParams(n, params)
 	}
 	// Deliberately not asked here: reverse direction, FEC, bonding and the F19
 	// shaped knobs — edit them on the tunnel page (tunnel.edit) once the tunnel
@@ -884,8 +890,9 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 		return
 	}
 	pstr := ReplyV
+	fmt.Fprintln(Stdout)
 	var sum wizSummary
-	sum.add("Name", name+" (on exit server "+n+")")
+	sum.add("Name", name+" (on exit server "+orStr(linkHost(n), n)+")")
 	sum.add("Carrier", cr)
 	ks := make([]string, 0, len(params))
 	for k := range params {
@@ -893,6 +900,9 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 	}
 	sort.Strings(ks)
 	for _, k := range ks {
+		if k == "addr" || k == "iranip" { // filled in by the manager, not asked for
+			continue
+		}
 		sum.add(k, params[k])
 	}
 	sum.add("Ports", pstr)
@@ -973,7 +983,9 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 		if res.Code != scepterCodeOK {
 			return
 		}
+		wizPorts = pstr // the entry side maps the same ports (wizardIranWith clears it)
 		scepterShowCreated(n, res.Params, params)
+		wizPorts = ""
 		return
 	}
 }
@@ -998,7 +1010,8 @@ func scepterShowCreated(pair string, p map[string]any, params map[string]string)
 		return
 	}
 	fmt.Fprintln(Stdout)
-	if Confirm("Set up this tunnel's entry side on this server now?", true) {
+	{ // the user just made it from this entry server: set its side up here without asking again
+		Say("  Setting up the entry side on this server.")
 		local := name
 		if local == "" || fileExists(filepath.Join(P.Conf, local+".yml")) {
 			local = suggestName("iran")

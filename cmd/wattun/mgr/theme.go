@@ -102,6 +102,11 @@ func UIInitWidth() {
 
 // Say prints each argument on its own line (%b semantics: no escapes are
 // interpreted here, callers embed the palette vars directly).
+// machineOut: the KEY=value lines a panel job or script parses (ATROW=, LINK=, TUNNEL=...). An unattended step
+// that runs inside an interactive flow (the installer's add-kharej) still has a person reading the terminal, and
+// those lines read as garbage there.
+func machineOut() bool { return NonInteractive && !IsTTY }
+
 func Say(args ...string) {
 	for _, a := range args {
 		fmt.Fprintf(Stdout, "%s\n", a)

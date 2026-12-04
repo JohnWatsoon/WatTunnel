@@ -292,11 +292,17 @@ func drawItems(w io.Writer, items []Item, sel int) {
 		}
 	}
 	width := uiW()
+	anyKey := false
+	for i := range items {
+		anyKey = anyKey || itemKey(items, i) != ""
+	}
 	for i, it := range items {
 		pad := rep(" ", lw-rlen(it.Label)+3)
 		hk := ""
 		if k := itemKey(items, i); k != "" {
 			hk = k + "  "
+		} else if anyKey { // a keyless row (gre, ipip after 1-9) keeps the label column
+			hk = "   "
 		}
 		if i == sel {
 			row := " " + CYN + "❯" + RST + " " + CYN + hk + RST + BOLD + CYN + it.Label + RST + pad + GRY + it.Desc + RST

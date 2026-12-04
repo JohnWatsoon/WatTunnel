@@ -153,6 +153,12 @@ panel does the same: the add job ends with **Make the first tunnel**, and a pair
 "paired, no tunnel yet" instead of a green "online". During any carrier test, `s` skips the carrier being tested and
 `q` stops and ranks what was measured so far.
 
+Each question is asked once: the first tunnel's carrier test is the one you picked for pairing, the ports you type
+are used on both servers (`18080:19090` stays 18080 on the entry server), and there is no second Create question. If
+the exit server still belongs to another entry server (often this one before a reinstall), the console says so and
+how to fix it: on the exit server open **Pairing** and pick **Allow a new entry server**. Reinstalling over a kept
+config starts the kept tunnels and the web panel again by itself.
+
 3.5.0 adds an optional pairing between the two servers (both ends need 3.5.0) and makes it automatic — the
 setup has no manual pairing steps: install on the exit server and let the wizard create tunnel 1 (the token it prints
 ONCE carries the pairing inside it, and the wizard writes the latch port for you), install on the entry server and paste

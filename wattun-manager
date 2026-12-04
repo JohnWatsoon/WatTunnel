@@ -1379,11 +1379,11 @@ scepter_reopen() { # Handoff 4 R2: delete the store - the next Iran that connect
   if [ "$NONINTERACTIVE" = 1 ]; then
     [ "${NI_YES:-0}" = 1 ] || { err "scepter reopen without a terminal needs --yes"; return 1; }
   else
-    confirm "Allow a new entry server to pair? The current pairing ends; the next updated the entry tunnel that connects takes over." n || return 0
+    confirm "Allow a new entry server to pair? The current pairing ends; the next entry server that connects takes over." n || return 0
   fi
   pairing_audit pair_reopened "$(pairing_get uuid)" || return 1
   rm -f "$PAIR_STORE"
-  ok "Pairing open: the next updated the entry tunnel that connects to this server pairs itself."
+  ok "Pairing open: the next entry server that connects to this server pairs itself."
   return 0
 }
 scepter_menu() { # Kharej's local Scepter console: status, pair, rotate, revoke, audit tail.
@@ -2549,8 +2549,7 @@ fw_open() { # "443/tcp 53/udp" ...
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then fw=ufw
   elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then fw=firewalld; fi
   if [ -z "$fw" ]; then
-    warn "No active ufw/firewalld found on this server."
-    hint "If a cloud firewall is in front, open: $list"; return 0
+    hint "Open $list in your provider's firewall, if it has one."; return 0
   fi
   for p in $list; do
     if [ "$fw" = ufw ]; then ufw allow "$p" >/dev/null && ok "ufw: allowed $p"
@@ -2735,7 +2734,7 @@ iran_firewall_cmd() {
 unit_up() { # name : enable + start, wait up to 10 s for "active"
   local i
   ensure_template || return 1
-  systemctl enable --now "${WAT_PREFIX}@$1" || return 1
+  systemctl --quiet enable --now "${WAT_PREFIX}@$1" || return 1
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     systemctl is-active -q "${WAT_PREFIX}@$1" && { sleep 1; systemctl is-active -q "${WAT_PREFIX}@$1" && return 0; }
     sleep 0.5
@@ -2765,6 +2764,8 @@ auto_for_each_unit() { # parent action(start|stop|restart|enable|disable)
 }
 start_unit() { # name : with feedback (starts hidden auto helpers too)
   local n=$1 u
+  # a process left from an earlier config (same name) would keep its old peer and listen
+  systemctl is-active -q "${WAT_PREFIX}@$n" && systemctl restart "${WAT_PREFIX}@$n" 2>/dev/null
   if step "Starting ${WAT_PREFIX}@$n" unit_up "$n"; then
     if is_auto_kharej "$n"; then
       for u in $(auto_helpers "$n"); do unit_up "$u" >/dev/null 2>&1 || true; done

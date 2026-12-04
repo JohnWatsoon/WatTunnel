@@ -173,9 +173,9 @@ func pickCarrier(auto bool, head func(io.Writer)) string {
 	add("", "ws", "WebSocket without TLS (CDN on port 80, or a proxy that adds TLS)")
 	add("", "grpc", "gRPC, for CDNs that allow it")
 	add("", "h2", "HTTP/2")
+	add("0", "h2c", "HTTP/2 without TLS (a CDN or proxy that ends TLS)")
 	add("", "gre", "GRE (IP protocol 47); raw IP like icmp, root and Linux only")
 	add("", "ipip", "IP-in-IP (protocol 4); raw IP like icmp, root and Linux only")
-	add("0", "h2c", "HTTP/2 without TLS (a CDN or proxy that ends TLS)")
 	add("m", "more…", "13 shaped carriers · both ends 3.3.0 · single carrier only")
 	h := func(w io.Writer) {
 		head(w)
@@ -759,7 +759,7 @@ func wizardIranWith(tok, name string) bool {
 		if i := strings.IndexAny(peer0, ",:"); i >= 0 {
 			peer0 = peer0[:i]
 		}
-		Ok("auto token · " + peer0 + " · allows " + orStr(t.Ports, "any port"))
+		Say("  Finding the best connection type to " + peer0 + " (ports " + orStr(t.Ports, "any") + ")")
 		ch, err := autoIranFront(t)
 		if err != nil {
 			Warn(err.Error()) // it returned silently before 4.1.2: the screen just stopped
@@ -831,7 +831,11 @@ func wizardIranWith(tok, name string) bool {
 	// port mappings: pre-fill from the token allowlist (bash 3436-3462)
 	pe := &portEditor{Role: "Iran", Tunnel: name, Allow: allowToArray(t.Ports),
 		Head: func(w io.Writer) { wizHead(w, "Entry server", 1, iranSteps) }}
-	if len(pe.Allow) > 0 {
+	given := wizPorts != "" && wizPortsFill(pe, wizPorts)
+	wizPorts = ""
+	if given {
+		// the ports were just typed for this tunnel on the exit server: no second port page
+	} else if len(pe.Allow) > 0 {
 		pe.Msg = append(pe.Msg, GRN+"✓"+RST+" Pre-filled from token (Enter keeps, e # edits)")
 		skipped := 0
 		for _, it := range pe.Allow {
@@ -843,7 +847,7 @@ func wizardIranWith(tok, name string) bool {
 			pe.Msg = append(pe.Msg, YEL+"!"+RST+" "+strconv.Itoa(skipped)+" port(s) conflicted — map manually (e.g. 8443:443)")
 		}
 	}
-	if !pe.run() {
+	if !given && !pe.run() {
 		Warn("Cancelled.")
 		return false
 	}
@@ -870,7 +874,7 @@ func wizardIranWith(tok, name string) bool {
 	var fec, sni, path, itype string
 	bind := NI.Bind
 	mbps := NI.Mbps
-	if Confirm("Change advanced settings?", mbps != "") {
+	if !given && Confirm("Change advanced settings?", mbps != "") {
 		if !AskOK("Tunnel name", name, vName) {
 			return false
 		}
@@ -1094,7 +1098,7 @@ func wizardIranWith(tok, name string) bool {
 	}
 	Box(Stdout, "Summary", sum...)
 	fmt.Fprintln(Stdout)
-	if !Confirm("Create this tunnel?", true) {
+	if !given && !Confirm("Create this tunnel?", true) { // already confirmed on the exit side
 		Warn("Nothing was created.")
 		return false
 	}
@@ -1170,12 +1174,14 @@ func wizardIranWith(tok, name string) bool {
 		}
 	}
 	if NonInteractive {
-		if linkok {
-			Say("LINK=up")
-		} else {
-			Say("LINK=down")
+		if machineOut() {
+			if linkok {
+				Say("LINK=up")
+			} else {
+				Say("LINK=down")
+			}
+			Say("TUNNEL=" + name)
 		}
-		Say("TUNNEL=" + name)
 		return linkok
 	}
 	return true
@@ -1274,4 +1280,28 @@ func newTunnelScreen() {
 			return
 		}
 	}
+}
+
+// wizPorts: the port list just typed in New tunnel on the exit server (scepterWizardCreate); wizardIranWith maps
+// the entry side from it instead of asking again (field report 2026-12-04: 18080:19090 came back as 19090).
+var wizPorts string
+
+// wizPortsFill adds every item of a "443, 8443:443/udp" list to pe; false (pe untouched) when one does not fit
+// here, so the caller falls back to the port page.
+func wizPortsFill(pe *portEditor, list string) bool {
+	var all []string
+	for _, it := range strings.Split(list, ",") {
+		items, err := NormSpec(strings.TrimSpace(it))
+		if err != nil {
+			return false
+		}
+		all = append(all, items...)
+	}
+	for _, it := range all {
+		if !pe.tryAdd(it, -1) {
+			pe.Maps = nil
+			return false
+		}
+	}
+	return len(all) > 0
 }

@@ -1680,6 +1680,9 @@ func orStr(s, def string) string {
 // start_unit (bash 2366): the sandbox template, enable + wait for active, the
 // hidden auto helpers, and the last log lines when it fails.
 func p2StartUnit(n string) {
+	if IsActive(Unit(n)) { // a process left from an earlier config (same name) would keep its old peer and listen
+		_ = Systemctl("restart", Unit(n))
+	}
 	if step("Starting "+Unit(n), func() bool { return unitUp(n) }) {
 		if IsAutoKharej(n) {
 			for _, u := range autoHelpers(n) {

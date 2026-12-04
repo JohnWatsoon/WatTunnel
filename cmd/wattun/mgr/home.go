@@ -257,9 +257,9 @@ func serverSide() string {
 func roleBadge() string {
 	switch serverSide() {
 	case "iran":
-		return CYN + "IRAN — the cockpit" + RST
+		return CYN + "ENTRY SERVER" + RST
 	case "kharej":
-		return SAF + "KHAREJ — the server" + RST
+		return SAF + "EXIT SERVER" + RST
 	case "mixed":
 		return YEL + "The exit server + the entry server — this host does both" + RST
 	}
@@ -297,7 +297,11 @@ func hostLine(names []string, infos map[string]*tunnelInfo) string {
 			up++
 		}
 	}
-	parts = append(parts, fmt.Sprintf("%d tunnels, %d up", len(names), up))
+	word := "tunnels"
+	if len(names) == 1 {
+		word = "tunnel"
+	}
+	parts = append(parts, fmt.Sprintf("%d %s, %d up", len(names), word, up))
 	return strings.Join(parts, " · ")
 }
 
@@ -522,12 +526,15 @@ func homeHead(w io.Writer, names []string, infos map[string]*tunnelInfo, stale [
 		hint := "Start on the exit server (the server outside), then paste its token on the entry server."
 		switch serverSide() {
 		case "iran":
-			hint = "Paste the token from your exit server: New tunnel → Paste a token."
+			hint = "Add your exit server first: Exit server in the menu, then paste its pairing token."
+			if len(IranLinks()) > 0 {
+				hint = "Paired: New tunnel, then On the exit server and here."
+			}
 		case "kharej":
-			hint = "Create the tunnel here, then paste its token on the entry server."
+			// 3.6.1+: tunnels are made from the entry server once it holds this server's pairing token
+			hint = "Paste this server's pairing token on the entry server (t shows it); make tunnels there."
 		}
 		fmt.Fprintf(w, "  %sNo tunnels yet.%s %s%s%s\n", BOLD, RST, GRY, hint, RST)
-		fmt.Fprintf(w, "  %sStart with New tunnel in the menu below.%s\n", GRY, RST)
 		gap(w, SecGap)
 		return
 	}
@@ -781,7 +788,7 @@ var (
 
 // pairKick starts one background refresh pass when the cache is stale.
 func pairKick() {
-	pairs := pairedTunnels()
+	pairs := fleetPairs() // one row per exit server: a tunnel made over a link reaches the same host
 	if len(pairs) == 0 {
 		return
 	}
@@ -847,7 +854,7 @@ func pairLines(w io.Writer) {
 		return
 	}
 	pairKick()
-	pairs := pairedTunnels()
+	pairs := fleetPairs()
 	if len(pairs) == 0 {
 		fmt.Fprintf(w, "  %s◌%s %sExit server%s  %snot paired — press t and paste the pairing token the exit server shows%s\n",
 			GRY, RST, BOLD, RST, GRY, RST)
@@ -1614,7 +1621,7 @@ func pairStatus() []string {
 	c, st := pairLoad()
 	switch st {
 	case 2:
-		return []string{KV(11, "pairing", GRY+"waiting"+RST+GRY+" (the first updated the entry tunnel that connects pairs itself, old tokens too)"+RST)}
+		return []string{KV(11, "pairing", GRY+"waiting"+RST+GRY+" (the first entry server that connects pairs itself, old tokens too)"+RST)}
 	case 3:
 		return []string{KV(11, "pairing", RED+"revoked"+RST+GRY+" (no entry server can manage this server — allow a new entry server to pair)"+RST)}
 	case 1:
@@ -1909,7 +1916,7 @@ func scepterReopen() {
 	if st == 1 && !pairReadable() {
 		return
 	}
-	if !Confirm("Allow a new entry server to pair? The current pairing ends; the next updated the entry tunnel that connects takes over.", false) {
+	if !Confirm("Allow a new entry server to pair? The current pairing ends; the next entry server that connects takes over.", false) {
 		return
 	}
 	id := "revoked"
@@ -1920,7 +1927,7 @@ func scepterReopen() {
 		return
 	}
 	_ = os.Remove(pairStorePath())
-	Ok("Pairing open: the next updated the entry tunnel that connects to this server pairs itself.")
+	Ok("Pairing open: the next entry server that connects to this server pairs itself.")
 }
 
 // ---- auto-heal timer (bash heal_enable / heal_disable / ensure_heal_timer) ----

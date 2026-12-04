@@ -100,8 +100,8 @@ func fwOpen(specs ...string) {
 	}
 	fw := fwKind()
 	if fw == "" {
-		Warn("No active ufw/firewalld found on this server.")
-		Hint("If a cloud firewall is in front, open: " + strings.Join(specs, " "))
+		// no local firewall is the normal case, not a problem: one quiet line for the provider's firewall
+		Hint("Open " + strings.Join(specs, " ") + " in your provider's firewall, if it has one.")
 		return
 	}
 	for _, p := range specs {
@@ -358,6 +358,9 @@ func publicIP() string {
 	}
 	return ""
 }
+
+// PublicIPNow is publicIP for the engine (a scepter create runs it before choosing the token's address).
+func PublicIPNow() string { return publicIP() }
 
 // ---- link wait (bash wait_link) ----
 

@@ -2083,7 +2083,7 @@ func autoTest(tok Token) (done func()) {
 	if atKeys {
 		Hint("While a carrier is tested: s skips it, q stops and ranks what was measured so far.")
 	}
-	if NonInteractive {
+	if machineOut() {
 		fmt.Fprintf(Stdout, "ATPRESET=%s\nATPLAN=%d\n", atPreset, n)
 	}
 	if atScreenSkipped != "" {
@@ -2238,7 +2238,7 @@ func atKeyPoll() int32 {
 
 // atNowEmit names the probe that starts now, for the panel's "testing ..." row and its skip button.
 func atNowEmit(i int) {
-	if NonInteractive {
+	if machineOut() {
 		fmt.Fprintf(Stdout, "ATNOW=%s\n", av[i].Label)
 	}
 }
@@ -2251,7 +2251,7 @@ func atEmit(i int) {
 		row = fmt.Sprintf("ok|%s|%.1f|%.1f|%.0f", av[i].Label, ar[i].Down, ar[i].Up, ar[i].RTT)
 	}
 	atDone = append(atDone, row)
-	if NonInteractive {
+	if machineOut() {
 		fmt.Fprintln(Stdout, "ATROW="+row)
 	}
 }
@@ -2482,6 +2482,10 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 		}
 		return "normal", nil
 	}
+	if atPresetSticky != "" { // the pairing test just ran with this preset: the first tunnel does not ask again
+		Hint("Carrier test: " + atPresetLabel(atPresetSticky) + ", as for the pairing")
+		return atPresetSticky, nil
+	}
 	// Interactive box (Test mode): [Enter] Standard / [f] Anti-censor fast / [a] + Anti-censor / [x] + Extended /
 	// [r] Reverse only / [d] domain / [q] Cancel.
 	domLbl := avTok.SNI
@@ -2489,16 +2493,18 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 		domLbl = "none (optional)"
 	}
 	for t := 0; t < 6; t++ {
-		Hint(fmt.Sprintf("Exit server %s · any port", atAddr))
-		Box(Stdout, "Test mode",
-			keyLabel("Enter")+"  Standard carriers     "+GRY+"Direct, CDN, Reverse        "+atEstNormal+RST,
-			keyLabel("f")+"      Anti-censor fast      "+GRY+"rst/synrst x 3 SNIs,       "+atEstFast+RST,
-			"                               "+GRY+"best row applied"+RST,
-			keyLabel("a")+"      + Anti-censor         "+GRY+"full grid, fake-SNI, fp   "+atEstAnti+RST,
-			keyLabel("x")+"      + Extended            "+GRY+"13 shaped carriers         "+atEstExt+RST,
-			keyLabel("r")+"      Reverse only          "+GRY+"just the r= plan carriers "+atEstReverse+RST,
-			keyLabel("d")+"      Cloudflare domain     "+GRY+domLbl+RST,
-			keyLabel("q")+"      Cancel")
+		Hint("Which connection types to test against exit server " + atAddr)
+		row := func(k, label, desc, est string) string {
+			return keyLabel(k) + strings.Repeat(" ", 7-len(k)) + fmt.Sprintf("%-20s", label) + GRY + fmt.Sprintf("%-28s", desc) + est + RST
+		}
+		Box(Stdout, "Carrier test",
+			row("Enter", "Normal", "the standard carriers", atEstNormal),
+			row("f", "Anti-censor quick", "rst/synrst on 3 SNIs", atEstFast),
+			row("a", "Anti-censor full", "full grid, fake SNI", atEstAnti),
+			row("x", "Extended", "13 shaped carriers too", atEstExt),
+			row("r", "Reverse only", "the exit server dials here", atEstReverse),
+			row("d", "Cloudflare domain", domLbl, ""),
+			row("q", "Cancel", "", ""))
 		fmt.Fprintf(Stdout, "  %s?%s Choice %s[Enter]%s %s›%s ", CYN, RST, GRY, RST, GRY, RST) // bash's prompt: a bare cursor read as a hang
 		k, _, _ := KeyRead(0)
 		fmt.Fprintln(Stdout)
@@ -2561,7 +2567,7 @@ func autoIranFront(tok Token) (atChoice, error) {
 		return c, err
 	}
 	Ok("Selected: " + ch.Label)
-	if NonInteractive {
+	if machineOut() {
 		fmt.Fprintf(Stdout, "ATPICK=%s\n", ch.Label)
 	}
 	tune, _, _ := atTune(sel)
@@ -2578,7 +2584,7 @@ func autoRefine(rank []int) []int {
 	if len(top) > 3 {
 		top = top[:3]
 	}
-	if NonInteractive { // the panel's card switches to the re-measure stage and lights these rows (4.0.8)
+	if machineOut() { // the panel's card switches to the re-measure stage and lights these rows (4.0.8)
 		labs := make([]string, len(top))
 		for k, i := range top {
 			labs[k] = av[i].Label
@@ -2976,7 +2982,7 @@ func autoTestCmd(name string) error {
 	atQuiet = false
 	atMB = 8
 	Hint("Current: " + autoCurrentKey(name) + " · live tunnel untouched")
-	if NonInteractive { // the panel and scripts: which tunnel the result rows belong to
+	if machineOut() { // the panel and scripts: which tunnel the result rows belong to
 		fmt.Fprintf(Stdout, "TUNNEL=%s\n", name)
 	}
 	preset, perr := atPresetAsk(NonInteractive, NI.Test, &tok)
@@ -3009,7 +3015,7 @@ func autoTestCmd(name string) error {
 		Warn("No change.")
 		return nil
 	}
-	if NonInteractive {
+	if machineOut() {
 		for _, i := range sel {
 			fmt.Fprintf(Stdout, "ATPICK=%s\n", av[i].Label)
 		}
@@ -3099,7 +3105,7 @@ func autoRetest(name string) error {
 	}
 	cur := autoCurrentKey(name)
 	winner := rank[0]
-	if NonInteractive {
+	if machineOut() {
 		fmt.Fprintf(Stdout, "ATPICK=%s\n", av[winner].Label)
 	}
 	if avKey(av[winner]) == cur {
@@ -3303,4 +3309,22 @@ func atProbeLiveTunnel(n string, mb int) {
 	if !atQuiet {
 		atPrint(Stdout, idx, av, ar, atMB)
 	}
+}
+
+// atPresetSticky: the preset the pairing test ran with in this process (addKharejCmd); the first tunnel's test
+// reuses it instead of asking again (field report 2026-12-04: two test menus, worded differently, back to back).
+var atPresetSticky string
+
+func atPresetLabel(p string) string {
+	switch p {
+	case "fast":
+		return "Anti-censor quick"
+	case "anti":
+		return "Anti-censor full"
+	case "extended":
+		return "Extended"
+	case "reverse":
+		return "Reverse only"
+	}
+	return "Normal"
 }

@@ -75,7 +75,7 @@ func TestRoleAwareHome(t *testing.T) {
 	}
 	var b strings.Builder
 	homeHead(&b, nil, map[string]*tunnelInfo{}, nil, false)
-	if out := b.String(); !strings.Contains(out, "IRAN — the cockpit") {
+	if out := b.String(); !strings.Contains(out, "ENTRY SERVER") {
 		t.Errorf("iran head missing the role banner:\n%s", out)
 	}
 
@@ -95,7 +95,7 @@ func TestRoleAwareHome(t *testing.T) {
 	}
 	b.Reset()
 	homeHead(&b, nil, map[string]*tunnelInfo{}, nil, false)
-	if out := b.String(); !strings.Contains(out, "KHAREJ — the server") {
+	if out := b.String(); !strings.Contains(out, "EXIT SERVER") {
 		t.Errorf("kharej head missing the role banner:\n%s", out)
 	}
 
@@ -380,7 +380,7 @@ func TestHomeHeadEmptyState(t *testing.T) {
 	var b strings.Builder
 	homeHead(&b, nil, map[string]*tunnelInfo{}, nil, false)
 	out := b.String()
-	for _, want := range []string{"No tunnels yet.", "New tunnel"} {
+	for _, want := range []string{"No tunnels yet.", "exit server"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("empty head missing %q:\n%s", want, out)
 		}
@@ -804,5 +804,14 @@ func TestHomeHeadStaticWhenNonInteractive(t *testing.T) {
 	}
 	if strings.Contains(first, "\x1b") {
 		t.Errorf("non-interactive head must carry no escapes:\n%q", first)
+	}
+}
+
+// menuLine takes key,label pairs; 3.3.9-4.1.2 printed each string as its own "[x]rest" item.
+func TestMenuLinePairs(t *testing.T) {
+	var b strings.Builder
+	menuLine(&b, "1-20", "pick row", "q", "cancel")
+	if got := StripANSI(b.String()); !strings.Contains(got, "[1-20] pick row") || !strings.Contains(got, "[q] cancel") {
+		t.Fatalf("menuLine: %q", got)
 	}
 }

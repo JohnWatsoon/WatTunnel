@@ -9,6 +9,7 @@ package mgr
 // key file never pairs. Both servers need wattun 3.6.1.
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -194,9 +195,9 @@ func showPairingToken(tok string) bool {
 			fmt.Fprintf(w, "%s%s%s\n\n", BOLD, tok, RST)
 			fmt.Fprintln(w, KV(9, "pairing", state))
 			fmt.Fprintln(w)
-			hintLine(w, "On the entry server: wattun, exit servers, Add the exit server (or the web panel: exit servers, Add the exit server),")
-			hintLine(w, "then paste this token. It holds the link's secret key: send it only over a private chat.")
-			hintLine(w, "Your tunnels are then made from the entry server, on both servers at once.")
+			hintLine(w, "Next, on the entry server: run wattun, open Exit server and paste this token")
+			hintLine(w, "(or in its web panel: Exit servers, Add exit server). Tunnels are then made there, on both servers.")
+			hintLine(w, "The token holds the link's secret key: send it only over a private chat.")
 			fmt.Fprintln(w)
 		}
 		i, k := Choose(head, []Item{{Key: "r", Label: "Rotate", Desc: "a new token; the old one stops working"}},
@@ -307,9 +308,23 @@ func AddKharej(tok, test string) (string, error) {
 	saved, savedNI := NonInteractive, NI
 	NonInteractive = true
 	NI = niOpts{Name: name, Map: strconv.Itoa(lp) + ":1", Bind: "127.0.0.1", Test: orStr(test, "fast"), Pick: "best"}
+	// A person watching (the installer, the console): show the carrier test, then hold back the wizard that builds
+	// the hidden link from the pick (its summary, a firewall port to open on a 127.0.0.1 link, tuning lines). Field
+	// report 2026-12-04: it read as a second tunnel being made. Shown after all when the link fails.
+	var held *holdAfter
+	if !saved && IsTTY {
+		held = &holdAfter{w: Stdout, mark: "Selected:"}
+		Stdout = held
+	}
 	ok := wizardIranWith(tok, name)
+	if held != nil {
+		Stdout = held.w
+	}
 	NonInteractive, NI = saved, savedNI
 	if !ok || !fileExists(filepath.Join(P.Conf, name+".yml")) {
+		if held != nil {
+			held.w.Write(held.buf.Bytes())
+		}
 		deleteQuiet(name)
 		return "", fmt.Errorf("no carrier reached %s; check that exit server is up and try again", host)
 	}
@@ -368,9 +383,9 @@ func addKharejCmd() bool {
 	if test == "" && !NonInteractive { // the installer's first test: let the owner pick it (field report 2026-11-29)
 		sel := 0
 		items := []Item{
-			{Label: "Normal", Desc: "the standard carriers, " + atEstNormal},
-			{Label: "Fast", Desc: "anti-censor fast: rst/synrst on 3 SNIs, " + atEstFast},
-			{Label: "Anti-censor", Desc: "the full anti-censor grid, " + atEstAnti},
+			{Label: "Normal", Desc: "the standard carriers, " + atEstNormal + "; start here"},
+			{Label: "Anti-censor quick", Desc: "when Normal finds nothing: rst/synrst on 3 SNIs, " + atEstFast},
+			{Label: "Anti-censor full", Desc: "the whole anti-censor grid, " + atEstAnti},
 		}
 		i, k := Choose(func(w io.Writer) { Title(w, "Carrier test", "which test finds the link to the exit server") }, items, &sel, []string{"⏎", "pick", "esc", "cancel"}, 0)
 		if k == "esc" || k == "q" || k == "eof" || i < 0 {
@@ -382,11 +397,28 @@ func addKharejCmd() bool {
 	atKeysTTY = !NonInteractive
 	name, err := AddKharej(tok, test)
 	atKeysTTY = false
+	if name != "" && !NonInteractive {
+		atPresetSticky = orStr(test, "fast")
+	}
 	if name == "" {
 		Err(err.Error())
+		if !NonInteractive {
+			Pause() // the home screen redraws next and wiped this line (WSL walk 2026-12-04)
+		}
 		return false
 	}
 	host := linkHost(name)
+	if err != nil && strings.Contains(err.Error(), "another entry server") {
+		// the exit server still belongs to an earlier entry server, often this one before a reinstall (WSL walk
+		// 2026-12-04): no tunnel can be made until it is let go, so say how and stop here
+		Err("Exit server " + host + " is still paired with another entry server (or with this one before a reinstall).")
+		Hint("On the exit server: run wattun, open Pairing, pick Allow a new entry server.")
+		Hint("This server keeps its link and takes over on its next contact; then make tunnels in New tunnel.")
+		if !NonInteractive {
+			Pause()
+		}
+		return false
+	}
 	if err != nil {
 		Warn(err.Error())
 		Hint("It usually pairs within a minute; exit servers shows it when it does.")
@@ -394,8 +426,10 @@ func addKharejCmd() bool {
 		Ok("Paired with exit server " + host + ".")
 	}
 	if NonInteractive {
-		Say("LINK=" + name)
-		Say("KHAREJ=" + host)
+		if machineOut() {
+			Say("LINK=" + name)
+			Say("KHAREJ=" + host)
+		}
 		return true
 	}
 	// The link only lets this server manage the exit server; it forwards no ports. Owners read "paired" as
@@ -460,4 +494,31 @@ func PairingTokenNow() string {
 		return TokenOf(n)
 	}
 	return ""
+}
+
+// holdAfter passes writes through until a line holding mark has gone out, then keeps the rest in buf.
+type holdAfter struct {
+	w    io.Writer
+	mark string
+	seen bool
+	buf  bytes.Buffer
+}
+
+func (h *holdAfter) Write(b []byte) (int, error) {
+	if h.seen {
+		return h.buf.Write(b)
+	}
+	if i := bytes.Index(b, []byte(h.mark)); i >= 0 {
+		h.seen = true
+		end := len(b)
+		if j := bytes.IndexByte(b[i:], '\n'); j >= 0 {
+			end = i + j + 1
+		}
+		if _, err := h.w.Write(b[:end]); err != nil {
+			return 0, err
+		}
+		h.buf.Write(b[end:])
+		return len(b), nil
+	}
+	return h.w.Write(b)
 }

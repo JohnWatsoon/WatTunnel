@@ -17,6 +17,9 @@ func Unit(name string) string { return P.Prefix + "@" + name }
 // Systemctl runs systemctl with exactly the arguments the bash passes and lets
 // it write to the terminal; nil error = rc 0.
 func Systemctl(args ...string) error {
+	if len(args) > 0 && (args[0] == "enable" || args[0] == "disable") {
+		args = append([]string{"--quiet"}, args...) // no "Created symlink ..." lines in the middle of a wizard
+	}
 	cmd := exec.Command("systemctl", args...)
 	cmd.Stdout = Stdout
 	cmd.Stderr = Stderr

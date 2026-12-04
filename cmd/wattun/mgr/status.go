@@ -188,13 +188,18 @@ func secHdr(w io.Writer, title string, meta ...string) {
 
 func menuLine(w io.Writer, pairs ...string) { // pairs of key,label wrapped at width
 	i := 0
-	for _, p := range pairs {
-		if i+Vlen(p)+4 > uiW() && i > 0 {
+	for j := 0; j+1 < len(pairs); j += 2 {
+		k, l := pairs[j], pairs[j+1]
+		n := Vlen(k) + Vlen(l) + 5 // "[k] label  "
+		if i+n > uiW() && i > 0 {
 			fmt.Fprintln(w)
 			i = 0
 		}
-		fmt.Fprintf(w, "%s ", keyLabel(p[:1])+fmt.Sprintf(" %s", p[1:]))
-		i += Vlen(p) + 4
+		if i == 0 {
+			fmt.Fprint(w, "  ")
+		}
+		fmt.Fprintf(w, "%s %s  ", keyLabel(k), l)
+		i += n
 	}
 	fmt.Fprintln(w)
 }
