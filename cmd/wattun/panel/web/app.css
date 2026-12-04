@@ -990,3 +990,56 @@ td.ta .btn{margin-left:4px;--h:30px}
 .adv[open]>summary{margin-bottom:8px}.adv[open]>summary:before{transform:rotate(45deg)}.adv>summary:hover{color:var(--fg)}
 .adv>summary:focus-visible{outline:2px solid var(--fg);outline-offset:2px;border-radius:4px}
 #dlgB .fld>.lab{font-family:var(--sans);font-size:12px;letter-spacing:0;line-height:1.45}
+
+/* Auto tune (jtune): a dot column per tried value, height = measured speed; testing breathes, the kept one is green */
+.jtune{display:flex;flex-direction:column;gap:16px}
+.tn-hd{display:flex;align-items:flex-end;gap:20px;flex-wrap:wrap;background:var(--well2);border-radius:16px;padding:20px 22px}
+.tn-big{font-size:46px;letter-spacing:-.04em;line-height:1;min-height:46px}
+.tn-big .unit{font-size:15px;color:var(--mut);margin-left:6px;letter-spacing:0}
+.tn-wait{font-size:20px;color:var(--mut);animation:blink 1.4s infinite}
+.tn-meta{display:flex;flex-direction:column;gap:4px;padding-bottom:4px}
+.tn-car{font-weight:500;display:flex;align-items:center;gap:8px}
+.tn-gain{font-family:var(--mono);font-size:12px;color:var(--up-fg);background:var(--up-bg);border-radius:999px;padding:2px 8px;animation:pop .5s var(--spring) both}
+.tn-knobs{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.tn-k{background:var(--well2);border-radius:16px;padding:16px 18px;display:flex;flex-direction:column;gap:14px;animation:rise .4s var(--ease) both}
+.tn-kt{display:flex;flex-direction:column;gap:2px}.tn-kt b{font-weight:500}
+.tn-g{display:flex;gap:14px;align-items:flex-end}
+.tn-c{display:flex;flex-direction:column;align-items:center;gap:6px;min-width:44px;color:var(--mut)}
+.tn-s{font-family:var(--mono);font-size:12px;min-height:15px;color:var(--fg)}
+.tn-mx{display:grid;grid-template-rows:repeat(10,8px);gap:4px}
+.tn-mx i{width:8px;height:8px;border-radius:50%;background:var(--track);transition:background .35s,transform .35s}
+.tn-mx i.on{background:var(--dot)}
+.tn-c.got .tn-mx i.on{background:var(--fg)}
+.tn-c.now .tn-mx i{animation:wave 1.2s ease-in-out infinite}
+.tn-c.now .tn-mx i:nth-child(odd){animation-delay:.15s}
+.tn-c.now .tn-v{color:var(--blue)}
+.tn-c.win .tn-mx i.on{background:var(--green);transform:scale(1.08)}
+.tn-c.win .tn-v{color:var(--up-fg)}
+.tn-c.bad .tn-s{color:var(--down-fg)}
+.tn-v{font-family:var(--mono);font-size:11.5px;white-space:nowrap}
+.tn-end{min-height:18px}
+
+/* carrier board 4.1.2: phases, kind tags, the best result, failures folded */
+.jc-row{grid-template-columns:22px minmax(130px,230px) minmax(0,1fr) auto auto}
+.jc-row.pickable{grid-template-columns:16px 22px minmax(130px,230px) minmax(0,1fr) auto auto}
+.jc-ph{display:flex;gap:6px;flex-wrap:wrap}
+.jc-p{display:flex;align-items:center;gap:8px;padding:6px 12px 6px 6px;border-radius:999px;background:var(--well2);color:var(--dim);font-size:12.5px;transition:color .3s,background .3s}
+.jc-p i{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-family:var(--mono);font-size:11px;background:var(--track);color:var(--mut);transition:background .3s,color .3s}
+.jc-p.now{color:var(--fg)}.jc-p.now i{background:var(--blue);color:var(--on-fg);animation:pl 1.8s infinite}
+.jc-p.ok{color:var(--mut)}.jc-p.ok i{background:var(--up-bg);color:var(--up-fg)}
+.jc-lab{display:flex;align-items:center;gap:8px}
+.jc-kind{flex:none;font-family:var(--mono);font-size:10.5px;padding:1px 7px;border-radius:999px;background:var(--track);color:var(--mut)}
+.jc-kind.k-c{color:var(--violet)}.jc-kind.k-r{color:var(--orange)}
+.jc-best{background:var(--well2);border-radius:16px;padding:16px 18px;display:flex;flex-direction:column;gap:12px;box-shadow:inset 0 0 0 1px var(--green);animation:rise .45s var(--ease) both}
+.jb-hd{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap}
+.jb-t{display:flex;flex-direction:column;gap:2px}.jb-t b{font-size:18px;font-weight:500}
+.jb-n b{font-size:28px;font-weight:400;letter-spacing:-.03em}
+.jb-a{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.jb-why{line-height:1.5}
+.jc-best .jc-use{border-top:1px solid var(--track)}
+.jc-fails summary{cursor:pointer;padding:4px 2px;list-style:none}.jc-fails summary::-webkit-details-marker{display:none}
+.jc-fails summary:before{content:'+ ';color:var(--dim)}.jc-fails[open] summary:before{content:'− '}
+.jc-fails .jc-list{margin-top:6px}
+.jc-row.fail .jc-why{grid-column:3/6}
+.jc-row.off{opacity:.38;cursor:not-allowed}
+@media (max-width:640px){.jc-row,.jc-row.pickable{grid-template-columns:22px 1fr auto}.jc-row.pickable{grid-template-columns:16px 22px 1fr auto}.jc-row.fail .jc-why{grid-column:2/4}}

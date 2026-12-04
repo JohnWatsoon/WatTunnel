@@ -141,13 +141,24 @@ function speedView(body){
 }
 // carrier test: a live board, one row per carrier as the manager tests it (ATROW lines), the winner marked
 const PRESETS={normal:'standard carriers',fast:'anti-censor fast',anti:'anti-censor grid',reverse:'reverse only',extended:'extended (shaped too)'};
+const SHAPED=new Set(['sit','6to4','xfrm-ipsec','etherip','l2tpv3','fou-gre','gue-ipip','vxlan','geneve','dnscrypt-udp','ntp-direct','openvpn-dco','srtp-direct']);
+// a row label's kind, as the manager builds them (mgr/auto.go avAdd): "tcp", "wss via CDN", "tcp reverse", "vxlan (shape only)"
+const rowKind=l=>/ reverse$/.test(l)?'r':/via CDN| · chrome\+ech/.test(l)?'c':'d';
+const KIND_TAG={d:'direct',c:'CDN',r:'reverse'};
+// rows a bond can join (mgr atJoinableSummary): no shaped carrier, no anti-censor variant (those carry their own fake-SNI mix)
+const joinable=l=>{const k=rowKind(l);if(k!=='d')return !SHAPED.has(l.split(' ')[0]);return (/^[a-z0-9]+$/.test(l)&&!SHAPED.has(l))||l==='udp hop'};
+// direct and CDN rows bond together; reverse rows only with each other (the exit server dials those)
+const bondSide=l=>rowKind(l)==='r'?'r':'d';
 function carrierView(body,id){
-  const w=el('div','jcar');const top=el('div','jc-top');const cnt=el('div','jc-cnt');const prog=el('div','jc-prog');
-  // the preset this run tests, and the way out: End test keeps what was measured and goes on to the choice
+  const w=el('div','jcar');
+  const phases=el('div','jc-ph');const PH=['Screen every carrier','Re-measure the best','Choose'];const phEls=PH.map((t,i)=>{const p=el('div','jc-p');p.append(el('i',null,String(i+1)),el('span',null,t));phases.appendChild(p);return p});
+  const top=el('div','jc-top');const cnt=el('div','jc-cnt');const prog=el('div','jc-prog');
   const meta=el('div','jc-meta');const pre=el('span','chip jc-pre');const end=el('button','btn sec','End test');end.type='button';meta.append(pre);
   top.append(cnt,meta,prog);
-  const list=el('div','jc-list');w.append(top,list);body.appendChild(w);
-  const seen=new Set();let tun='',now='';
+  const best=el('div','jc-best');best.hidden=true;
+  const list=el('div','jc-list');const fails=el('details','jc-fails');const fsum=el('summary','lab');const flist=el('div','jc-list');fails.append(fsum,flist);fails.hidden=true;
+  w.append(phases,top,best,list,fails);body.appendChild(w);
+  const seen=new Set();let tun='',now='',chosen=false;
   const ctl=(cmd,b)=>P.busy(b,act('jobs/'+id+'/ctl',{body:{cmd,label:now}}));
   end.onclick=()=>ctl('stop',end);
   const pend=el('div','jc-row pend');const pl=el('span','jc-lab lab');const pmx=el('div','mx line');matrix(pmx,new Array(12).fill(0),1,true);
@@ -165,42 +176,101 @@ function carrierView(body,id){
     const refine=state==='running'&&rq.length>0;
     pre.textContent=preset?PRESETS[preset]||preset:'';pre.hidden=!preset;end.hidden=state!=='running';
     if(!plan&&!rows.size){skip.hidden=true;end.hidden=true;return false}
+    const ph=state!=='running'?2:refine?1:0;phEls.forEach((p,i)=>p.className='jc-p'+(i<ph?' ok':i===ph?' now':''));
     const done=rows.size,ok=[...rows.values()].filter(r=>r.ok).length;
     cnt.textContent='';
     if(refine){const k=Math.min(rq.length,Math.max(1,rdone.size+(now&&rq.includes(now)?1:0)));
       cnt.append(el('span','lab','Re-measuring '),el('span','big2 n',String(k)),el('span','lab',' of '+rq.length),el('span','lab jc-sub','the fastest get a longer run to rank them'))}
-    else cnt.append(el('span','big2 n',String(ok)),el('span','lab',' working of '+done+' tested'+(plan?' · '+plan+' planned':'')));
+    else cnt.append(el('span','big2 n',String(ok)),el('span','lab',' working of '+done+' tested'+(plan&&state==='running'?' · '+plan+' planned':'')));
     prog.textContent='';prog.classList.toggle('refine',refine);const labs=[...rows.keys()];const N=Math.max(plan,done);
     for(let i=0;i<N;i++){const d=el('i');const lab=labs[i],r=rows.get(lab);d.className=r?(r.ok?'ok':'bad'):(i===done&&state==='running'&&!refine?'now':'');
       if(refine&&rq.includes(lab))d.classList.add('rq',rdone.has(lab)?'rdone':lab===now?'rnow':'rwait');prog.appendChild(d)}
     const peak=Math.max(1,...[...rows.values()].map(r=>r.ok?Math.max(r.down,r.up):0));
-    const sorted=[...rows.entries()].sort((a,b)=>(b[1].ok-a[1].ok)||((b[1].down||0)-(a[1].down||0)));
-    [...list.children].forEach(c=>{if(c!==pend)c.remove()});
-    sorted.forEach(([lab,r],k)=>{const row=el('div','jc-row'+(r.ok?'':' fail')+(picks.has(lab)?' win':'')+(seen.has(lab)?'':' new'));seen.add(lab);row.dataset.lab=lab;row.dataset.ok=r.ok?'1':'';
-      row.appendChild(el('span','jc-rank n',r.ok?String(k+1):'–'));row.appendChild(el('span','jc-lab',lab));
-      if(r.ok){const bar=el('span','jc-bar');const B=16,on=Math.max(1,Math.round(r.down/peak*B));for(let i=0;i<B;i++)bar.appendChild(el('i',i<on?'on':''));row.appendChild(bar);
-        const v=el('span','jc-v n');v.append(el('b',null,r.down.toFixed(1)),' ↓ '+r.up.toFixed(1)+' ↑ · '+r.rtt.toFixed(0)+' ms');row.appendChild(v)}
-      else row.appendChild(el('span','jc-why',r.why));
+    const good=[...rows.entries()].filter(([,r])=>r.ok).sort((a,b)=>b[1].down-a[1].down),bad=[...rows.entries()].filter(([,r])=>!r.ok);
+    [...list.children].forEach(c=>{if(c!==pend)c.remove()});flist.textContent='';
+    good.forEach(([lab,r],k)=>{const row=el('div','jc-row'+(picks.has(lab)?' win':'')+(seen.has(lab)?'':' new'));seen.add(lab);row.dataset.lab=lab;row.dataset.ok='1';
+      row.appendChild(el('span','jc-rank n',String(k+1)));const ln=el('span','jc-lab');ln.append(el('span','jc-kind k-'+rowKind(lab),KIND_TAG[rowKind(lab)]),document.createTextNode(lab));row.appendChild(ln);
+      const bar=el('span','jc-bar');const B=16,on=Math.max(1,Math.round(r.down/peak*B));for(let i=0;i<B;i++)bar.appendChild(el('i',i<on?'on':''));row.appendChild(bar);
+      const v=el('span','jc-v n');v.append(el('b',null,r.down.toFixed(1)),' ↓ '+r.up.toFixed(1)+' ↑ · '+r.rtt.toFixed(0)+' ms');row.appendChild(v);
       if(picks.has(lab))row.appendChild(el('span','chip jc-pick',picks.size>1?'bonded':'in use'));
       list.insertBefore(row,pend.parentNode===list?pend:null)});
-    if(state==='done'&&tun&&!w.querySelector('.jc-use'))chooser(w,list,tun,picks);
+    bad.forEach(([lab,r])=>{const row=el('div','jc-row fail');row.append(el('span','jc-rank n','–'),el('span','jc-lab',lab),el('span','jc-why',r.why));flist.appendChild(row);seen.add(lab)});
+    fails.hidden=!bad.length;fsum.textContent=bad.length+(bad.length===1?' carrier did not connect':' carriers did not connect')+' · why';
+    if(state==='done'&&tun&&!chosen&&good.length){chosen=true;recommend(best,list,tun,good,picks)}
     if(state==='running'){const re=rq.length>0||(plan&&done>=plan);pl.textContent='';
       if(now)pl.append(re?'re-measuring ':'testing ',el('b',null,now));else pl.textContent=re?'re-measuring the best ones':'starting the next carrier';
       skip.hidden=!now;skip.textContent='Skip '+now;if(pend.parentNode!==list)list.appendChild(pend)}else{pend.remove();skip.hidden=true}
     return true;
   };
 }
-// after a carrier test: tick rows to switch to one, or to bond several (same kind; the manager checks)
-function chooser(w,list,tun,picks){
-  const bar=el('div','jc-use');const say=el('span','lab','Tick a carrier to switch to it, or several of one kind (direct or reverse) to bond them.');const go=el('button','btn pri','Switch');go.type='button';go.disabled=true;bar.append(say,go);w.appendChild(bar);
-  const sel=new Set();
-  list.querySelectorAll('.jc-row.fail').forEach(row=>{row.prepend(el('span'));row.classList.add('pickable','nochk')});
-  list.querySelectorAll('.jc-row[data-ok="1"]').forEach(row=>{const c=el('input');c.type='checkbox';c.className='jc-chk';c.setAttribute('aria-label','use '+row.dataset.lab);row.prepend(c);row.classList.add('pickable');
-    c.onchange=()=>{c.checked?sel.add(row.dataset.lab):sel.delete(row.dataset.lab);row.classList.toggle('sel',c.checked);
-      const same=sel.size===picks.size&&[...sel].every(x=>picks.has(x));go.disabled=!sel.size||same;
-      go.textContent=sel.size>1?'Bond these '+sel.size:'Switch to this one'};
-    row.onclick=e=>{if(e.target!==c){c.checked=!c.checked;c.onchange()}}});
-  go.onclick=()=>{const labels=[...sel];act('tunnels/'+enc(tun)+'/use',{body:{labels},title:labels.length>1?'Bond '+labels.join(' + '):'Switch to '+labels[0],confirm:tun+' restarts on the new carrier'+(labels.length>1?'s':'')+'; open connections drop.',ok:'Switch'})};
+// after a carrier test: the best row with one-click Use, a ready bond of the best joinable rows, or pick by hand
+function recommend(box,list,tun,good,picks){
+  box.hidden=false;box.textContent='';
+  const [lab,r]=good[0];const inUse=picks.has(lab)&&picks.size===1;
+  const hd=el('div','jb-hd');const t=el('div','jb-t');t.append(el('span','lab','Fastest'),el('b',null,lab));
+  const nums=el('div','jb-n n');nums.append(el('b',null,r.down.toFixed(1)),el('span','lab',' MB/s down · '+r.up.toFixed(1)+' up · '+r.rtt.toFixed(0)+' ms'));hd.append(t,nums);box.appendChild(hd);
+  const acts=el('div','jb-a');box.appendChild(acts);
+  const use=labels=>act('tunnels/'+enc(tun)+'/use',{body:{labels},title:labels.length>1?'Bond '+labels.join(' + '):'Switch to '+labels[0],confirm:tun+' restarts on the new carrier'+(labels.length>1?'s':'')+'; open connections drop for a few seconds.'+(labels.length>1?' A bond spreads traffic over every leg and keeps going when one fails.':''),ok:labels.length>1?'Bond':'Switch'});
+  if(inUse)acts.appendChild(el('span','chip jc-pick','already in use'));else acts.appendChild(btn('Use '+lab,'pri',()=>use([lab])));
+  // the best joinable rows of the winner's side, up to 3, within half of its speed (a slow leg drags a bond down)
+  const side=bondSide(lab);const mates=good.filter(([l,x])=>joinable(l)&&bondSide(l)===side&&x.down>=r.down*.5).slice(0,3).map(([l])=>l);
+  if(mates.length>1&&!(mates.length===picks.size&&mates.every(x=>picks.has(x))))acts.appendChild(btn('Bond the best '+mates.length,'sec',()=>use(mates)));
+  const man=btn('Pick by hand','sec',()=>{man.remove();chooser(box,list,tun,picks,use)});acts.appendChild(man);
+  if(mates.length>1)box.appendChild(el('div','lab jb-why','Bond: '+mates.join(' + ')+'. One session over every leg; if a leg drops, traffic moves to the others.'));
+}
+// pick by hand: tick rows to switch to one, or several of one side to bond them; rows of the other side grey out
+function chooser(box,list,tun,picks,use){
+  const bar=el('div','jc-use');const say=el('span','lab','Tick one to switch to it, or several to bond them.');const go=el('button','btn pri','Switch');go.type='button';go.disabled=true;bar.append(say,go);box.appendChild(bar);
+  const sel=new Set();const rowsOk=[...list.querySelectorAll('.jc-row[data-ok="1"]')];
+  const paint=()=>{const side=sel.size?bondSide([...sel][0]):null;
+    rowsOk.forEach(row=>{const l=row.dataset.lab,c=row.querySelector('.jc-chk');const off=sel.size&&!sel.has(l)&&(!joinable(l)||bondSide(l)!==side||![...sel].every(joinable));
+      row.classList.toggle('off',!!off);c.disabled=!!off;row.title=off?(!joinable(l)?l+' runs alone: it cannot join a bond':'direct and reverse carriers cannot share one bond'):''});
+    const same=sel.size===picks.size&&[...sel].every(x=>picks.has(x));go.disabled=!sel.size||same;go.textContent=sel.size>1?'Bond these '+sel.size:'Switch to this one';
+    say.textContent=sel.size>1?[...sel].join(' + '):sel.size?'Tick more of the same side to bond them.':'Tick one to switch to it, or several to bond them.'};
+  rowsOk.forEach(row=>{const c=el('input');c.type='checkbox';c.className='jc-chk';c.setAttribute('aria-label','use '+row.dataset.lab);row.prepend(c);row.classList.add('pickable');
+    c.onchange=()=>{c.checked?sel.add(row.dataset.lab):sel.delete(row.dataset.lab);row.classList.toggle('sel',c.checked);paint()};
+    row.onclick=e=>{if(e.target!==c&&!c.disabled){c.checked=!c.checked;c.onchange()}}});
+  list.classList.add('picking');go.onclick=()=>use([...sel]);paint();
+}
+// Auto tune: one column of dots per tried value, its height the measured speed; the value under test breathes,
+// the kept one turns green. TUNE* lines come from mgr/tune_live.go (tuneEmit).
+const KNOB={sessions:['Sessions','parallel sessions to the exit server'],conns:['Connections','pooled connections per session']};
+function tuneView(body){
+  const w=el('div','jtune');const hd=el('div','tn-hd');const big=el('div','tn-big');const meta=el('div','tn-meta');hd.append(big,meta);
+  const knobs=el('div','tn-knobs');const end=el('div','tn-end');w.append(hd,knobs,end);body.appendChild(w);
+  const H=10;const cols={};
+  return (lines,state)=>{
+    let car='',plan=[],base=null,now=null,done=null;const cur={},rows={},keep={},kscore={};
+    lines.forEach(l=>{let m=/^TUNEPLAN=([^|]*)\|(.*)$/.exec(l);if(m){car=m[1];plan=m[2].split(/\s+/).filter(Boolean).map(x=>{const [k,v]=x.split(':');return [k,(v||'').split(',')]})}
+      m=/^TUNEBASE=([\d.]+)/.exec(l);if(m)base=+m[1];m=/^TUNENOW=([^|]*)\|?(.*)$/.exec(l);if(m)now=m[1]==='now'?['now','']:[m[1],m[2]];
+      m=/^TUNECUR=([^|]*)\|(.*)$/.exec(l);if(m)cur[m[1]]=m[2];m=/^TUNEROW=([^|]*)\|([^|]*)\|(-?[\d.]+)/.exec(l);if(m){(rows[m[1]]=rows[m[1]]||{})[m[2]]=+m[3];if(now&&now[0]===m[1]&&now[1]===m[2])now=null}
+      m=/^TUNEKEEP=([^|]*)\|([^|]*)\|([\d.]+)/.exec(l);if(m){keep[m[1]]=m[2];kscore[m[1]]=+m[3]}m=/^TUNEDONE=([\d.]+)\|(.*)$/.exec(l);if(m)done=[+m[1],m[2]]});
+    if(!plan.length)return false;
+    if(base!=null&&now&&now[0]==='now')now=null;
+    const all=[base||0,...Object.values(rows).flatMap(r=>Object.values(r))].filter(x=>x>0),best=Math.max(0,...all),peak=Math.max(1,best),lo=all.length?Math.min(...all)*.6:0;
+    const shown=done?done[0]:best,bk=shown>0?shown.toFixed(1):state;
+    if(big.dataset.v!==bk){big.dataset.v=bk;big.textContent='';if(shown>0)big.append(roll(shown.toFixed(1),'MB/s'));else big.append(el('span','tn-wait',state==='running'?'measuring':'no link'))}
+    meta.textContent='';meta.append(el('div','tn-car',car||'carrier'),el('div','lab',done?(done[1]?'down+up, after tuning':'down+up, already its fastest'):base!=null?'best so far, down+up · was '+base.toFixed(1):'measuring the current settings'));
+    if(base!=null&&shown>base*1.01){const g=el('span','tn-gain n','+'+Math.round((shown/base-1)*100)+'%');meta.firstChild.appendChild(g)}
+    plan.forEach(([k,vals],ki)=>{let c=cols[k];const nowScore=ki===0?base:kscore[plan[ki-1][0]]!=null?kscore[plan[ki-1][0]]:null;
+      if(c&&c.sig!==cur[k]){c.box.remove();c=null}
+      if(!c){const box=el('div','tn-k');const t=el('div','tn-kt');const nm=KNOB[k]||[k,''];t.append(el('b',null,nm[0]),el('span','lab',nm[1]));const g=el('div','tn-g');box.append(t,g);knobs.insertBefore(box,knobs.children[ki]||null);
+        const curv=cur[k]||'';const all=[['now',curv]].concat(vals.filter(v=>v!==curv).map(v=>[v,v]));
+        c=cols[k]={sig:cur[k],box,g,cells:all.map(([id,v])=>{const col=el('div','tn-c');const sc=el('span','tn-s n','');const mx=el('div','tn-mx');for(let i=0;i<H;i++)mx.appendChild(el('i'));
+          col.append(sc,mx,el('span','tn-v n',id==='now'?(v?v+' · now':'default · now'):v));g.appendChild(col);return {id,v,col,sc,mx}})}}
+      const r=rows[k]||{},kept=keep[k];
+      c.cells.forEach(x=>{const score=x.id==='now'?nowScore:r[x.v];const testing=state==='running'&&(x.id==='now'?now&&now[0]==='now'||base==null&&!Object.keys(rows).length:now&&now[0]===k&&now[1]===x.v);
+        const on=score>0?Math.max(1,Math.round(1+(score-lo)/Math.max(peak-lo,.01)*(H-1))):0;
+        [...x.mx.children].forEach((d,i)=>{d.className=(H-1-i)<on?'on':''});
+        x.sc.textContent=score>0?score.toFixed(1):score===-1?'n/a':score===0?'0':'';
+        const win=kept!==undefined&&(kept?x.v===kept&&x.id!=='now':x.id==='now');
+        x.col.className='tn-c'+(testing?' now':'')+(score!=null&&!testing?' got':'')+(win?' win':'')+(score===0||score===-1?' bad':'')});
+      c.box.classList.toggle('done',kept!==undefined)});
+    end.textContent='';
+    if(state==='running')end.append(el('span','lab','Each try restarts the tunnel: open connections drop for a few seconds.'));
+    else if(done)end.append(el('span','note',done[1]?'Kept '+done[1]+'.':'Nothing changed: the settings it had were the fastest.'));
+    return true;
+  };
 }
 // any other job: its steps, the current one a dot-matrix. Rows are updated in place, so a poll only animates the
 // line that is new (rebuilding them all replayed every entry animation and made the dialog stutter).
@@ -219,13 +289,14 @@ function stepView(body){
 }
 async function openJob(id){
   clearTimeout(jobT);
-  const v=jobShell();let spd=null,car=null,steps=null;let misses=0;
+  const v=jobShell();let spd=null,car=null,steps=null,tn=null;let misses=0;
   const tick=async()=>{
     let r=null;try{r=await api('jobs/'+id,{auth:true})}catch(e){}
     if(!r||!r.ok){misses++;v.st.lastChild.textContent=misses>3?'waiting for the panel to come back':'running';jobT=setTimeout(tick,2000);return}
     misses=0;const j=r.j;$('#dlgT').textContent=j.title;
     const all=(j.log||[]).map(strip).filter(l=>j.kind!=='pair'||!/^TUNNEL=/.test(l)); /* a pairing link is hidden: no carrier switch on it */const shown=all.filter(l=>!/^[A-Z_]+=/.test(l));
     if(j.kind==='speedtest'){spd=spd||speedView(v.body);spd(all,j.state)}
+    else if(j.kind==='tune'){tn=tn||tuneView(v.body);steps=steps||stepView(v.body);if(tn(all,j.state))v.body.classList.add('has-car');else steps(shown,j.state)}
     else{car=car||carrierView(v.body,id);steps=steps||stepView(v.body);
       // the board takes over as soon as the manager reports carriers; until then the plain steps
       if(car(all,j.state))v.body.classList.add('has-car');else steps(shown,j.state)}

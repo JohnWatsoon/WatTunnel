@@ -60,27 +60,35 @@ func TuneLive(name string) error {
 		return d.MBps + u.MBps
 	}
 	Say(fmt.Sprintf("  Tuning %s on %s: %s", name, car, knobs))
+	tuneEmit("TUNEPLAN=%s|%s", car, knobs)
+	tuneEmit("TUNENOW=now|")
 	base := score()
 	Say(fmt.Sprintf("  now: %.1f MB/s down+up", base))
+	tuneEmit("TUNEBASE=%.1f", base)
 	var changed []string
 	for _, kv := range strings.Fields(knobs) {
 		k, vals, _ := strings.Cut(kv, ":")
 		orig := Cfg(name, k) // "" for a reverse tunnel (Kharej holds it) or an engine default
 		best, keep := base, ""
+		tuneEmit("TUNECUR=%s|%s", k, orig)
 		for _, v := range strings.Split(vals, ",") {
 			if v == orig {
 				continue
 			}
+			tuneEmit("TUNENOW=%s|%s", k, v)
 			if err := set(k, v); err != nil {
 				Warn(k + " " + v + ": " + err.Error())
+				tuneEmit("TUNEROW=%s|%s|-1", k, v)
 				continue
 			}
 			s := score()
 			Say(fmt.Sprintf("  %s %s: %.1f MB/s", k, v, s))
+			tuneEmit("TUNEROW=%s|%s|%.1f", k, v, s)
 			if s > best*1.1 { // 10 %: below that it is noise between two runs
 				best, keep = s, v
 			}
 		}
+		tuneEmit("TUNEKEEP=%s|%s|%.1f", k, keep, best)
 		switch {
 		case keep != "":
 			changed = append(changed, k+" "+keep)
@@ -98,10 +106,20 @@ func TuneLive(name string) error {
 		}
 	}
 	waitLink(name, 25)
+	tuneEmit("TUNEDONE=%.1f|%s", base, strings.Join(changed, ", "))
 	if len(changed) == 0 {
 		Ok(fmt.Sprintf("%s already runs at its fastest settings (%.1f MB/s)", car, base))
 		return nil
 	}
 	Ok(fmt.Sprintf("Tuned %s: %s (%.1f MB/s down+up)", car, strings.Join(changed, ", "), base))
 	return nil
+}
+
+// tuneEmit prints the panel's machine lines (TUNEPLAN=car|knobs, TUNEBASE=score, TUNECUR=key|value now,
+// TUNENOW=key|value under test, TUNEROW=key|value|score (-1: could not set), TUNEKEEP=key|value kept|score,
+// TUNEDONE=score|changes) for the Auto tune card; a terminal never sees them.
+func tuneEmit(f string, a ...any) {
+	if machineOut() {
+		fmt.Fprintf(Stdout, f+"\n", a...)
+	}
 }
