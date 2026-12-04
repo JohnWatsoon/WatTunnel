@@ -1260,3 +1260,14 @@ dialog#dlg{border-radius:24px;padding:26px;background:linear-gradient(180deg,rgb
 .nt-rail .t-line.on,.nt-route .t-line.on{background:repeating-linear-gradient(90deg,rgba(var(--hi),.3) 0 4px,transparent 4px 8px)}
 .nt-rail .t-line.on b,.nt-route .t-line.on b{background:var(--fg);box-shadow:0 0 8px rgba(var(--hi),.6)}
 .nt-v{min-height:180px}
+/* a running job: a neutral badge with a white pulse; the progress line runs edge to edge of the dialog */
+.p-run{background:rgba(var(--hi),.08);color:var(--fg)}.p-run i{background:var(--fg);animation:blink 1.4s infinite}
+.jbar{margin:0 -26px 18px;background:rgba(var(--hi),.06)}
+.jbar.run i{background:var(--fg)}.jbar.ok i{background:rgba(var(--hi),.5)}
+/* carrier test and auto tune in one ink: the carrier in use is white and boxed, kinds are grey text, done steps grey */
+.jc-p.ok i{background:rgba(var(--hi),.1);color:var(--fg)}
+.jc-row.win .jc-bar i.on,.tn-c.win .tn-mx i.on{background:var(--fg)}
+.jc-row.win{box-shadow:inset 0 0 0 1px rgba(var(--hi),.12)}
+.jc-row.win .jc-rank,.tn-c.win .tn-v,.tn-c.win .tn-s{color:var(--fg)}
+.jc-pick{color:var(--fg)}.jc-pick:before{background:var(--fg)}
+.jc-kind.k-c,.jc-kind.k-r{color:var(--dim)}

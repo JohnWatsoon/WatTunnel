@@ -39,6 +39,12 @@ function ask(title,{text,fields=[],ok='Go ahead',danger=false,full=false,err='',
     let adv=null;const box=f=>{if(!f.adv)return b;if(!adv){adv=el('details','adv');adv.appendChild(el('summary',null,'More options'));b.appendChild(adv)}return adv};
     all.forEach(f=>{const w=el('div','fld');const id='dlg_'+f.k;let i;
       if(f.check){w.className='chk';i=el('input');i.type='checkbox';i.id=id;i.checked=!!f.value;const l=el('label',null,f.label);l.htmlFor=id;w.append(i,l);box(f).appendChild(w);inputs[f.k]=i;return}
+      // cards: one outlined choice per option (value, title, description, time), the picked one checked
+      if(f.cards){i=el('input');i.type='hidden';i.id=id;i.value=f.value||f.cards[0][0];const g=el('div','nt-tests');
+        const paint=()=>{g.textContent='';f.cards.forEach(([v,t,dsc,tm])=>{const c=el('button','nt-c tst'+(i.value===v?' on':''));c.type='button';c.setAttribute('aria-pressed',i.value===v);
+          const tx=el('span','nt-ct');tx.append(el('b',null,t),el('span','cap',dsc));c.appendChild(tx);if(tm)c.appendChild(el('span','nt-tm n',tm));
+          const r=el('span','nt-r');r.appendChild(P.ico('check'));c.appendChild(r);c.onclick=()=>{i.value=v;paint()};g.appendChild(c)})};paint();
+        w.append(el('div','nt-lab',f.label),g,i);box(f).appendChild(w);inputs[f.k]=i;d.classList.add('wide');return}
       const l=el('label',null,f.label);l.htmlFor=id;
       if(f.options){i=el('select');f.options.forEach(([v,t])=>{const o=el('option',null,t);o.value=v;i.appendChild(o)})}
       else if(f.area){i=el('textarea');i.rows=f.rows||3;i.spellcheck=false}
@@ -48,7 +54,7 @@ function ask(title,{text,fields=[],ok='Go ahead',danger=false,full=false,err='',
     Object.values(inputs).forEach(i=>i.dispatchEvent(new Event('change')));
     const a=$('#dlgA');a.textContent='';
     const cancel=el('button','btn sec','Cancel');cancel.type='button';const go=danger?swipe(ok):el('button','btn pri','');if(!danger){go.textContent=ok;go.type='submit'}a.append(cancel,go);
-    let settled=false;const done=v=>{if(settled)return;settled=true;d.oncancel=null;d.close();res(v)};
+    let settled=false;const done=v=>{if(settled)return;settled=true;d.oncancel=null;d.close();d.classList.remove('wide');res(v)};
     cancel.onclick=()=>done(null);d.onclose=null;d.oncancel=e=>{e.preventDefault();done(null)};
     $('#dlgF').onsubmit=e=>{e.preventDefault();const v={};Object.entries(inputs).forEach(([k,i])=>{v[k]=i.type==='checkbox'?i.checked:i.value.trim()});done(v)};
     if(!d.open)d.showModal();const first=Object.values(inputs).find(i=>i.type!=='checkbox');(first||go.querySelector('button')||go).focus();
@@ -113,7 +119,7 @@ let jobT=0;
 const strip=l=>l.replace(/\x1b\[[0-9;]*m/g,'');
 function jobShell(){
   const d=$('#dlg');d.classList.add('wide');$('#dlgE').textContent='';const b=$('#dlgB');b.textContent='';
-  const head=el('div','jh');const st=pill('p-slow','running');const sub=el('span','lab n');head.append(st,sub);const bar=el('div','jbar run');bar.appendChild(el('i'));
+  const head=el('div','jh');const st=pill('p-run','running');const sub=el('span','lab n');head.append(st,sub);const bar=el('div','jbar run');bar.appendChild(el('i'));
   const body=el('div','jbody');const det=el('details','jlog');det.appendChild(el('summary',null,'Full log'));const pre=el('pre','log');det.appendChild(pre);const res=el('div','mt8');
   b.append(head,bar,body,res,det);
   const a=$('#dlgA');a.textContent='';const close=el('button','btn sec','Close (it keeps running)');close.type='button';close.onclick=()=>{clearTimeout(jobT);d.close()};a.appendChild(close);
@@ -303,7 +309,7 @@ async function openJob(id){
     const atEnd=v.pre.scrollTop+v.pre.clientHeight>=v.pre.scrollHeight-8;v.pre.textContent=shown.join('\n')||'…';if(atEnd)v.pre.scrollTop=v.pre.scrollHeight;
     const secs=Math.max(0,Math.round(Date.now()/1000-j.started));const dur=secs<60?secs+' s':Math.floor(secs/60)+' min '+(secs%60)+' s';if(j.state==='running')v.seen=1;v.sub.textContent=j.state==='running'?dur:v.seen?'took '+dur:'';
     v.bar.className='jbar '+({running:'run',done:'ok'}[j.state]||'bad');
-    const cls={running:'p-slow',done:'p-up',failed:'p-down',lost:'p-down'}[j.state];v.st.className='pill '+cls;v.st.lastChild.textContent={running:'running',done:'done',failed:'failed (code '+j.rc+')',lost:'ended without a result'}[j.state];
+    const cls={running:'p-run',done:'p-up',failed:'p-down',lost:'p-down'}[j.state];v.st.className='pill '+cls;v.st.lastChild.textContent={running:'running',done:'done',failed:'failed (code '+j.rc+')',lost:'ended without a result'}[j.state];
     if(j.state==='running'){jobT=setTimeout(tick,1000);return}
     v.close.textContent='Close';v.res.textContent='';
     if(j.state!=='done'){const last=shown.filter(l=>l.trim()).slice(-2).join(' · ');
@@ -416,7 +422,6 @@ async function bulk(a){
   const r=await act('bulk',{body:{action:a},title:a[0].toUpperCase()+a.slice(1)+' every tunnel',confirm:a==='stop'?'Every tunnel on this server stops; users lose their connections.':'Every tunnel on this server '+(a==='start'?'starts':'restarts')+'.',danger:a==='stop'});
   if(r){const bad=Object.entries(r.results).filter(([,v])=>v!=='ok');toast(bad.length?bad.map(([k,v])=>k+': '+v).join('; '):'Done',bad.length>0);P.loadOverview()}
 }
-const TESTF={k:'test',label:'Carrier test',options:[['normal','Normal: the standard carriers'],['fast','Anti-censor quick'],['anti','Anti-censor full (15-40 min)'],['reverse','Reverse only'],['extended','Extended: shaped carriers too']]};
 P.newTunnel=v=>newTunnel(v);
 // a wat1: token's fields (carrier|peer|key|path|sni|icmp-type|allowed-ports|reverse|auto-plan|pair): only what the
 // dialog shows; the key never leaves this function
@@ -655,7 +660,7 @@ async function bondBlock(a,name){
     btn('Test the legs again','sec sm',()=>act('tunnels/'+enc(name)+'/tool',{body:{op:'bondretest'},title:'Re-test the legs of '+name,confirm:'Tests every leg again plus the ones that failed before, and adds back one that works.',ok:'Start'})));
 }
 // Change carrier: the tunnel's last carrier test with the same picker, plus Test again (re-test merged in, 4.0.12)
-const retest=name=>act('tunnels/'+enc(name)+'/retest',{confirm:'Tests every carrier again. The tunnel restarts if it switches; pick bond to join the best ones.',title:'Test the carriers of '+name,fields:[TESTF],ok:'Start the test'});
+const retest=name=>act('tunnels/'+enc(name)+'/retest',{confirm:'Tests every carrier again. The tunnel restarts if it switches; pick bond to join the best ones.',title:'Test the carriers of '+name,fields:[{k:'test',label:'Which test',cards:TESTS}],ok:'Start the test'});
 async function changeCarrier(name){
   const r=await api('tunnels/'+enc(name)+'/carriers').catch(()=>null);
   if(!r||!r.ok||!r.j.rows.length)return retest(name); // nothing saved to pick from yet: the test is the only way
