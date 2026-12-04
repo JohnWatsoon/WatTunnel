@@ -1215,3 +1215,23 @@ dialog#dlg.nt{width:min(720px,calc(100vw - 32px))}
 .tile .t-line.on{background:repeating-linear-gradient(90deg,rgba(var(--hi),.28) 0 4px,transparent 4px 8px)}
 .tile .t-line.on b{background:var(--fg);box-shadow:0 0 8px rgba(var(--hi),.6)}
 .tile .t-rate .lab{color:var(--mut)}
+/* overview (desktop): the map runs across the top, then the live speed beside the exit servers and this server,
+   then every tunnel; rows end level, no column runs on alone */
+@media (min-width:1181px){
+  .ovg>.stack{display:contents}
+  .ovg>.stack>.card:first-child{grid-column:1/3;grid-row:2/4;display:flex;flex-direction:column}
+  .ovg>.stack>.card:first-child>#odo{font-size:64px}
+  .ovg>.stack>.card:first-child>.sb{flex:1 1 auto;min-height:120px}
+  .ovg>.c-map{grid-column:1/-1;grid-row:1}
+  .ovg>.c-map .mapw canvas{aspect-ratio:auto;height:clamp(360px,34vw,520px)}
+  .ovg>.c-kh{grid-column:3/5;grid-row:2}
+  .ovg>.c-kh .khgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ovg>.stack>.card.c-srv:last-child{grid-column:3/5;grid-row:3;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);column-gap:28px;align-content:start}
+  .ovg>.stack>.c-srv>.ch{grid-column:1/-1}
+  .ovg>.stack>.c-srv>.rings{grid-column:1;grid-row:2/6;padding:0}
+  .ovg>.stack>.c-srv>.kv{grid-column:2}.ovg>.stack>.c-srv>.kv.mt14{margin-top:0}
+  .ovg>.s4{grid-row:4}
+}
+@media (min-width:1181px) and (max-width:1480px){.ovg>.c-kh .khgrid{grid-template-columns:minmax(0,1fr)}}
+.ovg .tw td:nth-child(9){white-space:normal;min-width:120px}
+@media (min-width:1181px){.ovg table{min-width:0}}
