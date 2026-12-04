@@ -105,7 +105,7 @@ const ICO_BY=[[/^find best|^iran-only|^allow every/i,'shield'],[/^tune|^auto tun
   [/^(new|add|set up)/i,'plus'],[/^update status/i,'pulse'],[/^(update|install|download)/i,'down'],[/^(backup|export)/i,'box'],
   [/^(restore|upload|import)/i,'up'],[/^(audit|log|journal|history)/i,'list'],[/^copy/i,'copy'],[/^(show|hide|reveal)/i,'eye'],
   [/^(close|cancel|dismiss)/i,'x'],[/^(sign out)/i,'power'],[/token|qr/i,'share'],[/^(edit|change|rename|move)/i,'pen'],
-  [/^(bond|use|pick)/i,'link'],[/^(refresh|reload|retry|re-?measure)/i,'refresh'],[/cert|2fa|two-factor/i,'shield'],
+  [/^(bond|use)/i,'link'],[/^pick/i,'list'],[/^(refresh|reload|retry|re-?measure)/i,'refresh'],[/cert|2fa|two-factor/i,'shield'],
   [/^(save|apply|done|confirm|verify|ok|yes)/i,'check'],[/^(open|go|continue|next|details|why)/i,'arrow']];
 function decorate(b){if(b.querySelector(':scope>svg.ico'))return;const t=b.textContent.trim();if(!t)return;
   const m=ICO_BY.find(([re])=>re.test(t));if(!m)return;b.prepend(ico(m[1]));
