@@ -561,28 +561,42 @@ async function loadThroughput(){
 document.querySelectorAll('#tpR .och').forEach(b=>b.addEventListener('click',()=>{
   document.querySelectorAll('#tpR .och').forEach(x=>x.classList.toggle('on',x===b));S.tp.h=+b.dataset.h;loadThroughput()}));
 function chart(){
-  const svg=$('#tsvg'),box=svg.parentNode;const W=640,L=40,T=14,B=26;const H=Math.max(200,Math.round(W*box.clientHeight/Math.max(1,box.clientWidth)));
+  const svg=$('#tsvg'),box=svg.parentNode;const L=40,T=14,B=26;const W=Math.max(320,box.clientWidth||640),H=Math.max(180,box.clientHeight||200); // 1 unit = 1 px: the dots stay round
   svg.setAttribute('viewBox','0 0 '+W+' '+H);const d=S.tp.pts;const n=d.length;const h=S.tp.h;
   const now=Date.now()/1000,from=now-h*3600;
   const foot=(a,p,l)=>{$('#fAvg').textContent=a;$('#fPeak').textContent=p;$('#fLow').textContent=l;$('#fMoved').textContent=fmtBytes(S.tp.md+S.tp.mu)};
   if(!n){svg.innerHTML=`<text x="${W/2}" y="${H/2}" text-anchor="middle">No traffic recorded in the last ${h} h yet.</text>`;foot('–','–','–');return}
   const vals=d.map(p=>mb(p[1]));const top=Math.max(1,Math.ceil(Math.max(...vals)/5)*5);
   const X=t=>L+Math.max(0,Math.min(1,(t-from)/(h*3600)))*(W-L-4),Y=v=>T+(1-v/top)*(H-T-B);
-  let s='<defs><pattern id="dp" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="2.5" cy="2.5" r="0.9" fill="var(--green)" opacity="0.45"/></pattern><linearGradient id="fm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="1"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="mk"><rect x="0" y="0" width="640" height="'+H+'" fill="url(#fm)"/></mask></defs>';
-  for(let k=0;k<=4;k++){const v=top*k/4;s+=`<line x1="${L}" x2="${W}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" class="gl"/><text x="0" y="${(Y(v)+3.5).toFixed(1)}">${v.toFixed(v<10?1:0)}</text>`}
-  // a gap longer than two buckets is time the panel was off: the line breaks there instead of bridging it
-  const segs=[];let cur=[];d.forEach((p,i)=>{if(i&&p[0]-d[i-1][0]>2*S.tp.step){segs.push(cur);cur=[]}cur.push(i)});segs.push(cur);
-  segs.forEach(g=>{if(!g.length)return;let p='';g.forEach((i,k)=>{p+=(k?'L':'M')+X(d[i][0]).toFixed(1)+' '+Y(vals[i]).toFixed(1)});
-    if(g.length===1)p+='l2 0';
-    s+=`<path d="${p}L${X(d[g[g.length-1]][0]).toFixed(1)} ${Y(0)}L${X(d[g[0]][0]).toFixed(1)} ${Y(0)}Z" fill="url(#dp)" mask="url(#mk)"/><path d="${p}" fill="none" stroke="var(--green)" stroke-width="2" stroke-linejoin="round"/>`});
-  s+=`<circle r="4" class="fgdot" cx="${X(d[n-1][0])}" cy="${Y(vals[n-1])}"/>`;
-  s+=`<text x="${L}" y="${H-6}">${h} h ago</text><text x="${W}" y="${H-6}" text-anchor="end">now · MB/s</text>`;
+  // a dot field: one column every 8 px, lit up to that moment's speed and fading toward the floor; the last quarter
+  // is brighter so "now" reads first
+  const CW=8,RH=7,y0=Y(0),x0=L+4,xa=x0+(W-4-x0)*0.75;
+  let s=`<defs><pattern id="dg" x="${x0-CW/2}" y="${(y0-RH/2).toFixed(1)}" width="${CW}" height="${RH}" patternUnits="userSpaceOnUse"><circle cx="${CW/2}" cy="${RH/2}" r="1" class="dgrid"/></pattern></defs>`;
+  s+=`<rect x="${x0-CW/2}" y="${T}" width="${W-x0}" height="${(y0-T+RH/2).toFixed(1)}" fill="url(#dg)"/>`;
+  for(let k=0;k<=4;k+=2){const v=top*k/4;s+=`<text x="0" y="${(Y(v)+3.5).toFixed(1)}">${v.toFixed(v<10?1:0)}</text>`}
+  for(let x=x0;x<=W-4;x+=CW){
+    // the highest point inside the column, else the line between its neighbours; a gap longer than two buckets
+    // is time the panel was off and stays dark
+    let v=-1;d.forEach((p,i)=>{const px=X(p[0]);if(px>=x-CW/2&&px<x+CW/2)v=Math.max(v,vals[i])});
+    if(v<0){const j=d.findIndex(p=>X(p[0])>=x);if(j>0&&d[j][0]-d[j-1][0]<=2*S.tp.step){const a=X(d[j-1][0]),b=X(d[j][0]);v=vals[j-1]+(vals[j]-vals[j-1])*(b>a?(x-a)/(b-a):0)}}
+    if(v<=0)continue;
+    const k=Math.max(1,Math.round((y0-Y(v))/RH)),top1=x>=xa?1:.55;
+    for(let i=0;i<=k;i++)s+=`<circle cx="${x}" cy="${(y0-i*RH).toFixed(1)}" r="1.8" fill="var(--fg)" opacity="${(top1*(.14+.86*i/k)).toFixed(2)}"/>`;
+  }
+  const avg=vals.reduce((a,b)=>a+b,0)/n,lx=X(d[n-1][0]),ly=Y(vals[n-1]);
+  s+=`<line x1="${L}" x2="${W}" y1="${Y(avg).toFixed(1)}" y2="${Y(avg).toFixed(1)}" class="ref"/><text x="${L}" y="${(Y(avg)-6).toFixed(1)}" class="rl">avg ${avg.toFixed(1)} MB/s</text>`;
+  s+=`<line x1="${lx}" x2="${lx}" y1="${T+16}" y2="${y0}" class="now"/><text x="${lx}" y="${T+8}" text-anchor="${lx>W-80?'end':'middle'}" class="hv">${vals[n-1].toFixed(1)} MB/s</text>`;
+  s+=`<circle r="5" class="fgdot" cx="${lx}" cy="${ly}"/>`;
+  s+=`<text x="${L}" y="${H-6}">${h} h ago</text><text x="${W}" y="${H-6}" text-anchor="end">now</text>`;
   svg.innerHTML=s;
-  const avg=vals.reduce((a,b)=>a+b,0)/n;foot(avg.toFixed(1)+' MB/s',Math.max(...vals).toFixed(1)+' MB/s',Math.min(...vals).toFixed(1)+' MB/s');
+  foot(avg.toFixed(1)+' MB/s',Math.max(...vals).toFixed(1)+' MB/s',Math.min(...vals).toFixed(1)+' MB/s');
   svg.onpointermove=(e)=>{const b=svg.getBoundingClientRect();const px=(e.clientX-b.left)/b.width*W;let i=0,bd=1e9;d.forEach((p,k)=>{const dd=Math.abs(X(p[0])-px);if(dd<bd){bd=dd;i=k}});
     const tt=$('#tt');tt.hidden=false;tt.style.left=(X(d[i][0])/W*100)+'%';tt.textContent=vals[i].toFixed(1)+' MB/s · '+new Date(d[i][0]*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})};
   svg.onpointerleave=()=>{$('#tt').hidden=true};
 }
+
+// drawn in real pixels, so it redraws when its box changes size (and once the page holding it is shown)
+new ResizeObserver(()=>{if(S.tp&&S.tp.pts&&$('#tsvg').parentNode.clientWidth)chart()}).observe($('#tsvg').parentNode);
 
 /* ---------- map ---------- */
 // Equirectangular, fitted around every server: Iran and Germany fill the card, a US server zooms it out to the
