@@ -709,25 +709,31 @@ function drawerLive(){const l=S.live[S.drawer]||{};const now=Date.now();if(now-(
 // The drawer's 5 minutes: download and upload from the engine's byte totals (4.0.1+; down = bytes in on Iran, bytes
 // out on Kharej, as the live rates), latency dashed. An older engine has no totals: its pacing rate stands in, labelled.
 function drawHist(d){
-  const svg=$('#dChart');const W=640,H=180,L=40,T=12,B=24;
-  if(d.length<2){svg.innerHTML='<text x="320" y="90" text-anchor="middle">No history yet: the tunnel keeps 5 minutes once it runs.</text>';$('#dLegend').textContent='';return}
+  // drawn in real pixels across the page's full width; the resize observer below redraws it from S.dHist
+  const svg=$('#dChart');S.dHist=d;const W=Math.max(320,svg.parentNode.clientWidth||640),H=innerWidth>1180?240:180,L=40,T=12,B=24;
+  svg.setAttribute('viewBox','0 0 '+W+' '+H);
+  if(d.length<2){svg.innerHTML='<text x="'+W/2+'" y="90" text-anchor="middle">No history yet: the tunnel keeps 5 minutes once it runs.</text>';$('#dLegend').textContent='';return}
   const t=S.ov&&S.ov.tunnels.find(x=>x.name===S.drawer),kh=t&&t.role==='Kharej',real=d.every(s=>s.bytes_in!==undefined);
   let dn=[],up=[],r=[],ts=[];
   if(real){for(let i=1;i<d.length;i++){const dt=Math.max(1,d[i].t-d[i-1].t);let a=d[i].bytes_in-d[i-1].bytes_in,b=d[i].bytes_out-d[i-1].bytes_out;if(a<0||b<0){a=0;b=0}if(kh)[a,b]=[b,a];dn.push(mb(a/dt));up.push(mb(b/dt));r.push(d[i].srtt_ms||0);ts.push(d[i].t)}}
   else{d.forEach(s=>{dn.push(mb(s.rate_bps||0));r.push(s.srtt_ms||0);ts.push(s.t)})}
-  const n=dn.length;if(n<2){svg.innerHTML='<text x="320" y="90" text-anchor="middle">Collecting: the graph fills in over the next seconds.</text>';return}
+  const n=dn.length;if(n<2){svg.innerHTML='<text x="'+W/2+'" y="90" text-anchor="middle">Collecting: the graph fills in over the next seconds.</text>';return}
   const top=Math.max(1,Math.ceil(Math.max(...dn,...up)/5)*5),rt=Math.max(10,Math.max(...r)*1.2);
   const X=i=>L+i*(W-L-4)/(n-1),Y=x=>T+(1-x/top)*(H-T-B),YR=x=>T+(1-x/rt)*(H-T-B),path=(v,f)=>v.map((x,i)=>(i?'L':'M')+X(i).toFixed(1)+' '+f(x).toFixed(1)).join('');
   let s='';for(let k=0;k<=4;k++){const y=top*k/4;s+=`<line x1="${L}" x2="${W}" y1="${Y(y).toFixed(1)}" y2="${Y(y).toFixed(1)}" class="gl"/><text x="0" y="${(Y(y)+3.5).toFixed(1)}">${y.toFixed(y<10?1:0)}</text>`}
-  s+=`<path d="${path(r,YR)}" fill="none" stroke="#9a8cff" stroke-width="1.2" stroke-dasharray="3 3" opacity=".8"/>`;
-  if(up.length)s+=`<path d="${path(up,Y)}" fill="none" stroke="#5aa9ff" stroke-width="1.6"/>`;
-  s+=`<path d="${path(dn,Y)}" fill="none" stroke="#3ee08a" stroke-width="2"/>`;
+  // one ink: download bright with a soft fill, upload grey, latency dashed
+  s+=`<defs><linearGradient id="dgf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--fg)" stop-opacity=".14"/><stop offset="1" stop-color="var(--fg)" stop-opacity="0"/></linearGradient></defs>`;
+  s+=`<path d="${path(dn,Y)}L${X(n-1).toFixed(1)} ${Y(0).toFixed(1)}L${X(0).toFixed(1)} ${Y(0).toFixed(1)}Z" fill="url(#dgf)"/>`;
+  s+=`<path d="${path(r,YR)}" fill="none" stroke="var(--dim)" stroke-width="1.2" stroke-dasharray="2 4"/>`;
+  if(up.length)s+=`<path d="${path(up,Y)}" fill="none" stroke="var(--mut)" stroke-width="1.4" opacity=".7"/>`;
+  s+=`<path d="${path(dn,Y)}" fill="none" stroke="var(--fg)" stroke-width="1.8" stroke-linejoin="round"/>`;
   s+=`<text x="${L}" y="${H-4}">${fmtDur(ts[n-1]-ts[0])} ago</text><text x="${W}" y="${H-4}" text-anchor="end">MB/s · latency max ${Math.max(...r).toFixed(0)} ms</text>`;
   svg.innerHTML=s;
   $('#dLegend').textContent=real?'— download · — upload · - - latency':'— pacing rate (update this tunnel for real traffic) · - - latency';
   svg.onpointermove=e=>{const bx=svg.getBoundingClientRect();const i=Math.max(0,Math.min(n-1,Math.round(((e.clientX-bx.left)/bx.width*W-L)/((W-L-4)/(n-1)))));
     svg.setAttribute('aria-label',dn[i].toFixed(2)+' MB/s');svg.querySelector('title')||svg.appendChild(document.createElementNS('http://www.w3.org/2000/svg','title'));svg.querySelector('title').textContent=new Date(ts[i]*1000).toLocaleTimeString()+'  ↓ '+dn[i].toFixed(2)+(up.length?'  ↑ '+up[i].toFixed(2):'')+' MB/s  '+r[i].toFixed(0)+' ms'};
 }
+new ResizeObserver(()=>{if(S.drawer&&S.dHist&&$('#dChart').parentNode.clientWidth)drawHist(S.dHist)}).observe($('#dChart').parentNode);
 const closeDrawer=()=>{S.drawer=null;$('#drawer').hidden=true};
 $('#dX').addEventListener('click',closeDrawer);$('#drawer').addEventListener('click',e=>{if(e.target===$('#drawer'))closeDrawer()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&S.drawer)closeDrawer()});

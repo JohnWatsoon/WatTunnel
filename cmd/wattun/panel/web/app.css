@@ -1197,3 +1197,11 @@ dialog#dlg.nt{width:min(720px,calc(100vw - 32px))}
 .tc text.rl{font:500 10px var(--mono);fill:var(--mut);letter-spacing:.04em}
 .tc text.rl,.tc text.hv{stroke:var(--card);stroke-width:5px;stroke-linejoin:round;paint-order:stroke}
 .tc .fgdot{stroke:var(--card);stroke-width:3;paint-order:stroke}
+/* tunnel page: the graph runs the full width, ports and details beside the actions, then the settings groups
+   balanced over two columns so neither side of the page runs empty */
+@media (min-width:1181px){
+  .dchart .tc svg{height:240px}
+  #dSet{columns:2 420px;column-gap:16px}
+  #dSet>.ogrp{break-inside:avoid;margin:0 0 16px}
+  .dset{margin-top:32px}
+}
