@@ -136,6 +136,19 @@ func openRawTCP() (*ptcpSock, error) {
 
 func closeRaw(r *ptcpSock) error { return unix.Close(r.fd) }
 
+// filter attaches ptcpFilter (desync_bpf.go); a failed attach leaves the socket unfiltered, as before 4.1.2.
+func (r *ptcpSock) filter(peer net.IP, port uint16, server bool) {
+	raw, ok := ptcpFilter(peer, port, server)
+	if !ok {
+		return
+	}
+	f := make([]unix.SockFilter, len(raw))
+	for i, x := range raw {
+		f[i] = unix.SockFilter{Code: x.Op, Jt: x.Jt, Jf: x.Jf, K: x.K}
+	}
+	_ = unix.SetsockoptSockFprog(r.fd, unix.SOL_SOCKET, unix.SO_ATTACH_FILTER, &unix.SockFprog{Len: uint16(len(f)), Filter: &f[0]})
+}
+
 // errTimeout: the receive timeout fired; the caller's loop decides (the carrier's loops return it and their
 // driver re-enters; tests treat it as a deadline).
 var errTimeout = errors.New("wat: ptcp receive timeout")
@@ -328,6 +341,7 @@ func NewPTCPClient(peer, srcIP, sni string, hop int) (*PTCPClient, error) {
 	}
 	p := &PTCPClient{raw: r, peer: ips[0].To4(), local: local, port: uint16(port), sni: sni, hopN: hop,
 		flows: map[uint16]*ptcpFlow{}, rx: make(chan ptcpSeg, 256), rbuf: make([]byte, 65536), done: make(chan struct{})}
+	r.filter(p.peer, p.port, false)
 	p.fw = &fwRules{bin: "iptables"}
 	// both rules are pinned to the peer and our source-port range: a bare "--sport 443 -j ACCEPT" would let any
 	// host in by sending from port 443
@@ -503,6 +517,7 @@ func NewPTCPServer(port int) (*PTCPServer, error) {
 	}
 	s := &PTCPServer{raw: r, port: uint16(port), flows: map[string]*ptcpSess{}, local: map[string]net.IP{},
 		rx: make(chan ptcpSeg, 256), rbuf: make([]byte, 65536), done: make(chan struct{})}
+	r.filter(nil, uint16(port), true)
 	s.fw = &fwRules{bin: "iptables"}
 	s.fw.add("OUTPUT", "-p", "tcp", "--sport", fmt.Sprint(port), "--tcp-flags", "RST", "RST", "-j", "DROP")
 	s.fw.add("INPUT", "-p", "tcp", "--dport", fmt.Sprint(port), "-j", "ACCEPT")

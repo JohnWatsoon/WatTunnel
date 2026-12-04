@@ -726,6 +726,13 @@ the relay then carries the session's own encrypted datagrams as if they were tha
 data. `fake-mode: ttl` instead gives the marker a TTL that expires at the filtering hop (`fake-ttl`), so it never
 leaves the entry server's network at all.
 
+Since 4.1.2 a kernel filter on that socket passes only TCP packets to or from the peer, so the rest of the
+host's traffic never reaches the process. Before, a server that also ran other proxies spent most of a CPU core
+copying their packets into the sniffer (field profile: 97 % of a reverse tunnel's 40-66 % CPU; a loopback A/B
+under the same unrelated load went from 405 to 14 CPU ticks per 12 s, with the same fakes on the wire). The ptcp
+carrier's raw TCP socket gets the same kind of filter (its listen port on the server, the peer's port on the
+client): 314 to 5 ticks in the same A/B. Each end benefits on its own; no wire change.
+
 Since 2.7.0 the injector watches the wire (AF_PACKET) for every pool connection from the moment dial returns:
 it anchors the marker packet to the handshake's final ACK when it observed the SYN/SYN-ACK, to the first outbound data
 segment otherwise, and a NAT that rewrites sequence numbers uniformly no longer misfires (the marker follows the

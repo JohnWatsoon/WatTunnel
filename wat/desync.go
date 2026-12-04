@@ -888,6 +888,26 @@ func (t *desyncTracker) addPeerIP(ip ipAddr) {
 	t.peerIPs[ip] = true
 }
 
+// isPeerLocked is isPeer with its own locking, for callers outside the tracker.
+func (t *desyncTracker) isPeerLocked(ip ipAddr) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.isPeer(ip)
+}
+
+// peerList is every peer IP, for the kernel filter.
+func (t *desyncTracker) peerList() []ipAddr {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := []ipAddr{t.peerIP}
+	for ip := range t.peerIPs {
+		if ip != t.peerIP {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
 func (t *desyncTracker) isPeer(ip ipAddr) bool {
 	return ip == t.peerIP || (t.peerIPs != nil && t.peerIPs[ip])
 }

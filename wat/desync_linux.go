@@ -144,7 +144,7 @@ func NewDesync(cfg DesyncConfig, peer string) (*Desync, error) {
 		return nil, err
 	}
 	for _, ip := range desyncAllPeerIPs(peer) {
-		inj.tr.addPeerIP(ip)
+		inj.addPeer(ip)
 	}
 	return &Desync{inj: inj}, nil
 }
@@ -180,7 +180,7 @@ func (d *Desync) Wrap(c net.Conn) (net.Conn, error) { // the tls/wss/h2 carriers
 	if known {
 		isn--
 	}
-	d.inj.tr.addPeerIP(r)
+	d.inj.addPeer(r)
 	ch := d.inj.tr.announce(k, isn, known, rcvNxt)
 	ackCh := d.inj.tr.ackChan(k)
 	if !known { // no socket probe: the fake fires late, off the first data segment, which only the caller's write produces
@@ -250,15 +250,42 @@ type desyncInjector struct {
 
 // newDesyncInjector starts the sniffer. peerIP is the pool's server IP.
 func newDesyncInjector(cfg DesyncConfig, peerIP ipAddr) (*desyncInjector, error) {
-	fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_RAW|unix.SOCK_NONBLOCK, int(htons(unix.ETH_P_ALL)))
+	// SOCK_DGRAM (4.1.2, was SOCK_RAW): the kernel strips the link header, so every packet starts at the IP header
+	// on any interface (ethernet, VLAN, tun, wg) and the peer filter below can use fixed offsets.
+	fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_DGRAM|unix.SOCK_NONBLOCK, int(htons(unix.ETH_P_ALL)))
 	if err != nil {
 		return nil, fmt.Errorf("wat: -fake-sni needs CAP_NET_RAW: %w", err)
 	}
 	d := &desyncInjector{fd: fd, tr: newDesyncTracker(cfg, peerIP)}
+	d.filter()
 	d.tr.send = d.sendRaw
 	d.wg.Add(1)
 	go d.loop()
 	return d, nil
+}
+
+// addPeer adds a peer IP to the tracker and widens the kernel filter when it is new.
+func (d *desyncInjector) addPeer(ip ipAddr) {
+	if d.tr.isPeerLocked(ip) {
+		return
+	}
+	d.tr.addPeerIP(ip)
+	d.filter()
+}
+
+// filter (re)attaches the kernel filter for the current peers (desync_bpf.go). A failed attach or a peer list too
+// long for the program leaves the socket unfiltered: slower, never blind.
+func (d *desyncInjector) filter() {
+	raw, ok := desyncFilter(d.tr.peerList())
+	if !ok {
+		_ = unix.SetsockoptInt(d.fd, unix.SOL_SOCKET, unix.SO_DETACH_FILTER, 0)
+		return
+	}
+	f := make([]unix.SockFilter, len(raw))
+	for i, r := range raw {
+		f[i] = unix.SockFilter{Code: r.Op, Jt: r.Jt, Jf: r.Jf, K: r.K}
+	}
+	_ = unix.SetsockoptSockFprog(d.fd, unix.SOL_SOCKET, unix.SO_ATTACH_FILTER, &unix.SockFprog{Len: uint16(len(f)), Filter: &f[0]})
 }
 
 func (d *desyncInjector) close() {
@@ -270,7 +297,7 @@ func (d *desyncInjector) close() {
 	})
 }
 
-// loop reads ethernet frames and feeds them to the tracker.
+// loop reads IP packets (SOCK_DGRAM: no link header) and feeds them to the tracker.
 func (d *desyncInjector) loop() {
 	defer d.wg.Done()
 	// 64 KB: AF_PACKET delivers one frame per read, and TSO/GRO can hand the tap multi-KB
@@ -303,9 +330,7 @@ func (d *desyncInjector) loop() {
 			}
 			return
 		}
-		if ip := parseEthIP(buf[:n]); ip != nil {
-			d.tr.handleIP(ip)
-		}
+		d.tr.handleIP(buf[:n]) // parseIPTCP checks the version nibble and drops what is not TCP
 	}
 }
 
