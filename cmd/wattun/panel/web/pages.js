@@ -417,24 +417,118 @@ async function bulk(a){
   if(r){const bad=Object.entries(r.results).filter(([,v])=>v!=='ok');toast(bad.length?bad.map(([k,v])=>k+': '+v).join('; '):'Done',bad.length>0);P.loadOverview()}
 }
 const TESTF={k:'test',label:'Carrier test',options:[['normal','Normal: the standard carriers'],['fast','Anti-censor quick'],['anti','Anti-censor full (15-40 min)'],['reverse','Reverse only'],['extended','Extended: shaped carriers too']]};
-P.newTunnel=()=>newTunnel();
-// the carrier test only runs for an auto tunnel: a token from Kharej may be one, a carrier picked here is not
-const testVis=inp=>{const notAuto=inp.where&&inp.where.value==='both'&&inp.carrier&&inp.carrier.value!=='auto';inp.test&&(inp.test.closest(".fld").hidden=notAuto);
-  inp.domain&&(inp.domain.closest(".fld").hidden=notAuto||!inp.where||inp.where.value!=='both')};
-async function newTunnel(){
-  const ov=S.ov||{tunnels:[],kharej:[]};const vias=(ov.kharej||[]).filter(k=>k.online);
-  const fields=[{k:'where',label:'Where',options:vias.length?[['both','On an exit server and here'],['here','Here only, with a token']]:[['here','Here only, with a token']],
-      onchange:(v,inp)=>{const both=v==='both';['via','carrier'].forEach(k=>inp[k]&&(inp[k].closest(".fld").hidden=!both));inp.token&&(inp.token.closest(".fld").hidden=both);testVis(inp)}},
-    {k:'token',label:'Token from the exit server (wat1:...)',area:true,rows:3},
-    {k:'via',label:'Exit server',options:vias.map(k=>[k.host,k.host])},
-    {k:'map',label:'Ports',ph:'443, 8443:443',hint:'port here : port on the exit server; one number when both are the same'},
-    {k:'carrier',label:'Carrier',adv:true,options:[['auto','auto: test them all, keep the best'],['wss','wss: TLS websocket, the safe default'],['tls','tls'],['tcp','tcp'],['udp','udp'],['icmp','icmp: ping packets'],['grpc','grpc'],['h2','h2'],['ws','ws'],['h2c','h2c'],['ptcp','ptcp: fake TCP, raw socket'],['spray','spray: hops ports'],['gre','gre'],['ipip','ipip'],
-      ...['tcp','tls','wss','ws','grpc','h2','h2c','udp'].map(c=>['reverse-'+c,c+' reverse: the exit server dials here'])],
-      onchange:(v,inp)=>testVis(inp)},
-    {...TESTF,adv:true},
-    {k:'name',label:'Name',adv:true,ph:'automatic'},
-    {k:'domain',label:'Cloudflare domain',adv:true,ph:'cdn.example.com',hint:'proxied to the exit server (orange cloud, SSL Full); the test then also tries wss and grpc through it'}];
-  await act('new',{title:'New tunnel',fields,ok:'Create'});
+P.newTunnel=v=>newTunnel(v);
+// a wat1: token's fields (carrier|peer|key|path|sni|icmp-type|allowed-ports|reverse|auto-plan|pair): only what the
+// dialog shows; the key never leaves this function
+function decodeTok(t){t=(t||'').trim();if(!/^wat1:\S+$/.test(t))return null;
+  try{const f=atob(t.slice(5).replace(/-/g,'+').replace(/_/g,'/')).split('|');if(f.length<6)return null;
+    const plan=f[8]||'',d=(/(?:^|;)d=([^;]*)/.exec(plan)||[])[1]||'';
+    return {carrier:f[0],peer:(f[1]||'').replace(/:\d+$/,''),ports:f[6]||'',reverse:f[7]==='1'||f[7]==='true',auto:f[0]==='auto'||!!plan,
+      ext:d.split(',').some(e=>SHAPED.has(e.split(':')[0])),pairing:(f[6]||'')==='1'&&f.some(x=>/^pair=/.test(x))}}catch(e){return null}}
+// test presets as cards: what each finds, how long it takes
+const TESTS=[['normal','Normal','the standard carriers: direct, CDN and reverse','1-3 min'],
+  ['fast','Anti-censor quick','rst/synrst on 3 SNIs, for a filtered route','4-6 min'],
+  ['anti','Anti-censor full','every fake-SNI, desync and fingerprint mix','15-40 min'],
+  ['reverse','Reverse only','the exit server dials here: for when its ports are blocked','1-2 min'],
+  ['extended','Extended','the standard set plus 13 shaped carriers','4-7 min']];
+const CARS=[['Direct','this server dials the exit server',[['tcp','plain, fastest'],['tls','tcp inside TLS'],['udp','datagrams'],['icmp','ping packets'],['wss','TLS websocket, CDN-ready'],['ws','websocket'],['grpc','gRPC, CDN-ready'],['h2','HTTP/2'],['h2c','HTTP/2 clear']]],
+  ['Raw','need root on both ends',[['ptcp','fake TCP, raw socket'],['spray','hops ports'],['gre','GRE'],['ipip','IP in IP']]],
+  ['Reverse','the exit server dials here: for when its ports are blocked from here',['tcp','tls','wss','ws','grpc','h2','h2c','udp'].map(c=>['reverse-'+c,'reverse'])]];
+async function newTunnel(pre){
+  const ov=S.ov||{tunnels:[],kharej:[]},vias=(ov.kharej||[]).filter(k=>k.online),here=(ov.host&&ov.host.ip)||'this server';
+  const st={where:vias.length?'both':'here',via:(pre&&pre.via)||(vias[0]&&vias[0].host)||'',token:'',tok:null,ports:[],how:'test',test:'normal',bond:false,carrier:'tcp',domain:'',name:''};
+  const used=new Set();(ov.tunnels||[]).forEach(t=>(t.ports||[]).forEach(p=>used.add(String(p).split(':')[0])));
+  const d=$('#dlg');d.classList.add('wide','nt');$('#dlgT').textContent='New tunnel';const B=$('#dlgB'),A=$('#dlgA'),E=$('#dlgE');
+  const STEPS=['Where','Ports','Connection'];let at=0;
+  const close=()=>{d.close()};d.onclose=()=>{d.classList.remove('wide','nt')};d.oncancel=null;$('#dlgF').onsubmit=e=>e.preventDefault();
+  const rail=el('div','nt-rail');const rs=STEPS.map((t,i)=>{const b=el('button','nt-s');b.type='button';b.append(el('i',null,String(i+1)),el('span',null,t));b.onclick=()=>{if(i<at||ok(at)&&i===at+1)go(i)};rail.appendChild(b);return b});
+  const pane=el('div','nt-pane');const sum=el('div','nt-sum lab');
+  B.textContent='';B.append(rail,pane,sum);
+  const choice=(cls,on,title,desc,extra,fn,dis)=>{const b=el('button','nt-c '+cls+(on?' on':'')+(dis?' dis':''));b.type='button';b.setAttribute('aria-pressed',on);const t=el('span','nt-ct');t.append(el('b',null,title));if(desc)t.append(el('span','lab',desc));b.append(el('i','nt-r'),t);if(extra)b.append(extra);if(dis){b.disabled=true;b.title=dis}else b.onclick=fn;return b};
+  // a step is done when the next can use it
+  const ok=i=>i===0?(st.where==='both'?!!st.via:!!st.tok&&!st.tok.pairing):i===1?st.ports.length>0:true;
+  const why=i=>i===0?(st.where==='both'?'Pick an exit server.':!st.token?'Paste the token from the exit server.':!st.tok?'That is not a wat1: token.':'This is a pairing token: add the exit server instead.'):i===1?'Add at least one port.':'';
+  const summary=()=>{sum.textContent='';const bits=[];
+    bits.push(st.where==='both'?'exit server '+(st.via||'?'):st.tok?'token for '+st.tok.peer:'from a token');
+    if(st.ports.length)bits.push('ports '+st.ports.map(p=>p.replace(':','→')).join(', '));
+    const auto=st.where==='both'?st.how==='test':st.tok&&st.tok.auto;
+    if(at===2)bits.push(auto?(TESTS.find(t=>t[0]===st.test)||[])[1]+' test'+(st.bond?', bond the best':''):st.where==='both'?st.carrier:st.tok?st.tok.carrier:'');
+    sum.textContent=bits.filter(Boolean).join(' · ')};
+  const foot=()=>{A.textContent='';const back=el('button','btn sec',at?'Back':'Cancel');back.type='button';back.onclick=()=>at?go(at-1):close();
+    const last=at===STEPS.length-1;const nx=el('button','btn pri',last?'Create':'Next');nx.type='button';
+    nx.onclick=()=>{if(!ok(at)){E.textContent=why(at);return}E.textContent='';last?create(nx):go(at+1)};A.append(back,nx)};
+  const go=i=>{at=i;E.textContent='';rs.forEach((b,k)=>b.className='nt-s'+(k<i?' ok':k===i?' now':''));pane.textContent='';const v=el('div','nt-v');pane.appendChild(v);
+    [whereStep,portStep,connStep][i](v);foot();summary()};
+  function whereStep(v){
+    const grid=el('div','nt-grid');v.appendChild(grid);
+    const sub=el('div','nt-sub');
+    const paint=()=>{grid.textContent='';
+      grid.append(choice('big',st.where==='both','On an exit server and here','The panel makes both halves through the pairing. Nothing to copy.',null,()=>{st.where='both';paint()},vias.length?'':'No exit server is reachable. Add one under Exit servers first.'),
+        choice('big',st.where==='here','Here, from a token','Paste the token the exit server made for this tunnel.',null,()=>{st.where='here';paint()}));
+      sub.textContent='';
+      if(st.where==='both'){sub.appendChild(el('div','nt-lab','Exit server'));const ks=el('div','nt-ks');
+        vias.forEach(k=>{const old=k.version&&newer('3.6.0',k.version);const x=el('span','lab',(k.tunnels||[]).length+' tunnels · '+(k.version||'?')+(old?' · old: update it':''));
+          ks.appendChild(choice('kh',st.via===k.host,k.host,'',x,()=>{st.via=k.host;paint();summary()}))});sub.appendChild(ks);
+        if(!vias.length)sub.appendChild(btn('Add an exit server','sec',()=>{d.close();addKharej()}))}
+      else{sub.appendChild(el('div','nt-lab','Token'));const ta=el('textarea','nt-tok');ta.rows=3;ta.spellcheck=false;ta.placeholder='wat1:…';ta.value=st.token;ta.setAttribute('aria-label','Token from the exit server');
+        const info=el('div','nt-ti');const read=()=>{st.token=ta.value.trim();st.tok=decodeTok(st.token);info.textContent='';
+          if(!st.token)return;if(!st.tok){info.append(el('span','lab bad','Not a wat1: token. Copy the whole line the exit server printed.'));return}
+          if(st.tok.pairing){info.append(el('span','lab','This is a pairing token: it adds the exit server to this panel, and tunnels are made after that.'),btn('Add '+st.tok.peer+' as exit server','pri',()=>{d.close();act('kharej-add',{body:{token:st.token,test:'normal'}})}));return}
+          [['exit server',st.tok.peer],['carrier',st.tok.auto?'auto: tested here':st.tok.carrier],st.tok.reverse?['direction','the exit server dials here']:null,st.tok.ports?['exit ports',st.tok.ports]:null].filter(Boolean).forEach(([a,b])=>{const r=el('span','nt-kv');r.append(el('span','lab',a),el('b',null,b));info.appendChild(r)});summary()};
+        ta.oninput=read;sub.append(ta,info);read();setTimeout(()=>ta.focus(),60)}};
+    v.append(sub);paint()}
+  function portStep(v){
+    // a token names the exit server's allowed ports: offer them as same-number mappings
+    if(!st.ports.length&&st.where==='here'&&st.tok&&/^\d+(,\d+)*$/.test(st.tok.ports)&&st.tok.ports!=='1')st.ports=st.tok.ports.split(',').filter(p=>!used.has(p));
+    v.appendChild(el('p','note','A port here takes users and carries them to a port on the exit server. Same number on both sides: type one number. Different: here:exit, like 8443:443. Add /udp for UDP.'));
+    const box=el('div','nt-ports');const inp=el('input');inp.placeholder=st.ports.length?'another port':'443, 8443:443, 51820/udp';inp.inputMode='text';inp.spellcheck=false;inp.autocomplete='off';inp.setAttribute('aria-label','Ports');
+    const msg=el('div','lab nt-pm');const prev=el('div','nt-prev');
+    const chip=p=>{const m=/^(\d+)(?::(\d+))?(\/udp)?$/.exec(p);const c=el('span','nt-pc');const a=m[1],b=m[2]||m[1];
+      c.append(el('b','n',a),el('span','nt-ar','→'),el('span','n',b));if(m[3])c.append(el('span','jc-kind','udp'));const x=el('button','nt-x','×');x.type='button';x.setAttribute('aria-label','remove '+p);x.onclick=()=>{st.ports=st.ports.filter(q=>q!==p);draw()};c.appendChild(x);return c};
+    const draw=()=>{box.querySelectorAll('.nt-pc').forEach(c=>c.remove());if(inp.parentNode!==box)box.appendChild(inp);st.ports.forEach(p=>box.insertBefore(chip(p),inp));inp.placeholder=st.ports.length?'another port':'443, 8443:443, 51820/udp';
+      prev.textContent='';st.ports.slice(0,3).forEach(p=>{const m=/^(\d+)(?::(\d+))?(\/udp)?$/.exec(p);const r=el('div','nt-route');r.append(el('span','lab','users'),el('i','t-line on'),el('b','n',here+':'+m[1]),el('i','t-line on'),el('span','lab','exit server'),el('i','t-line on'),el('b','n','127.0.0.1:'+(m[2]||m[1])));prev.appendChild(r)});summary()};
+    const add=raw=>{const bads=[];let bad='';raw.split(/[\s,]+/).filter(Boolean).forEach(x=>{x=x.toLowerCase().replace(/\/tcp$/,'');const m=/^(\d+)(?::(\d+))?(\/udp)?$/.exec(x);
+        if(!m||+m[1]<1||+m[1]>65535||m[2]&&(+m[2]<1||+m[2]>65535)){bads.push(x+' is not a port (1-65535, or here:exit)');return}
+        if(st.ports.some(p=>p.split(':')[0].replace('/udp','')===m[1]&&/\/udp$/.test(p)===!!m[3])){bads.push(m[1]+' is already in the list');return}
+        if(used.has(m[1])||used.has(m[1]+'/udp')&&m[3]){bads.push(m[1]+' is already used by another tunnel here');return}
+        st.ports.push(m[1]+(m[2]&&m[2]!==m[1]?':'+m[2]:'')+(m[3]||''))});msg.textContent=bads.join(' · ');msg.classList.toggle('bad',bads.length>0);draw()};
+    inp.onkeydown=e=>{if(e.key==='Enter'||e.key===','||e.key===' '){e.preventDefault();if(inp.value.trim()){add(inp.value);inp.value=''}else if(e.key==='Enter'&&st.ports.length){E.textContent='';go(2)}}
+      if(e.key==='Backspace'&&!inp.value&&st.ports.length){st.ports.pop();draw()}};
+    inp.oninput=()=>{const m=/^(.*)[\s,]+([^\s,]*)$/.exec(inp.value);if(m){if(m[1].trim())add(m[1]);inp.value=m[2]}}; // mobile keyboards send no key events
+    inp.onblur=()=>{if(inp.value.trim()){add(inp.value);inp.value=''}};inp.onpaste=e=>{e.preventDefault();add((e.clipboardData||window.clipboardData).getData('text'))};
+    box.onclick=e=>{if(e.target===box)inp.focus()};
+    v.append(box,msg,prev);draw();setTimeout(()=>inp.focus(),60)}
+  function connStep(v){
+    const auto=st.where==='both'||st.tok&&st.tok.auto;
+    if(st.where==='both'){const grid=el('div','nt-grid');v.appendChild(grid);const body=el('div','nt-sub');v.appendChild(body);
+      const paint=()=>{grid.textContent='';grid.append(choice('big',st.how==='test','Find the best','Test the carriers, keep the fastest. Recommended.',null,()=>{st.how='test';paint();summary()}),
+        choice('big',st.how==='pick','Choose a carrier','You know what passes this route.',null,()=>{st.how='pick';paint();summary()}));
+        body.textContent='';st.how==='test'?tests(body):cars(body)};paint()}
+    else if(auto)tests(v);
+    else{const r=el('div','nt-fixed');r.append(el('span','lab','Carrier from the token'),el('b',null,st.tok.carrier+(st.tok.reverse?' (the exit server dials here)':'')));v.appendChild(r)}
+    const nm=el('div','nt-name');const ni=el('input');ni.placeholder='automatic';ni.value=st.name;ni.spellcheck=false;ni.autocomplete='off';ni.id='ntName';ni.oninput=()=>{st.name=ni.value.trim()};const nl=el('label','nt-lab','Name (optional)');nl.htmlFor='ntName';nm.append(nl,ni);v.appendChild(nm)}
+  function tests(v){const k=st.where==='both'?vias.find(x=>x.host===st.via):null;
+    const extOK=st.where==='both'?!(k&&k.version&&newer('3.6.0',k.version)):!!(st.tok&&st.tok.ext);
+    const grid=el('div','nt-tests');v.appendChild(grid);
+    const paint=()=>{grid.textContent='';TESTS.forEach(([id,t,dsc,tm])=>{if(id==='extended'&&!extOK)return;
+      grid.appendChild(choice('tst',st.test===id,t,dsc,el('span','nt-tm n',tm),()=>{st.test=id;paint();summary()}))})};paint();
+    const bw=el('div','orow inl nt-bond'),sw=el('button','tgl'+(st.bond?' on':''));sw.type='button';sw.setAttribute('role','switch');sw.setAttribute('aria-checked',st.bond);sw.setAttribute('aria-label','Bond the best ones');sw.appendChild(el('i'));
+    const bt=el('div','or-l');bt.append(el('div','or-n','Bond the best ones'),el('div','lab','join the fastest carriers into one tunnel: more speed, and it keeps going when one is blocked'));
+    sw.onclick=()=>{st.bond=!st.bond;sw.classList.toggle('on',st.bond);sw.setAttribute('aria-checked',st.bond);summary()};bw.append(bt,sw);v.appendChild(bw);
+    if(st.where==='both'){const dm=el('details','nt-dom');dm.open=!!st.domain;dm.appendChild(el('summary','lab','Cloudflare domain (optional)'));const di=el('input');di.placeholder='cdn.example.com';di.value=st.domain;di.spellcheck=false;di.setAttribute('aria-label','Cloudflare domain');di.oninput=()=>{st.domain=di.value.trim()};
+      dm.append(di,el('div','lab mt4','proxied to the exit server (orange cloud, SSL Full); the test also tries wss and grpc through it'));v.appendChild(dm)}}
+  function cars(v){CARS.forEach(([g,h,list])=>{const w=el('div','nt-cg');w.append(el('div','nt-lab',g+' · '+h));const row=el('div','nt-cars');
+      list.forEach(([c,dsc])=>{const b=el('button','nt-car'+(st.carrier===c?' on':''));b.type='button';b.append(el('b',null,c.replace('reverse-','')),el('span','lab',dsc));b.onclick=()=>{st.carrier=c;v.querySelectorAll('.nt-car').forEach(x=>x.classList.remove('on'));b.classList.add('on');summary()};row.appendChild(b)});
+      w.appendChild(row);v.appendChild(w)})}
+  async function create(b){const auto=st.where==='both'?st.how==='test':st.tok&&st.tok.auto;
+    if(st.name&&!/^[A-Za-z0-9_-]{1,32}$/.test(st.name)){E.textContent='Name: letters, digits, - and _, up to 32.';return}
+    if(st.domain&&!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(st.domain)){E.textContent='Cloudflare domain: a name like cdn.example.com.';return}
+    const body={where:st.where,token:st.where==='here'?st.token:'',via:st.where==='both'?st.via:'',map:st.ports.join(','),carrier:st.where==='both'?(auto?'auto':st.carrier):'',
+      test:auto?st.test:'',pick:auto&&st.bond?'bond':'',name:st.name,domain:st.where==='both'&&auto?st.domain:''};
+    b.disabled=true;const r=await api('new',{method:'POST',body}).catch(()=>null);b.disabled=false;
+    if(!r){E.textContent='No answer from the server.';return}if(!r.ok){E.textContent=r.j.error||'Failed ('+r.status+').';return}
+    d.classList.remove('nt');if(r.j.job)openJob(r.j.job)}
+  if(!d.open)d.showModal();go(0);
 }
 
 /* ---------- drawer: ports and actions ---------- */
