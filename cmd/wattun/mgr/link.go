@@ -200,9 +200,14 @@ func showPairingToken(tok string) bool {
 			hintLine(w, "The token holds the link's secret key: send it only over a private chat.")
 			fmt.Fprintln(w)
 		}
-		i, k := Choose(head, []Item{{Key: "r", Label: "Rotate", Desc: "a new token; the old one stops working"}},
-			&sel, []string{"r", "rotate", "esc", "back"}, 0)
-		if i == 0 {
+		// Enter is Done: with Rotate alone in the list, a stray Enter (typed after the installer's role key) rotated
+		i, k := Choose(head, []Item{{Label: "Done", Desc: "the token is copied"},
+			{Key: "r", Label: "Rotate", Desc: "a new token; the old one stops working"}},
+			&sel, []string{"⏎", "done", "r", "rotate", "esc", "back"}, 0)
+		switch i {
+		case 0:
+			return true
+		case 1:
 			k = "r"
 		}
 		switch k {
@@ -397,9 +402,6 @@ func addKharejCmd() bool {
 	atKeysTTY = !NonInteractive
 	name, err := AddKharej(tok, test)
 	atKeysTTY = false
-	if name != "" && !NonInteractive {
-		atPresetSticky = orStr(test, "fast")
-	}
 	if name == "" {
 		Err(err.Error())
 		if !NonInteractive {
@@ -439,7 +441,9 @@ func addKharejCmd() bool {
 	// offered even when the pairing answer is late (a slow, filtered path is where owners got stuck);
 	// scepterNewBoth says so and returns if the exit server does not answer yet
 	if Confirm("Make the first tunnel now (on the exit server and here)?", true) {
+		atPresetSticky = orStr(test, "fast") // this one tunnel reuses the pairing's test; atPresetAsk clears it
 		scepterNewBoth([]string{name})
+		atPresetSticky = ""
 	} else {
 		Hint("Later: wattun, New tunnel, On the exit server and here.")
 	}

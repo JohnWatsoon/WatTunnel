@@ -953,6 +953,8 @@ if [ -t 0 ] && [ -t 1 ]; then
     while :; do
       printf '  %s?%s This server is %s[1/2/3, Enter = 3]%s ' "$CYN" "$RST" "$GRY" "$RST"
       IFS= read -rsn1 side || { echo; side=3; }
+      # the Enter typed after the digit would land on the next screen (it picked Rotate on the token screen)
+      while IFS= read -rs -t 0.2 -n 1 _; do :; done
       echo "$side"
       case "$side" in
         1) save_side kharej; echo

@@ -2482,9 +2482,10 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 		}
 		return "normal", nil
 	}
-	if atPresetSticky != "" { // the pairing test just ran with this preset: the first tunnel does not ask again
-		Hint("Carrier test: " + atPresetLabel(atPresetSticky) + ", as for the pairing")
-		return atPresetSticky, nil
+	if p := atPresetSticky; p != "" { // the pairing test just ran with this preset: the first tunnel does not ask again
+		atPresetSticky = "" // one test only: a retry or a later tunnel asks again
+		Hint("Carrier test: " + atPresetLabel(p) + ", as for the pairing")
+		return p, nil
 	}
 	// Interactive box (Test mode): [Enter] Standard / [f] Anti-censor fast / [a] + Anti-censor / [x] + Extended /
 	// [r] Reverse only / [d] domain / [q] Cancel.

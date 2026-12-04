@@ -642,8 +642,12 @@ func uninstallAll() bool {
 	fmt.Fprintln(Stdout)
 	if len(list) > 0 {
 		Warn("These tunnels will be stopped:")
-		for _, n := range list {
+		shown := listedTunnels() // helpers (NAME-r, NAME-e-*) go with their tunnel; listing them buried it in ~50 lines
+		for _, n := range shown {
 			fmt.Fprintf(Stdout, "      %s%-14s%s %s · %s\n", BOLD, n, RST, RoleLabel(Role(n)), Cfg(n, "carrier"))
+		}
+		if k := len(list) - len(shown); k > 0 {
+			Hint(fmt.Sprintf("and %d helper tunnel(s) that belong to them", k))
 		}
 	} else {
 		Hint("No tunnels are configured.")

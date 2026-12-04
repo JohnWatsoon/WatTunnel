@@ -410,9 +410,9 @@ To check your own tunnel, compare `bytes_out` in `/stats` with the user traffic 
 
 Use the installer and the `wattun` menu described in the main [README](../README.md). Running `wattun` with no
 flags (or with a first argument that does not start with `-`, such as `wattun auto-test NAME`, `token NAME`, `update`,
-`status` or `auto-ip NAME IP`) hands over to `/usr/local/bin/wattun-manager`, which still works by its own name. `WAT_GO_MGR=1 wattun` opens the
-preview of the manager rewritten in Go and built into the binary (3.4.1 made it the default; 3.4.2 went back to bash
-because the Go wizards cannot yet create auto tunnels). Engine usage (flags starting with `-`) is unchanged.
+`status` or `auto-ip NAME IP`) opens the manager built into the binary (the Go manager, the default since 2026-11-23).
+`WAT_BASH_MGR=1 wattun` hands over to the classic bash console `/usr/local/bin/wattun-manager`, which still works by
+its own name. Engine usage (flags starting with `-`) is unchanged.
 
 **Trust model and offline install (3.3.8).** `install.sh` checks the release binary and `wattun-manager` against the
 RSA-signed `SHA256SUMS`; the public key is baked into the script, and a missing or invalid signature aborts the
