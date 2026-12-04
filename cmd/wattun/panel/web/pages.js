@@ -35,13 +35,15 @@ function ask(title,{text,fields=[],ok='Go ahead',danger=false,full=false,err='',
     const all=fields.slice();
     if(full){all.push({k:'password',label:'Password',type:'password'});if(S.ov&&S.ov.twofa)all.push({k:'code',label:'Code from your authenticator app',mode:'numeric'})}
     const inputs={};
+    // fields marked adv sit behind one "More options" fold: the first screen asks only what most people change
+    let adv=null;const box=f=>{if(!f.adv)return b;if(!adv){adv=el('details','adv');adv.appendChild(el('summary',null,'More options'));b.appendChild(adv)}return adv};
     all.forEach(f=>{const w=el('div','fld');const id='dlg_'+f.k;let i;
-      if(f.check){w.className='chk';i=el('input');i.type='checkbox';i.id=id;i.checked=!!f.value;const l=el('label',null,f.label);l.htmlFor=id;w.append(i,l);b.appendChild(w);inputs[f.k]=i;return}
+      if(f.check){w.className='chk';i=el('input');i.type='checkbox';i.id=id;i.checked=!!f.value;const l=el('label',null,f.label);l.htmlFor=id;w.append(i,l);box(f).appendChild(w);inputs[f.k]=i;return}
       const l=el('label',null,f.label);l.htmlFor=id;
       if(f.options){i=el('select');f.options.forEach(([v,t])=>{const o=el('option',null,t);o.value=v;i.appendChild(o)})}
       else if(f.area){i=el('textarea');i.rows=f.rows||3;i.spellcheck=false}
       else{i=el('input');i.type=f.type||'text';if(f.mode)i.inputMode=f.mode;i.autocomplete=f.type==='password'?'current-password':'off';i.spellcheck=false}
-      i.id=id;if(f.value!=null)i.value=f.value;if(f.ph)i.placeholder=f.ph;w.append(l,f.options?P.dd(i):i);if(f.hint)w.appendChild(el('div','lab mt4',f.hint));b.appendChild(w);inputs[f.k]=i;
+      i.id=id;if(f.value!=null)i.value=f.value;if(f.ph)i.placeholder=f.ph;w.append(l,f.options?P.dd(i):i);if(f.hint)w.appendChild(el('div','lab mt4',f.hint));box(f).appendChild(w);inputs[f.k]=i;
       if(f.onchange)i.addEventListener('change',()=>f.onchange(i.value,inputs))});
     Object.values(inputs).forEach(i=>i.dispatchEvent(new Event('change')));
     const a=$('#dlgA');a.textContent='';
@@ -278,8 +280,17 @@ async function loadPorts(){
   if(S.view==='tunnels')renderTunnels(true);
 }
 function quotaOf(n){return (PORTS[n]||[]).filter(p=>p.quota_limit>0)}
+// a background refresh never rebuilds a view under the pointer: the card being clicked vanished mid-click
+// (every ~6 s on Tunnels). It catches up when the pointer leaves.
+function held(v,still,redo){if(!still||!v.matches(':hover'))return false;
+  if(!v._pend){v._pend=true;v.addEventListener('mouseleave',()=>{v._pend=false;redo()},{once:true})}return true}
 function renderTunnels(still){
-  const v=$('#vTunnels');if(!S.ov)return;v.textContent='';v.classList.toggle('still',!!still);
+  const v=$('#vTunnels');if(!S.ov)return;
+  const sig=JSON.stringify([S.ov.tunnels.map(t=>[t.name,P.statusOf(t),t.carrier,t.reverse,t.peer,t.ports]),
+    S.ov.tunnels.map(t=>quotaOf(t.name).map(q=>[q.port,Math.round(q.quota_used*100/q.quota_limit),q.exceeded])),(S.ov.watchdog||[]).map(w=>w.hours)]);
+  if(still&&v.dataset.sig===sig)return; // nothing on the cards changed; the live numbers update in place
+  if(held(v,still,()=>renderTunnels(true)))return;
+  const wd=$('#wdCard');v.dataset.sig=sig;v.textContent='';v.classList.toggle('still',!!still);
   const ts=S.ov.tunnels;const st=ts.map(t=>P.statusOf(t)[0]);
   const up=st.filter(x=>x==='p-up'||x==='p-slow').length,down=st.filter(x=>x==='p-down').length,off=st.filter(x=>x==='p-off').length;
   // command strip
@@ -298,7 +309,7 @@ function renderTunnels(still){
   const g=el('div','tgrid');
   if(!ts.length){const e=el('section','card empty-hero');e.append(el('div','eh-t','No tunnels on this server yet.'),el('p','note','Paste a token from the exit server, or create the tunnel on the exit server and here in one go.'),btn('New tunnel','pri',newTunnel));g.appendChild(e)}
   ts.forEach((t,i)=>g.appendChild(tile(t,i)));
-  v.appendChild(g);liveTunnels();loadPorts();
+  v.appendChild(g);if(ts.length)v.appendChild(wd);else $('#parked').appendChild(wd);liveTunnels();loadPorts();
 }
 function tile(t,i){
   const [cls,word]=P.statusOf(t);const a=el('article','tile '+cls);a.dataset.name=t.name;a.tabIndex=0;a.style.animationDelay=(0.05+i*0.05)+'s';
@@ -334,24 +345,24 @@ async function bulk(a){
   const r=await act('bulk',{body:{action:a},title:a[0].toUpperCase()+a.slice(1)+' every tunnel',confirm:a==='stop'?'Every tunnel on this server stops; users lose their connections.':'Every tunnel on this server '+(a==='start'?'starts':'restarts')+'.',danger:a==='stop'});
   if(r){const bad=Object.entries(r.results).filter(([,v])=>v!=='ok');toast(bad.length?bad.map(([k,v])=>k+': '+v).join('; '):'Done',bad.length>0);P.loadOverview()}
 }
-const TESTF={k:'test',label:'Carrier test',options:[['normal','normal'],['fast','fast'],['anti','anti-censor grid'],['reverse','reverse only'],['extended','extended (shaped carriers too)']]};
+const TESTF={k:'test',label:'Carrier test',options:[['normal','Normal: the standard carriers'],['fast','Anti-censor quick'],['anti','Anti-censor full (15-40 min)'],['reverse','Reverse only'],['extended','Extended: shaped carriers too']]};
 P.newTunnel=()=>newTunnel();
 // the carrier test only runs for an auto tunnel: a token from Kharej may be one, a carrier picked here is not
 const testVis=inp=>{const notAuto=inp.where&&inp.where.value==='both'&&inp.carrier&&inp.carrier.value!=='auto';inp.test&&(inp.test.closest(".fld").hidden=notAuto);
   inp.domain&&(inp.domain.closest(".fld").hidden=notAuto||!inp.where||inp.where.value!=='both')};
 async function newTunnel(){
   const ov=S.ov||{tunnels:[],kharej:[]};const vias=(ov.kharej||[]).filter(k=>k.online);
-  const fields=[{k:'where',label:'Where',options:vias.length?[['both','On the exit server and here, in one go'],['here','Here only, from a token']]:[['here','Here only, from a token']],
+  const fields=[{k:'where',label:'Where',options:vias.length?[['both','On an exit server and here'],['here','Here only, with a token']]:[['here','Here only, with a token']],
       onchange:(v,inp)=>{const both=v==='both';['via','carrier'].forEach(k=>inp[k]&&(inp[k].closest(".fld").hidden=!both));inp.token&&(inp.token.closest(".fld").hidden=both);testVis(inp)}},
     {k:'token',label:'Token from the exit server (wat1:...)',area:true,rows:3},
     {k:'via',label:'Exit server',options:vias.map(k=>[k.host,k.host])},
-    {k:'carrier',label:'Carrier',options:[['auto','auto: test them all, keep the best'],['wss','wss: TLS websocket, the safe default'],['tls','tls'],['tcp','tcp'],['udp','udp'],['icmp','icmp: ping packets'],['grpc','grpc'],['h2','h2'],['ws','ws'],['h2c','h2c'],['ptcp','ptcp: fake TCP, raw socket'],['spray','spray: hops ports'],['gre','gre'],['ipip','ipip'],
+    {k:'map',label:'Ports',ph:'443, 8443:443',hint:'port here : port on the exit server; one number when both are the same'},
+    {k:'carrier',label:'Carrier',adv:true,options:[['auto','auto: test them all, keep the best'],['wss','wss: TLS websocket, the safe default'],['tls','tls'],['tcp','tcp'],['udp','udp'],['icmp','icmp: ping packets'],['grpc','grpc'],['h2','h2'],['ws','ws'],['h2c','h2c'],['ptcp','ptcp: fake TCP, raw socket'],['spray','spray: hops ports'],['gre','gre'],['ipip','ipip'],
       ...['tcp','tls','wss','ws','grpc','h2','h2c','udp'].map(c=>['reverse-'+c,c+' reverse: the exit server dials here'])],
       onchange:(v,inp)=>testVis(inp)},
-    {k:'map',label:'Ports',ph:'39901:18999, 8443:443',hint:'public port here : port on the exit server, comma-separated'},
-    {k:'name',label:'Name (empty = automatic)'},
-    {k:'domain',label:'Cloudflare domain (optional)',ph:'cdn.example.com',hint:'proxied to the exit server (orange cloud, SSL Full); the test then tries wss and grpc through Cloudflare'},
-    {k:'test',label:'Carrier test',options:[['normal','normal'],['fast','fast'],['anti','anti-censor grid'],['reverse','reverse only'],['extended','extended (shaped carriers too)']]}];
+    {...TESTF,adv:true},
+    {k:'name',label:'Name',adv:true,ph:'automatic'},
+    {k:'domain',label:'Cloudflare domain',adv:true,ph:'cdn.example.com',hint:'proxied to the exit server (orange cloud, SSL Full); the test then also tries wss and grpc through it'}];
   await act('new',{title:'New tunnel',fields,ok:'Create'});
 }
 
@@ -555,7 +566,7 @@ async function deleteTunnel(name,t){
 /* ================= KHAREJ ================= */
 const TIERS=['tunnel','create','manage','full'];
 function renderKharejPage(still){
-  const v=$('#vKharej');if(!S.ov)return;v.textContent='';v.classList.toggle('still',!!still);const kh=S.ov.kharej;const latest=S.ov.latest;
+  const v=$('#vKharej');if(!S.ov)return;if(held(v,still,()=>renderKharejPage(true)))return;v.textContent='';v.classList.toggle('still',!!still);const kh=S.ov.kharej;const latest=S.ov.latest;
   if(S.ov.host.role==='kharej'){pairingCard(v);return}
   const bar=el('div','k-bar');bar.append(el('span','lab grow',kh.length?kh.length+' paired':''),btn('Add exit server','pri',addKharej));v.appendChild(bar);
   if(!kh.length){const e=el('section','card empty-hero');e.append(el('div','eh-t','No exit server is paired with this one.'),el('p','note','On the exit server run '+(S.cli||'wattun')+' and press t, or open its panel: it shows the pairing token. Then press Add the exit server here and paste it.'));v.appendChild(e);return}
@@ -647,7 +658,7 @@ function dayClock(hours){
 async function loadTraffic(){
   const v=$('#vTraffic');if(!v.childElementCount)loading(v,'rail');
   const [r,sp]=await Promise.all([api('traffic?days=30'),api('speedtests')]);if(S.view!=='traffic')return;
-  v.textContent='';const g=el('div','grid trg');
+  const tp=$('#tpCard');v.textContent='';v.appendChild(tp);const g=el('div','grid trg');
   const days=r.ok?r.j.days:[];const tot=r.ok?r.j.totals:{};const hours=r.ok?r.j.hours:[];
   const sum=k=>Object.values(tot).reduce((a,x)=>a+((x[k]||[0,0])[0]+(x[k]||[0,0])[1]),0);
   // hero: this month, with the 30-day bars stacked per tunnel
@@ -706,7 +717,7 @@ function arc(label,pct,text,warn){
 async function loadSystem(){
   const v=$('#vSystem');if(!v.childElementCount)loading(v,'radar');
   const [b,al,jb,au,ov]=await Promise.all([api('backups'),api('alerts'),api('jobs'),api('audit'),api('overview')]);if(S.view!=='system')return;
-  if(ov.ok)S.ov=ov.j;const h=S.ov.host;const latest=S.ov.latest;v.textContent='';const g=el('div','grid sysg');
+  if(ov.ok)S.ov=ov.j;const h=S.ov.host;const latest=S.ov.latest;const stc=$('#stCard');v.textContent='';const g=el('div','grid sysg');
   // vitals
   const vc=card('s2','This server',h.uptime_s?'up '+P.fmtDur(h.uptime_s):'');const arcs=el('div','arcs');
   arcs.append(arc('load · '+h.cpus+' cores',h.cpus?Math.min(100,h.load1/h.cpus*100):0,h.load1.toFixed(2),85),arc('memory',h.mem_pct,h.mem_pct.toFixed(0)+'%',90),arc('disk',h.disk_pct,h.disk_pct.toFixed(0)+'%',90));
@@ -726,7 +737,7 @@ async function loadSystem(){
   const sw=el('div','tools');sw.append(stool('boost','Kernel speed boost','pri','Turns on BBR, 64 MB socket buffers and FQ on this server. Safe to run again; Undo puts the old values back.'),stool('boost-undo','Undo boost','sec','Puts the kernel settings back as they were before the boost.'),
     stool('optimize','Re-test auto tunnels','sec','Tests every auto tunnel again now, as the night run does, and switches where a carrier is clearly better.'),
     stool('fw-on','Iran-only clients','sec','Only Iranian addresses may connect to the client ports of this server. Others are dropped by the firewall.'),stool('fw-off','Allow every address','sec','Removes Iran-only rule from the client ports.'));
-  st.appendChild(sw);g.appendChild(st);
+  st.appendChild(sw);g.appendChild(st);stc.classList.add('s2');g.appendChild(stc);
   // backups
   const bk=card('s2','Backups','settings and keys of this server',btn('Back up now','pri',async()=>{if(await act('backups'))setTimeout(loadSystem,1500)}));
   const tl=el('div','btl');const list=b.ok?b.j.backups:[];
@@ -878,5 +889,5 @@ function notifyAlerts(){
 /* ---------- view hooks ---------- */
 let spLoaded=false;
 P.onRender=()=>{notifyAlerts();if(S.view==='overview'&&!spLoaded){spLoaded=true;loadSpeedCard()}if(S.view==='tunnels'&&!S.drawer)renderTunnels(true);if(S.view==='kharej')renderKharejPage(true)};
-P.onView=v=>{if(v==='overview')loadSpeedCard();if(v==='tunnels')renderTunnels();if(v==='kharej')renderKharejPage();if(v==='traffic')loadTraffic();if(v==='system')loadSystem();if(v==='settings')loadSettings2()};
+P.onView=v=>{if(v==='overview')loadSpeedCard();if(v==='tunnels')renderTunnels();if(v==='kharej')renderKharejPage();if(v==='traffic')loadTraffic();if(v==='system'){loadSystem();loadSpeedCard()}if(v==='settings')loadSettings2()};
 })();

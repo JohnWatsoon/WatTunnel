@@ -88,7 +88,7 @@
       <div class="hact" id="hAct"></div>
     </div>
 
-    <main id="vOverview" class="grid pane">
+    <main id="vOverview" class="grid pane ovg">
       <section class="card s2 c-map">
         <div class="ch"><div class="ct">Routes <span class="lab" id="mapSub"></span></div><div class="chips" id="mapChips"></div></div>
         <div class="mapw" id="mapw"><canvas id="map" role="img" aria-label="Map of the routes from this server to the exit servers"></canvas></div>
@@ -96,24 +96,43 @@
       </section>
       <div class="stack">
         <section class="card">
-          <div class="ch"><div class="ct">Download now</div><span class="chip" id="upChip"><i class="dot-g"></i><span></span></span></div>
+          <div class="ch"><div class="ct">Speed now</div><span class="chip" id="upChip"><i class="dot-g"></i><span></span></span></div>
           <div class="big n" id="odo"></div>
           <div class="lab mt10">upload <span class="n fg" id="upNow">0</span> MB/s · peak 24 h <span class="n fg" id="peak">0</span></div>
           <svg class="sb" id="sbars" viewBox="0 0 300 84" preserveAspectRatio="none" aria-hidden="true"></svg>
           <div class="dcx"><span>60 s ago</span><span id="sbTop"></span><span>now</span></div>
-        </section>
-        <section class="card">
-          <div class="ch"><div class="ct">Health</div><span class="lab">tunnels up</span></div>
-          <div class="gauge"><svg id="gauge" viewBox="0 0 250 140" aria-hidden="true"></svg><div class="gnum"><div class="mid n gbig" id="gNum">–</div><div class="lab mt4" id="gLab"></div></div></div>
-          <div class="mt8">
-            <div class="kv"><span>Latency, average</span><span class="n" id="kvRtt">–</span></div>
-            <div class="kv"><span>Packet loss, worst</span><span class="n" id="kvLoss">–</span></div>
-            <div class="kv"><span>Connections</span><span class="n" id="kvConns">–</span></div>
+          <div class="dl-kv">
+            <div><span class="lab">latency</span><span class="n" id="kvRtt">–</span></div>
+            <div><span class="lab">worst loss</span><span class="n" id="kvLoss">–</span></div>
+            <div><span class="lab">connections</span><span class="n" id="kvConns">–</span></div>
           </div>
         </section>
+        <section class="card c-srv">
+          <div class="ch"><div class="ct">This server</div><span class="lab" id="srvUp"></span></div>
+          <div class="rings">
+            <div class="ring" id="gCpu"><svg viewBox="0 0 100 100" aria-hidden="true"><circle class="r0" cx="50" cy="50" r="42"/><circle class="r1" cx="50" cy="50" r="42"/></svg><div class="rv"><span class="n"></span><span class="lab">load</span></div></div>
+            <div class="ring" id="gMem"><svg viewBox="0 0 100 100" aria-hidden="true"><circle class="r0" cx="50" cy="50" r="42"/><circle class="r1" cx="50" cy="50" r="42"/></svg><div class="rv"><span class="n"></span><span class="lab">ram</span></div></div>
+            <div class="ring" id="gDisk"><svg viewBox="0 0 100 100" aria-hidden="true"><circle class="r0" cx="50" cy="50" r="42"/><circle class="r1" cx="50" cy="50" r="42"/></svg><div class="rv"><span class="n"></span><span class="lab">disk</span></div></div>
+          </div>
+          <div class="kv mt14"><span>Tunnels use</span><span class="n" id="srvWat">–</span></div>
+          <div class="kv"><span>Everything else</span><span class="n" id="srvOther">–</span></div>
+          <div class="kv"><span>Clock</span><span id="srvClock">–</span></div>
+          <div class="kv"><span>Two-factor</span><span id="srv2fa">–</span></div>
+        </section>
       </div>
-      <div class="stack">
-        <section class="card">
+      <section class="card c-kh">
+        <div class="ch"><div class="ct">Exit servers</div><span class="lab" id="khSub"></span></div>
+        <div id="khList" class="khgrid"></div>
+      </section>
+      <section class="card s4">
+        <div class="ch"><div class="ct">Tunnels <span class="lab" id="tunN"></span></div></div>
+        <div class="tw"><table><thead><tr><th>name</th><th>carrier</th><th>status</th><th class="r">download</th><th class="r">upload</th><th class="r">latency</th><th class="r">loss</th><th>last 24 h</th><th>ports</th><th class="r"><span class="ghost">actions</span></th></tr></thead><tbody id="rows"></tbody></table></div>
+      </section>
+    </main>
+    <!-- cards that live on other pages (Tunnels: watchdog; Traffic: throughput; System: speed test); each page
+         moves its card in when it draws, and the overview code keeps filling them by id -->
+    <div id="parked" hidden>
+        <section class="card wd-card" id="wdCard">
           <div class="ch"><div class="ct">Watchdog</div><span class="lab">last 24 h</span></div>
           <div class="mid n" id="wdUp">–</div>
           <div class="hm mt18" id="hm"></div>
@@ -128,8 +147,7 @@
           <div class="dcx"><span>older runs</span><span>latest</span></div>
           <button class="btn sec st-btn" id="stBtn" type="button">Run test</button>
         </section>
-      </div>
-      <section class="card s2 c-tp">
+      <section class="card s4 c-tp" id="tpCard">
         <div class="ch"><div class="ct">Throughput <span class="lab">download, all tunnels</span></div><div class="ochips tp-r" id="tpR" role="group" aria-label="Time range"><button class="och on" type="button" data-h="1">1 h</button><button class="och" type="button" data-h="6">6 h</button><button class="och" type="button" data-h="24">24 h</button></div></div>
         <div class="tc"><svg id="tsvg" viewBox="0 0 640 200" role="img" aria-label="Download speed over time"></svg><div class="tt" id="tt" hidden></div></div>
         <div class="feet">
@@ -139,27 +157,7 @@
           <div><div class="lab">moved</div><div class="v n" id="fMoved">–</div></div>
         </div>
       </section>
-      <section class="card c-srv">
-          <div class="ch"><div class="ct">This server</div><span class="lab" id="srvUp"></span></div>
-          <div class="rings">
-            <div class="ring" id="gCpu"><svg viewBox="0 0 100 100" aria-hidden="true"><circle class="r0" cx="50" cy="50" r="42"/><circle class="r1" cx="50" cy="50" r="42"/></svg><div class="rv"><span class="n"></span><span class="lab">load</span></div></div>
-            <div class="ring" id="gMem"><svg viewBox="0 0 100 100" aria-hidden="true"><circle class="r0" cx="50" cy="50" r="42"/><circle class="r1" cx="50" cy="50" r="42"/></svg><div class="rv"><span class="n"></span><span class="lab">ram</span></div></div>
-            <div class="ring" id="gDisk"><svg viewBox="0 0 100 100" aria-hidden="true"><circle class="r0" cx="50" cy="50" r="42"/><circle class="r1" cx="50" cy="50" r="42"/></svg><div class="rv"><span class="n"></span><span class="lab">disk</span></div></div>
-          </div>
-          <div class="kv mt14"><span>Tunnels use</span><span class="n" id="srvWat">–</span></div>
-          <div class="kv"><span>Everything else</span><span class="n" id="srvOther">–</span></div>
-          <div class="kv"><span>Clock</span><span id="srvClock">–</span></div>
-          <div class="kv"><span>Two-factor</span><span id="srv2fa">–</span></div>
-        </section>
-      <section class="card c-kh">
-        <div class="ch"><div class="ct">Exit servers</div><span class="lab" id="khSub"></span></div>
-        <div id="khList" class="khgrid"></div>
-      </section>
-      <section class="card s4">
-        <div class="ch"><div class="ct">Tunnels <span class="lab" id="tunN"></span></div></div>
-        <div class="tw"><table><thead><tr><th>name</th><th>carrier</th><th>status</th><th class="r">download</th><th class="r">upload</th><th class="r">latency</th><th class="r">loss</th><th>last 24 h</th><th>ports</th><th class="r"><span class="ghost">actions</span></th></tr></thead><tbody id="rows"></tbody></table></div>
-      </section>
-    </main>
+    </div>
 
     <main id="vTunnels" class="pane" hidden></main>
     <main id="vKharej" class="pane" hidden></main>
@@ -195,13 +193,17 @@
         <div class="fld"><label for="unNew">Username</label><input id="unNew" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32"></div>
         <div class="fld"><label for="unPass">Password, to confirm</label><input id="unPass" type="password" autocomplete="current-password"></div>
         <div class="err" id="unErr" role="alert"></div>
-        <button class="btn pri" id="unBtn">Change name</button>
-        <div class="ch mt28"><div class="ct">Password</div></div>
+        <button class="btn sec" id="unBtn">Change name</button>
+      </section>
+      <section class="card">
+        <div class="ch"><div class="ct">Password</div></div>
         <div class="fld"><label for="pwOld">Current password</label><input id="pwOld" type="password" autocomplete="current-password"></div>
         <div class="fld"><label for="pwNew">New password, 12 characters or more</label><input id="pwNew" type="password" autocomplete="new-password"></div>
         <div class="err" id="pwErr" role="alert"></div>
-        <button class="btn pri" id="pwBtn">Change password</button>
-        <div class="ch mt28"><div class="ct">Sessions</div></div>
+        <button class="btn sec" id="pwBtn">Change password</button>
+      </section>
+      <section class="card">
+        <div class="ch"><div class="ct">Sessions</div></div>
         <p class="note">Signs out every browser, this one included.</p>
         <button class="btn sec" id="outAll">Sign out everywhere</button>
         <p class="note mt28">Lost access? On the server: <code data-cli="panel reset"></code> makes a new password, <code data-cli="panel 2fa-reset"></code> turns 2FA off.</p>

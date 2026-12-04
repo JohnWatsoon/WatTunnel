@@ -276,7 +276,7 @@ const S={cli:'',ov:null,live:{},series:[],peak:0,moved:0,tp:{h:1,pts:[],md:0,mu:
 function enterApp(){
   if(globe.stop)globe.stop();clearInterval(clockIv);
   $('#login').hidden=true;$('#app').hidden=false;applyTheme(true);
-  if(!S.started){S.started=true;gaugeBase()}
+  if(!S.started){S.started=true}
   setView(location.hash.slice(1)||'overview');
   loadOverview();clearInterval(S.ovIv);S.ovIv=setInterval(loadOverview,10000);
   loadThroughput();clearInterval(S.tpIv);S.tpIv=setInterval(loadThroughput,30000);
@@ -288,7 +288,7 @@ const themeKey='wt-theme';
 function themeNow(){let t=null;try{t=localStorage.getItem(themeKey)}catch(e){}return t||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark')}
 function applyTheme(on){const t=on?themeNow():'dark';document.documentElement.dataset.theme=t;
   const b=$('#theme');if(b){b.textContent='';b.appendChild(ico(t==='light'?'moon':'sun'));b.setAttribute('aria-label',t==='light'?'Dark theme':'Light theme');b.title=b.getAttribute('aria-label')}
-  if(S.started){gaugeBase();if(S.mapStarted)mapPlaces();if(S.ov)loadOverview()}}
+  if(S.started){if(S.mapStarted)mapPlaces();if(S.ov)loadOverview()}}
 // map ink: the land dots and markers in the theme's foreground
 function ink(){return document.documentElement.dataset.theme==='light'?'23,23,26':'236,236,240'}
 function stopApp(){clearInterval(S.ovIv);clearInterval(S.tpIv);if(S.es){S.es.close();S.es=null}}
@@ -307,7 +307,7 @@ function setView(v){
   document.querySelectorAll('.nav button').forEach(b=>{if(b.dataset.v===v)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
   placeInd();
   if(prev&&prev!==v){const pn=$(VIEWS[v][0]),t=$('#vTitle');[pn,t].forEach(e=>{e.classList.remove('enter','up');void e.offsetWidth;e.classList.add('enter')});if(order.indexOf(v)<order.indexOf(prev))pn.classList.add('up')}
-  $('#vTitle').textContent=VIEWS[v][1];$('#hAct').hidden=v!=='overview';
+  $('#vTitle').textContent=VIEWS[v][1];$('#hAct').hidden=v!=='overview';$('#find').hidden=v!=='overview'; // the alert line once, on Overview; the nav badges carry it elsewhere
   if(v==='overview'&&S.ov&&!S.mapStarted)startMap();
   if(v==='settings')loadSettings();
   if(window.PANEL&&PANEL.onView)PANEL.onView(v);
@@ -526,7 +526,7 @@ function renderLive(down,up){
   // health counts the tunnels meant to run; one stopped by hand is not a problem
   const want=S.ov.tunnels.filter(t=>t.enabled||t.active);const ups=want.filter(t=>statusOf(t)[0]==='p-up').length;
   $('#upChip').lastChild.textContent=ups+' of '+want.length+' up';
-  stripes();gauge(want.length?ups/want.length:1,ups,want.length);
+  stripes();
   const ls=Object.values(S.live).filter(l=>l.metrics&&l.alive);
   $('#kvRtt').textContent=ls.length?(ls.reduce((a,l)=>a+l.rtt,0)/ls.length).toFixed(0)+' ms':'–';
   $('#kvLoss').textContent=ls.length?Math.max(...ls.map(l=>l.loss)).toFixed(1)+'%':'–';
@@ -544,17 +544,6 @@ function stripes(){
   for(let i=0;i<n-last.length;i++)s+=`<rect x="${(i*bw+1).toFixed(2)}" y="81" width="${(bw-2).toFixed(2)}" height="3" rx="1.5" fill="#232327"/>`;
   last.forEach((p,i)=>{const x=(n-last.length+i)*bw;const hh=Math.max(3,p.down/top*82);s+=`<rect x="${(x+1).toFixed(2)}" y="${(84-hh).toFixed(2)}" width="${(bw-2).toFixed(2)}" height="${hh.toFixed(2)}" rx="1.5" fill="${i===last.length-1?'#3ee08a':'url(#hz)'}"/>`});
   svg.innerHTML=s;
-}
-function gaugeBase(){
-  const svg=$('#gauge');let s='';const N=46;
-  for(let i=0;i<N;i++){const a=Math.PI*(1-i/(N-1));const cx=125,cy=126,r1=108,r2=92;s+=`<line data-i="${i}" x1="${(cx+r1*Math.cos(a)).toFixed(1)}" y1="${(cy-r1*Math.sin(a)).toFixed(1)}" x2="${(cx+r2*Math.cos(a)).toFixed(1)}" y2="${(cy-r2*Math.sin(a)).toFixed(1)}" stroke="#26262a" stroke-width="3.2" stroke-linecap="round"/>`}
-  svg.innerHTML=s;
-}
-function gauge(frac,ups,total){
-  // one colour for the whole arc, from the state: all up is green, half or more up is orange, less is red
-  const N=46,col=frac>=1?'#3ee08a':frac>=.5?'#ff7a33':'#ff5d62',off=getComputedStyle(document.body).getPropertyValue('--line').trim()||'#26262a';
-  $('#gauge').querySelectorAll('line').forEach((ln,i)=>{const on=total&&i/(N-1)<=frac+1e-9;ln.setAttribute('stroke',on?col:off)});
-  $('#gNum').textContent=total?ups+'/'+total:'–';$('#gLab').textContent=!total?'no tunnels':ups===total?'all up':(total-ups)+' need attention';
 }
 /* throughput: the server keeps every minute of the last 24 h (api/throughput), so the chart and the totals are the
    same for every visit and survive a reload (field report 2026-12-04: "this visit" was useless). */

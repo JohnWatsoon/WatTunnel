@@ -279,7 +279,7 @@ span.dm>i{width:var(--s);height:var(--s);border-radius:50%;background:currentCol
 .hm .nm{font-family:var(--mono);font-size:11px;color:var(--mut);white-space:nowrap;max-width:120px;overflow:hidden;text-overflow:ellipsis}
 .hr{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:3px}
 .hr i{aspect-ratio:1;border-radius:3px;animation:fade .4s both}
-.h0{background:var(--hov2)}.h1{background:#a9cc4c}.h2{background:var(--orange)}.h3{background:var(--red)}
+.h0{background:var(--hov2)}.h1{background:color-mix(in srgb,var(--green) 62%,var(--hov2))}.h2{background:var(--orange)}.h3{background:var(--red)}
 .hx{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));font-family:var(--mono);font-size:10.5px;color:var(--dim);margin-top:4px}
 .legend{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 .lg{display:flex;align-items:center;gap:4px}
@@ -692,7 +692,7 @@ dialog#dlg[open]::backdrop{background:rgba(var(--lo),.55);backdrop-filter:blur(1
 .st-btn{margin-top:16px;width:100%}
 .mx{--n:7;display:grid;grid-template-columns:repeat(var(--n),9px);gap:5px;flex:none}
 .mx i{width:9px;height:9px;border-radius:50%;background:var(--track);transition:background .3s,transform .3s}
-.mx i.f{background:var(--blue)}
+.mx i.f{background:var(--fg)}
 .mx.run i{animation:wave 1.2s ease-in-out infinite;animation-delay:var(--d)}
 .mx.big{grid-template-columns:repeat(var(--n),12px);gap:6px}.mx.big i{width:12px;height:12px}
 .mx.line{grid-template-columns:repeat(var(--n),7px);gap:4px}.mx.line i{width:7px;height:7px}
@@ -976,3 +976,17 @@ td.ta .btn{margin-left:4px;--h:30px}
 .tp-r{background:var(--well);grid-auto-columns:auto;flex:none}.tp-r .och{height:26px;padding:0 10px;font-size:12px}.tp-r .och.on{background:var(--card);box-shadow:none}
 .sb-ulink{display:block;font-size:12.5px;color:var(--fg);text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--dash)}
 .sb-ulink:hover{text-decoration-color:var(--fg)}
+/* overview: the live speed card carries the health figures (the Health card is gone) */
+.dl-kv{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.dl-kv>div{display:flex;flex-direction:column;gap:4px;min-width:0}.dl-kv .n{font-size:15px}
+.ovg>.c-kh{display:flex;flex-direction:column}.ovg>.c-kh .khgrid{grid-template-columns:minmax(0,1fr)}
+/* the watchdog card on the full-width Tunnels page: hour cells stay slim bars instead of squares */
+.wd-card{margin-top:12px}.wd-card .hr i{aspect-ratio:auto;height:14px}
+/* dialog fold: carrier, test, name and domain wait behind "More options" */
+.adv{border-top:1px solid var(--line);margin-top:4px;padding-top:8px}
+.adv>summary{cursor:pointer;color:var(--mut);font-size:13px;list-style:none;display:flex;align-items:center;gap:8px;padding:4px 0;transition:color .2s var(--ease)}
+.adv>summary::-webkit-details-marker{display:none}
+.adv>summary:before{content:"";width:6px;height:6px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);transition:transform .2s var(--ease)}
+.adv[open]>summary{margin-bottom:8px}.adv[open]>summary:before{transform:rotate(45deg)}.adv>summary:hover{color:var(--fg)}
+.adv>summary:focus-visible{outline:2px solid var(--fg);outline-offset:2px;border-radius:4px}
+#dlgB .fld>.lab{font-family:var(--sans);font-size:12px;letter-spacing:0;line-height:1.45}
