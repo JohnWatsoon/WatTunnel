@@ -118,6 +118,7 @@ var routes = []route{
 
 	// phase 3: traffic, alerts, schedules
 	{"GET", "traffic", tierRead, 0, (*Server).apiTraffic},
+	{"GET", "throughput", tierRead, 0, (*Server).apiThroughput},
 	{"GET", "traffic.csv", tierRead, 0, (*Server).apiTrafficCSV},
 	{"GET", "speedtests", tierRead, 0, (*Server).apiSpeedTests},
 	{"GET", "alerts", tierRead, 0, (*Server).apiAlerts},

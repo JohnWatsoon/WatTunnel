@@ -68,12 +68,9 @@ function places(){
   const kh=ov.kharej.map((k,i)=>{const q=geo[k.host];return {k,ll:q?[q.lon,q.lat]:ANCHORS[i%ANCHORS.length],city:q?(q.city||q.cc):'',cc:q?q.cc:'',known:!!q}});
   return {me,kh};
 }
-// split-flap board of a Kharej server: its city when the location cache knows it, else its address
-// (the dots of an address are narrow gaps, not tiles)
-function flaps(k,cls,max,step){const q=(S.ov.geo||{})[k.host];const city=q&&q.city?q.city.toUpperCase():'';const w=city||k.host;
-  const fl=el('div','flaps '+(cls||'')+(w.length>11?' long':''));fl.setAttribute('aria-label',city?city+', '+k.host:k.host);
-  w.split('').slice(0,max).forEach((ch,j)=>{const s=el('span','flap'+(ch==='.'?' sep':ch===' '?' sp':''),ch==='.'||ch===' '?'':ch);s.setAttribute('aria-hidden','true');s.style.animationDelay=(0.2+j*step).toFixed(2)+'s';fl.appendChild(s)});
-  fl.dataset.city=city;return fl}
+// an exit server's name line: its city when the location cache knows it, else its address
+function flaps(k,cls){const q=(S.ov.geo||{})[k.host];const city=q&&q.city?q.city:'';
+  const fl=el('div','kname '+(cls||''),city||k.host);fl.dataset.city=city;return fl}
 /* ---------- small helpers ---------- */
 const $=(s)=>document.querySelector(s);
 const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -275,13 +272,14 @@ f2.addEventListener('submit',async e=>{
 });
 
 /* ---------- app shell ---------- */
-const S={cli:'',ov:null,live:{},series:[],peak:0,moved:0,es:null,ovIv:0,view:'overview',mapStarted:false,started:false,drawer:null};
+const S={cli:'',ov:null,live:{},series:[],peak:0,moved:0,tp:{h:1,pts:[],md:0,mu:0},day:{peak:0,moved:0},es:null,ovIv:0,view:'overview',mapStarted:false,started:false,drawer:null};
 function enterApp(){
   if(globe.stop)globe.stop();clearInterval(clockIv);
   $('#login').hidden=true;$('#app').hidden=false;applyTheme(true);
   if(!S.started){S.started=true;gaugeBase()}
   setView(location.hash.slice(1)||'overview');
   loadOverview();clearInterval(S.ovIv);S.ovIv=setInterval(loadOverview,10000);
+  loadThroughput();clearInterval(S.tpIv);S.tpIv=setInterval(loadThroughput,30000);
   openLive();
 }
 /* theme: light or dark for the signed-in panel (field report 2026-12-04). The browser remembers the choice; until
@@ -293,7 +291,7 @@ function applyTheme(on){const t=on?themeNow():'dark';document.documentElement.da
   if(S.started){gaugeBase();if(S.mapStarted)mapPlaces();if(S.ov)loadOverview()}}
 // map ink: the land dots and markers in the theme's foreground
 function ink(){return document.documentElement.dataset.theme==='light'?'23,23,26':'236,236,240'}
-function stopApp(){clearInterval(S.ovIv);if(S.es){S.es.close();S.es=null}}
+function stopApp(){clearInterval(S.ovIv);clearInterval(S.tpIv);if(S.es){S.es.close();S.es=null}}
 document.querySelectorAll('.nav button').forEach(b=>{if(b.dataset.ic)b.prepend(ico(b.dataset.ic));b.addEventListener('click',()=>{if(S.drawer)closeDrawer();location.hash=b.dataset.v;b.classList.remove('hit');void b.offsetWidth;b.classList.add('hit')})});
 $('#gh').appendChild(ico('github'));
 $('#theme').addEventListener('click',()=>{const t=themeNow()==='light'?'dark':'light';try{localStorage.setItem(themeKey,t)}catch(e){}applyTheme(true)});
@@ -348,7 +346,6 @@ function openLive(){
     S.live={};let down=0,up=0;
     d.tunnels.forEach(t=>{S.live[t.name]=t;down+=t.down;up+=t.up});
     S.series.push({t:d.t,down,up});if(S.series.length>600)S.series.shift();
-    S.peak=Math.max(S.peak,down);S.moved+=down;
     renderLive(down,up);
   };
 }
@@ -403,31 +400,11 @@ function heads(down,lossy){
   const key=w.map(x=>x[0]+x[1]).join('|');if(h.dataset.k===key)return;h.dataset.k=key;h.textContent='';
   w.forEach(([c,t,fn])=>{const b=el('button','btn '+c,t);b.type='button';b.onclick=()=>busy(b,fn());h.appendChild(b)});
 }
-// the round button: the same few actions as big tiles, the first problem among them
-function quick(){
-  const P=window.PANEL,ov=S.ov;if(!ov)return [];const enc=encodeURIComponent;const st=$('#stBtn');
-  const down=ov.tunnels.find(t=>statusOf(t)[0]==='p-down'&&(t.enabled||t.active));
-  return [['plus','New tunnel','on the exit server and here',()=>P.newTunnel()],
-    st&&st.dataset.name&&['gauge','Speed test',st.dataset.name,()=>st.click()],
-    down?['restart',(down.active?'Restart ':'Start ')+down.name,statusOf(down)[1].toLowerCase(),()=>P.act('tunnels/'+enc(down.name)+'/'+(down.active?'restart':'start')).then(r=>{if(r)loadOverview()})]
-      :['link','Add exit server','with its pairing token',()=>P.addKharej()],
-    ['list','Logs and health','System page',()=>setView('system')]].filter(Boolean);
-}
-function openQuick(){const qa=$('#qa'),box=$('#qaTiles');box.textContent='';
-  quick().forEach(([ic,t,sub,fn],i)=>{const b=el('button','qt');b.type='button';b.style.setProperty('--d',(i*0.05+0.03).toFixed(2)+'s');
-    const tx=el('span',null,t);tx.appendChild(el('span','lab',sub));b.append(ico(ic),tx);b.onclick=()=>{closeQuick();fn()};box.appendChild(b)});
-  qa.hidden=false;$('#fab').setAttribute('aria-expanded','true');const f=box.querySelector('.qt');if(f)f.focus()}
 // the dialog follows its content's height smoothly (a job's lines, an error, a second step) instead of jumping
 {const dlg=$('#dlg');let lastH=0;
   new ResizeObserver(()=>{if(!dlg.open){lastH=0;return}const h=dlg.offsetHeight;
     if(lastH&&Math.abs(h-lastH)>8&&!RM)dlg.animate([{height:lastH+'px'},{height:h+'px'}],{duration:300,easing:'cubic-bezier(.16,1,.3,1)'});lastH=h}).observe($('#dlgF'));
   dlg.addEventListener('close',()=>{lastH=0;if(S.stale){S.stale=false;render()}})}
-function closeQuick(){const qa=$('#qa');if(!qa||qa.hidden||qa.classList.contains('closing'))return;
-  const t=[...qa.querySelectorAll('.qt')];t.forEach((x,i)=>x.style.setProperty('--o',((t.length-1-i)*0.035).toFixed(3)+'s'));
-  qa.classList.add('closing');$('#fab').setAttribute('aria-expanded','false');$('#fab').focus();
-  setTimeout(()=>{qa.hidden=true;qa.classList.remove('closing')},RM?0:460)}
-document.addEventListener('DOMContentLoaded',()=>{const f=$('#fab');if(!f)return;f.onclick=openQuick;$('#qaX').onclick=closeQuick;
-  $('#qa').addEventListener('click',e=>{if(e.target.id==='qa')closeQuick()});document.addEventListener('keydown',e=>{if(e.key==='Escape')closeQuick()})});
 function sparkCells(name){if(!S.ov)return el('div','spk');
   const w=(S.ov.watchdog||[]).find(x=>x.name===name);
   const sp=el('div','spk');(w?w.hours:new Array(24).fill(0)).forEach(v=>sp.appendChild(el('i','s'+v)));return sp;
@@ -526,8 +503,8 @@ function renderRoutes(){
   ch('var(--violet)','this server');if(kh.length)ch('var(--green)','Exit server, up');if(kh.some(k=>!k.online))ch('var(--red)','unreachable');
   const r=$('#routes');r.textContent='';
   const geo=ov.geo||{};const busy=kh.slice().sort((a,b)=>hostRate(b)-hostRate(a));
-  busy.slice(0,2).forEach(k=>{const g=geo[k.host];const b=el('div','rt');b.appendChild(el('div','lab','to '+(g&&g.city||k.host)+' · '+kTun(k)));const v=el('div','mid n');v.dataset.host=k.host;v.append(fmtRate(hostRate(k)));v.appendChild(el('span','unit','MB/s'));b.appendChild(v);r.appendChild(b)});
-  const mv=el('div','rt');mv.appendChild(el('div','lab','moved this visit'));const v=el('div','mid n');v.id='movedNum';v.textContent=fmtBytes(S.moved);mv.appendChild(v);r.appendChild(mv);
+  busy.slice(0,2).forEach(k=>{const g=geo[k.host];const b=el('div','rt');b.appendChild(el('div','lab','to '+(g&&g.city||k.host)));const v=el('div','mid n');v.dataset.host=k.host;v.append(fmtRate(hostRate(k)));v.appendChild(el('span','unit','MB/s'));b.appendChild(v);r.appendChild(b)});
+  const mv=el('div','rt');mv.appendChild(el('div','lab','moved, last 24 h'));const v=el('div','mid n');v.id='movedNum';v.textContent=fmtBytes(S.day.moved);mv.appendChild(v);r.appendChild(mv);
   if(S.mapStarted)mapPlaces();
 }
 
@@ -545,7 +522,7 @@ function odo(e,val){
 }
 function renderLive(down,up){
   if(!S.ov||modal())return;
-  odo($('#odo'),mb(down));$('#upNow').textContent=mb(up).toFixed(1);$('#peak').textContent=mb(S.peak).toFixed(1);
+  odo($('#odo'),mb(down));$('#upNow').textContent=mb(up).toFixed(1);
   // health counts the tunnels meant to run; one stopped by hand is not a problem
   const want=S.ov.tunnels.filter(t=>t.enabled||t.active);const ups=want.filter(t=>statusOf(t)[0]==='p-up').length;
   $('#upChip').lastChild.textContent=ups+' of '+want.length+' up';
@@ -556,8 +533,6 @@ function renderLive(down,up){
   $('#kvConns').textContent=Object.values(S.live).reduce((a,l)=>a+(l.conns||0),0).toLocaleString('en-US');
   document.querySelectorAll('#rows tr').forEach(tr=>{const l=S.live[tr.dataset.name];if(!l||!l.metrics)return;tr.querySelector('[data-k=down]').textContent=fmtRate(l.down)+' MB/s';tr.querySelector('[data-k=up]').textContent=fmtRate(l.up)+' MB/s'});
   document.querySelectorAll('#routes [data-host]').forEach(v=>{const k=S.ov.kharej.find(x=>x.host===v.dataset.host);if(k)v.firstChild.textContent=fmtRate(hostRate(k))});
-  const mv=$('#movedNum');if(mv)mv.textContent=fmtBytes(S.moved);
-  chart();
   if(S.drawer)drawerLive();
   if(window.PANEL&&PANEL.onLive)PANEL.onLive(down,up);
 }
@@ -581,21 +556,39 @@ function gauge(frac,ups,total){
   $('#gauge').querySelectorAll('line').forEach((ln,i)=>{const on=total&&i/(N-1)<=frac+1e-9;ln.setAttribute('stroke',on?col:off)});
   $('#gNum').textContent=total?ups+'/'+total:'–';$('#gLab').textContent=!total?'no tunnels':ups===total?'all up':(total-ups)+' need attention';
 }
+/* throughput: the server keeps every minute of the last 24 h (api/throughput), so the chart and the totals are the
+   same for every visit and survive a reload (field report 2026-12-04: "this visit" was useless). */
+async function loadThroughput(){
+  const h=S.tp.h;let r,d;try{[r,d]=await Promise.all([api('throughput?h='+h),h===24?null:api('throughput?h=24')])}catch(e){return}
+  if(!r||!r.ok)return;d=d&&d.ok?d:r;
+  S.tp={h,pts:r.j.points||[],md:r.j.moved_down||0,mu:r.j.moved_up||0,step:r.j.step||60};
+  const dp=d.j.points||[];S.day={peak:d.j.peak_down!=null?d.j.peak_down:dp.reduce((a,p)=>Math.max(a,p[1]),0),moved:(d.j.moved_down||0)+(d.j.moved_up||0)};
+  $('#peak').textContent=mb(S.day.peak).toFixed(1);const mv=$('#movedNum');if(mv)mv.textContent=fmtBytes(S.day.moved);
+  chart();
+}
+document.querySelectorAll('#tpR .och').forEach(b=>b.addEventListener('click',()=>{
+  document.querySelectorAll('#tpR .och').forEach(x=>x.classList.toggle('on',x===b));S.tp.h=+b.dataset.h;loadThroughput()}));
 function chart(){
   const svg=$('#tsvg'),box=svg.parentNode;const W=640,L=40,T=14,B=26;const H=Math.max(200,Math.round(W*box.clientHeight/Math.max(1,box.clientWidth)));
-  svg.setAttribute('viewBox','0 0 '+W+' '+H);const d=S.series.slice(-300);const n=d.length;
-  if(n<2){svg.innerHTML='';return}
-  const vals=d.map(p=>mb(p.down));const top=Math.max(1,Math.ceil(Math.max(...vals)/5)*5);
-  const X=i=>L+i*(W-L-4)/(n-1),Y=v=>T+(1-v/top)*(H-T-B);
-  let s='<defs><pattern id="dp" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="2.5" cy="2.5" r="0.9" fill="#3ee08a" opacity="0.45"/></pattern><linearGradient id="fm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="1"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="mk"><rect x="0" y="0" width="640" height="'+H+'" fill="url(#fm)"/></mask></defs>';
+  svg.setAttribute('viewBox','0 0 '+W+' '+H);const d=S.tp.pts;const n=d.length;const h=S.tp.h;
+  const now=Date.now()/1000,from=now-h*3600;
+  const foot=(a,p,l)=>{$('#fAvg').textContent=a;$('#fPeak').textContent=p;$('#fLow').textContent=l;$('#fMoved').textContent=fmtBytes(S.tp.md+S.tp.mu)};
+  if(!n){svg.innerHTML=`<text x="${W/2}" y="${H/2}" text-anchor="middle">No traffic recorded in the last ${h} h yet.</text>`;foot('–','–','–');return}
+  const vals=d.map(p=>mb(p[1]));const top=Math.max(1,Math.ceil(Math.max(...vals)/5)*5);
+  const X=t=>L+Math.max(0,Math.min(1,(t-from)/(h*3600)))*(W-L-4),Y=v=>T+(1-v/top)*(H-T-B);
+  let s='<defs><pattern id="dp" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="2.5" cy="2.5" r="0.9" fill="var(--green)" opacity="0.45"/></pattern><linearGradient id="fm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="1"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="mk"><rect x="0" y="0" width="640" height="'+H+'" fill="url(#fm)"/></mask></defs>';
   for(let k=0;k<=4;k++){const v=top*k/4;s+=`<line x1="${L}" x2="${W}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" class="gl"/><text x="0" y="${(Y(v)+3.5).toFixed(1)}">${v.toFixed(v<10?1:0)}</text>`}
-  let p='';vals.forEach((v,i)=>{p+=(i?'L':'M')+X(i).toFixed(1)+' '+Y(v).toFixed(1)});
-  s+=`<path d="${p}L${X(n-1)} ${Y(0)}L${L} ${Y(0)}Z" fill="url(#dp)" mask="url(#mk)"/><path d="${p}" fill="none" stroke="#3ee08a" stroke-width="2" stroke-linejoin="round"/>`;
-  s+=`<circle r="4" class="fgdot" cx="${X(n-1)}" cy="${Y(vals[n-1])}"/>`;
-  const span=d[n-1].t-d[0].t;s+=`<text x="${L}" y="${H-6}">${fmtDur(span)} ago</text><text x="${W}" y="${H-6}" text-anchor="end">now · MB/s</text>`;
+  // a gap longer than two buckets is time the panel was off: the line breaks there instead of bridging it
+  const segs=[];let cur=[];d.forEach((p,i)=>{if(i&&p[0]-d[i-1][0]>2*S.tp.step){segs.push(cur);cur=[]}cur.push(i)});segs.push(cur);
+  segs.forEach(g=>{if(!g.length)return;let p='';g.forEach((i,k)=>{p+=(k?'L':'M')+X(d[i][0]).toFixed(1)+' '+Y(vals[i]).toFixed(1)});
+    if(g.length===1)p+='l2 0';
+    s+=`<path d="${p}L${X(d[g[g.length-1]][0]).toFixed(1)} ${Y(0)}L${X(d[g[0]][0]).toFixed(1)} ${Y(0)}Z" fill="url(#dp)" mask="url(#mk)"/><path d="${p}" fill="none" stroke="var(--green)" stroke-width="2" stroke-linejoin="round"/>`});
+  s+=`<circle r="4" class="fgdot" cx="${X(d[n-1][0])}" cy="${Y(vals[n-1])}"/>`;
+  s+=`<text x="${L}" y="${H-6}">${h} h ago</text><text x="${W}" y="${H-6}" text-anchor="end">now · MB/s</text>`;
   svg.innerHTML=s;
-  const avg=vals.reduce((a,b)=>a+b,0)/n;$('#fAvg').textContent=avg.toFixed(1)+' MB/s';$('#fPeak').textContent=Math.max(...vals).toFixed(1)+' MB/s';$('#fLow').textContent=Math.min(...vals).toFixed(1)+' MB/s';$('#fMoved').textContent=fmtBytes(S.moved);
-  svg.onpointermove=(e)=>{const b=svg.getBoundingClientRect();const px=(e.clientX-b.left)/b.width*W;const i=Math.max(0,Math.min(n-1,Math.round((px-L)/((W-L-4)/(n-1)))));const tt=$('#tt');tt.hidden=false;tt.style.left=(X(i)/W*100)+'%';tt.textContent=vals[i].toFixed(1)+' MB/s · '+new Date(d[i].t*1000).toLocaleTimeString()};
+  const avg=vals.reduce((a,b)=>a+b,0)/n;foot(avg.toFixed(1)+' MB/s',Math.max(...vals).toFixed(1)+' MB/s',Math.min(...vals).toFixed(1)+' MB/s');
+  svg.onpointermove=(e)=>{const b=svg.getBoundingClientRect();const px=(e.clientX-b.left)/b.width*W;let i=0,bd=1e9;d.forEach((p,k)=>{const dd=Math.abs(X(p[0])-px);if(dd<bd){bd=dd;i=k}});
+    const tt=$('#tt');tt.hidden=false;tt.style.left=(X(d[i][0])/W*100)+'%';tt.textContent=vals[i].toFixed(1)+' MB/s · '+new Date(d[i][0]*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})};
   svg.onpointerleave=()=>{$('#tt').hidden=true};
 }
 
@@ -641,7 +634,7 @@ function placeTips(){
     if(hit(t.getBoundingClientRect()))t.className='tip '+cls+(S.mapShown?' on':'');put.push(t.getBoundingClientRect())};
   const put=[];
   const me=map.pl.me;tip(me.ll,'var(--violet)',me.city||(S.ov.host.name||'this server'),me.city?'this server':'this server · place unknown');
-  map.pl.kh.forEach(x=>tip(x.ll,x.k.online?'var(--green)':'var(--red)',x.city||x.k.host,(x.city?x.k.host+' · ':'')+(x.k.online?kTun(x.k):'unreachable')));
+  map.pl.kh.forEach(x=>tip(x.ll,x.k.online?'var(--green)':'var(--red)',x.city||x.k.host,x.k.online?kTun(x.k):'unreachable'));
 }
 function startMap(){
   S.mapStarted=true;const c=$('#map');map.g=fitCanvas(c);map.sig='';mapPlaces();
@@ -762,28 +755,20 @@ $('#tfOffBtn').addEventListener('click',async()=>{
 });
 $('#unBtn').addEventListener('click',async()=>{
   const r=await api('settings/username',{method:'POST',body:{user:$('#unNew').value.trim(),pass:$('#unPass').value}});
-  $('#unErr').textContent=r.ok?'':(r.j.error||'Failed.');if(r.ok){$('#unPass').value='';if(S.me)S.me.user=r.j.user;$('#unBtn').textContent='Changed';setTimeout(()=>{$('#unBtn').textContent='Change'},2000)}
+  $('#unErr').textContent=r.ok?'':(r.j.error||'Failed.');if(r.ok){$('#unPass').value='';if(S.me)S.me.user=r.j.user;$('#unBtn').textContent='Changed';setTimeout(()=>{$('#unBtn').textContent='Change name'},2000)}
 });
 $('#pwBtn').addEventListener('click',async()=>{
   const r=await api('settings/password',{method:'POST',body:{old:$('#pwOld').value,new:$('#pwNew').value}});
-  $('#pwErr').textContent=r.ok?'':(r.j.error||'Failed.');if(r.ok){$('#pwOld').value='';$('#pwNew').value='';$('#pwErr').textContent='';$('#pwBtn').textContent='Changed';setTimeout(()=>{$('#pwBtn').textContent='Change'},2000)}
+  $('#pwErr').textContent=r.ok?'':(r.j.error||'Failed.');if(r.ok){$('#pwOld').value='';$('#pwNew').value='';$('#pwErr').textContent='';$('#pwBtn').textContent='Changed';setTimeout(()=>{$('#pwBtn').textContent='Change password'},2000)}
 });
 $('#outAll').addEventListener('click',async()=>{try{await api('logout-all',{method:'POST'})}catch(e){}showLogin()});
 
-/* the light under the pointer: primary buttons bend it like liquid, Kharej cards catch it like foil (--mx/--my in px) */
-if(!RM){let pe=null,raf=0;document.addEventListener('pointermove',e=>{pe=e;if(!raf)raf=requestAnimationFrame(()=>{raf=0;
-  const t=pe.target.closest&&pe.target.closest('.btn.pri,.ksrv,.fx-holo');if(!t)return;const r=t.getBoundingClientRect();
-  t.style.setProperty('--mx',(pe.clientX-r.left).toFixed(0)+'px');t.style.setProperty('--my',(pe.clientY-r.top).toFixed(0)+'px');
-  if(t.classList.contains('fx-holo')){t.style.setProperty('--ty',(((pe.clientX-r.left)/r.width-.5)*12).toFixed(1)+'deg');t.style.setProperty('--tx',(-((pe.clientY-r.top)/r.height-.5)*16).toFixed(1)+'deg')}})},{passive:true});
-  // a press sends a ripple out from the finger instead of squashing the button
+/* a press sends a ripple out from the finger instead of squashing the button */
+if(!RM){
   document.addEventListener('pointerdown',e=>{const b=e.target.closest&&e.target.closest('.btn');if(!b||b.disabled)return;const r=b.getBoundingClientRect();
     b.style.setProperty('--mx',(e.clientX-r.left).toFixed(0)+'px');b.style.setProperty('--my',(e.clientY-r.top).toFixed(0)+'px');
     const s=document.createElement('span');s.className='rip';s.style.setProperty('--rx',(e.clientX-r.left)+'px');s.style.setProperty('--ry',(e.clientY-r.top)+'px');
-    s.style.setProperty('--rs',(Math.hypot(r.width,r.height)*2)+'px');b.appendChild(s);setTimeout(()=>s.remove(),700);
-    if(b.classList.contains('fx-aurora'))edgeGlow()},{passive:true})}
-// fx-aurora: the screen's edge glows in the aurora's colours once, like a payment going through
-function edgeGlow(){const g=document.createElement('div');g.className='edge-glow';g.append(document.createElement('i'),document.createElement('i'));
-  document.body.appendChild(g);setTimeout(()=>g.remove(),2000)}
+    s.style.setProperty('--rs',(Math.hypot(r.width,r.height)*2)+'px');b.appendChild(s);setTimeout(()=>s.remove(),700);},{passive:true})}
 /* phones: the bottom bar and the quick action button are liquid glass. A lens with a squircle bevel: the middle stays
    clear, the rim bends what scrolls under it (Snell, IOR 3) and splits it slightly by colour (blue bends most); a hairline
    catches a light that follows the pointer, the phone's tilt or the scroll. Only Chromium can bend the page
@@ -817,7 +802,7 @@ function edgeGlow(){const g=document.createElement('div');g.className='edge-glow
       [['r',.94],['g',1],['b',1.06]].map(([n,k])=>`<feDisplacementMap in="s" in2="m" scale="${sc(k)}" xChannelSelector="R" yChannelSelector="G" result="d${n}"/>`).join('')+
       ch('r',0)+ch('g',1)+ch('b',2)+`<feComposite in="cr" in2="cg" operator="arithmetic" k2="1" k3="1" result="rg"/><feComposite in="rg" in2="cb" operator="arithmetic" k2="1" k3="1"/>`;
     host.appendChild(f);el.style.setProperty('--lg-filter','url(#'+id+')')}
-  const els=[['#nav','lgNav'],['#fab','lgFab']].map(([q,id])=>[$(q),id]).filter(([e])=>e);
+  const els=[['#nav','lgNav']].map(([q,id])=>[$(q),id]).filter(([e])=>e);
   if(de.classList.contains('lg-refract')){const ro=new ResizeObserver(()=>{if(mq.matches)els.forEach(([e,id])=>build(e,id))});els.forEach(([e])=>ro.observe(e))}
   // the light: pointer (mouse), else the phone's tilt, else a slow sway with the scroll
   if(RM)return;let a=-45,raf=0;const put=v=>{a=v;if(!raf)raf=requestAnimationFrame(()=>{raf=0;de.style.setProperty('--a',a.toFixed(1)+'deg')})};

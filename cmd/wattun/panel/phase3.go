@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,10 +33,16 @@ type traffic struct {
 	hour  int64
 	cur   map[string][2]float64
 	saved time.Time
+	// min is every tunnel's bytes summed per minute (unix minute start) over the last minWindow, for the
+	// dashboard's throughput chart: a minute the sampler ran in has an entry even when nothing moved, so a gap
+	// means the panel was off. Saved with the open hour.
+	min map[int64][2]float64
 }
 
+const minWindow = 24 * time.Hour
+
 func newTraffic(dir string) *traffic {
-	t := &traffic{cur: map[string][2]float64{}}
+	t := &traffic{cur: map[string][2]float64{}, min: map[int64][2]float64{}}
 	if dir == "" {
 		return t
 	}
@@ -44,9 +51,13 @@ func newTraffic(dir string) *traffic {
 		var c struct {
 			Hour int64
 			Cur  map[string][2]float64
+			Min  map[int64][2]float64
 		}
 		if json.Unmarshal(b, &c) == nil && c.Cur != nil {
 			t.hour, t.cur = c.Hour, c.Cur
+		}
+		if c.Min != nil {
+			t.min = c.Min
 		}
 	}
 	t.prune(time.Now().AddDate(0, 0, -400).Unix())
@@ -91,9 +102,34 @@ func (t *traffic) add(name string, down, up float64, now time.Time) {
 	v[0] += down
 	v[1] += up
 	t.cur[name] = v
+	m := now.Truncate(time.Minute).Unix()
+	w := t.min[m]
+	w[0] += down
+	w[1] += up
+	t.min[m] = w
+	t.saveLocked(now)
+}
+
+// mark records that the sampler ran this minute, so an idle minute reads 0 and not "panel off".
+func (t *traffic) mark(now time.Time) {
+	m := now.Truncate(time.Minute).Unix()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, ok := t.min[m]; !ok {
+		t.min[m] = [2]float64{}
+		for k := range t.min {
+			if k < now.Add(-minWindow).Unix() {
+				delete(t.min, k)
+			}
+		}
+	}
+	t.saveLocked(now)
+}
+
+func (t *traffic) saveLocked(now time.Time) {
 	if t.file != "" && now.Sub(t.saved) > time.Minute {
 		t.saved = now
-		b, _ := json.Marshal(map[string]any{"Hour": t.hour, "Cur": t.cur})
+		b, _ := json.Marshal(map[string]any{"Hour": t.hour, "Cur": t.cur, "Min": t.min})
 		if os.WriteFile(t.file+".cur.tmp", b, 0o600) == nil {
 			os.Rename(t.file+".cur.tmp", t.file+".cur")
 		}
@@ -133,6 +169,77 @@ func (t *traffic) rows(from int64) []trafficRow {
 	}
 	t.mu.Unlock()
 	return out
+}
+
+// minutes is the per-minute byte totals since FROM, oldest first.
+func (t *traffic) minutes(from int64) [][3]float64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([][3]float64, 0, len(t.min))
+	for k, v := range t.min {
+		if k >= from {
+			out = append(out, [3]float64{float64(k), v[0], v[1]})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i][0] < out[j][0] })
+	return out
+}
+
+// apiThroughput is the dashboard chart: every tunnel's download and upload over the last ?h= hours (1-24), in
+// buckets of h minutes (60 points at most), as bytes per second; a bucket the panel was off for is left out.
+// moved is the bytes users downloaded and uploaded in that time (field report 2026-12-04: it said "this visit").
+func (s *Server) apiThroughput(c *call) {
+	h := 1
+	fmt.Sscan(c.r.URL.Query().Get("h"), &h)
+	if h < 1 || h > 24 {
+		h = 1
+	}
+	now := time.Now()
+	step := int64(h) * 60
+	from := now.Add(-time.Duration(h) * time.Hour).Truncate(time.Minute).Unix()
+	type bucket struct {
+		down, up float64
+		n        int
+	}
+	bs := map[int64]*bucket{}
+	var md, mu, peak float64 // peak: the fastest single minute's download, so it matches the 1 h chart
+	cur := now.Truncate(time.Minute).Unix()
+	for _, r := range s.tr.minutes(from) {
+		secs := 60.0
+		if int64(r[0]) >= cur {
+			secs = math.Max(1, float64(now.Unix()-cur))
+		}
+		peak = math.Max(peak, r[1]/secs)
+		k := from + (int64(r[0])-from)/step*step
+		b := bs[k]
+		if b == nil {
+			b = &bucket{}
+			bs[k] = b
+		}
+		b.down += r[1]
+		b.up += r[2]
+		b.n++
+		md += r[1]
+		mu += r[2]
+	}
+	keys := make([]int64, 0, len(bs))
+	for k := range bs {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	pts := make([][3]float64, 0, len(keys))
+	for _, k := range keys {
+		b := bs[k]
+		secs := float64(b.n * 60) // the minutes the panel was on in this bucket
+		if k+step > now.Unix() {  // it holds the current minute: only the part of it that has passed
+			secs -= 60 - float64(now.Unix()-now.Truncate(time.Minute).Unix())
+		}
+		if secs < 1 {
+			secs = 1
+		}
+		pts = append(pts, [3]float64{float64(k), b.down / secs, b.up / secs})
+	}
+	c.ok(map[string]any{"h": h, "step": step, "points": pts, "moved_down": md, "moved_up": mu, "peak_down": peak})
 }
 
 func (s *Server) apiTraffic(c *call) {

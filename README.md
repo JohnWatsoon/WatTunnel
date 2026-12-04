@@ -214,7 +214,9 @@ secret path looks like a default nginx 404, and 5 wrong passwords ban the addres
 Authenticator-app 2FA with 10 one-time recovery codes is in the panel's Settings.
 Settings also changes the sign-in name (with the password). The panel has a light theme (the sun/moon button at
 the bottom of the sidebar; until you pick one it follows the system), and on a desktop a tunnel opens as a full page
-beside the sidebar: live numbers and ports on the left, actions and settings on the right.
+beside the sidebar: live numbers and ports on the left, actions and settings on the right. The Overview throughput
+chart and its "moved" and "peak" numbers come from the server's own history (the last hour, 6 hours or 24 hours, kept
+across restarts), not from the time the page has been open.
 Details: [TECHNICAL.md](docs/TECHNICAL.md#web-panel-360).
 
 ## What it does

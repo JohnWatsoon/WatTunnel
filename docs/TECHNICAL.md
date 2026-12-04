@@ -2914,6 +2914,16 @@ management channel. Since 4.1.2:
 - On screens wider than 1180 px the tunnel drawer is a full page beside the sidebar, in two columns (live numbers,
   chart, ports, details and journal; actions and settings). Narrower screens keep the sheet.
 - The last-link confirmation names the tunnel to type.
+- Throughput history: `GET throughput?h=1..24` (read tier) returns `{h, step, points:[[unix, down_Bps, up_Bps]],
+  moved_down, moved_up, peak_down}` for all tunnels together; `peak_down` is the fastest single minute in the window.
+  The panel keeps per-minute byte totals for 24 hours in `traffic.jsonl.cur` (`Min`), saved every minute, so the
+  chart, "moved, last 24 h" and "peak 24 h" survive restarts and do not depend on how long a browser has been open.
+  A bucket's rate divides its bytes by the seconds the panel was running in it; minutes with the panel stopped are
+  gaps in the line, not zeros. Range buttons: 1 h, 6 h, 24 h.
+- Fewer moving parts: the floating quick-action button and the sidebar's duplicate Update button are gone (Update
+  lives on System), exit server names are plain text instead of split-flap tiles, and decorative frame lines,
+  holographic and aurora buttons, pointer foil and blur entrances were removed. Active alerts show a red dot on a
+  neutral row.
 
 ### The channel comes back after a drop (4.1.2)
 
@@ -3662,7 +3672,7 @@ up at once; a pair that does not load leaves the old one in place):
 - **Overview**: routes map, current download and upload, health gauge (enabled tunnels that are up), watchdog
   heatmap for the last 24 hours with uptime %, outages, longest and ongoing outage, a speed test card (the last 7
   runs of one entry tunnel as a dot matrix, the latest result, Run test), this server (load, RAM, disk, clock,
-  uptime), throughput for this visit, the exit cards, tunnels table. The first row fits one screen.
+  uptime), throughput history (see below), the exit cards, tunnels table. The first row fits one screen.
 - **Map.** The binary looks up where this server and each exit host are (`ipwho.is`, then `ipapi.co` when that
   fails) through the update proxy, 20 s after start and then every 2 minutes for addresses it does not know yet;
   answers are cached in `/var/lib/wattun/panel/geo.json` and a failed lookup is retried after an hour. Private and

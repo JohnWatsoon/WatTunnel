@@ -3,6 +3,7 @@ package panel
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -188,5 +189,32 @@ func TestUseAndBondValidation(t *testing.T) {
 	// the retest job writes its rc file after the test body: wait, or TempDir cleanup races it on Windows
 	for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// TestThroughputHistory: the chart reads the server's per-minute totals, not the page's visit (field report
+// 2026-12-04). A minute with no traffic reads 0; moved sums the window.
+func TestThroughputHistory(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	ck := signIn(t, s, "")
+	now := time.Now()
+	s.tr.mark(now.Add(-10 * time.Minute))
+	s.tr.add("a", 6000, 600, now.Add(-5*time.Minute))
+	s.tr.add("b", 6000, 0, now.Add(-5*time.Minute))
+	w := do(s, "GET", api+"throughput?h=1", "", xr, ck)
+	var j struct {
+		Points    [][3]float64 `json:"points"`
+		MovedDown float64      `json:"moved_down"`
+		MovedUp   float64      `json:"moved_up"`
+		PeakDown  float64      `json:"peak_down"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &j) != nil {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if j.MovedDown != 12000 || j.MovedUp != 600 || len(j.Points) != 2 {
+		t.Fatalf("moved %v/%v points %v", j.MovedDown, j.MovedUp, j.Points)
+	}
+	if j.Points[0][1] != 0 || j.Points[1][1] != 200 || j.PeakDown != 200 { // 12000 bytes over one minute
+		t.Fatalf("rates %v peak %v", j.Points, j.PeakDown)
 	}
 }

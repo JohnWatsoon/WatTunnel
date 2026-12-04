@@ -647,6 +647,7 @@ func (s *Server) sample(now time.Time) {
 			delete(s.crash, n)
 		}
 	}
+	s.tr.mark(now)
 	s.lastAt = now
 	s.live = map[string]*liveRow{}
 	for _, r := range rows {

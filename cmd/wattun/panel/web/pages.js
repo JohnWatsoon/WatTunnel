@@ -292,11 +292,11 @@ function renderTunnels(still){
   const rate=el('div','ts-rate');rate.append(el('div','lab','all tunnels, now'));const rv=el('div','big2 n');rv.id='tsRate';rate.appendChild(rv);
   const tools=el('div','ts-tools');
   [['start','Start all'],['restart','Restart all'],['stop','Stop all']].forEach(([a,t])=>tools.appendChild(btn(t,'sec'+(a==='stop'?' danger':''),()=>bulk(a))));
-  tools.appendChild(btn('New tunnel','fx-holo',newTunnel));
+  tools.appendChild(btn('New tunnel','pri',newTunnel));
   strip.append(sum,rate,tools);v.appendChild(strip);
   // tiles
   const g=el('div','tgrid');
-  if(!ts.length){const e=el('section','card empty-hero');e.append(el('div','eh-t','No tunnels on this server yet.'),el('p','note','Paste a token from the exit server, or create the tunnel on the exit server and here in one go.'),btn('New tunnel','fx-holo',newTunnel));g.appendChild(e)}
+  if(!ts.length){const e=el('section','card empty-hero');e.append(el('div','eh-t','No tunnels on this server yet.'),el('p','note','Paste a token from the exit server, or create the tunnel on the exit server and here in one go.'),btn('New tunnel','pri',newTunnel));g.appendChild(e)}
   ts.forEach((t,i)=>g.appendChild(tile(t,i)));
   v.appendChild(g);liveTunnels();loadPorts();
 }
@@ -622,7 +622,6 @@ async function kharejDelete(k,rt){const r=await act('kharej/'+enc(k.host)+'/dele
 const newer=P.newer;
 // every server behind the newest release: Kharej first, then this one (the backend's update-all job)
 P.updateAll=()=>act('update-all',{title:'Update every server',ok:'Update all',confirm:'Each exit server that runs an older version updates itself (its tunnels restart, it rolls back by itself if the new version fails), then this server updates and this page reconnects.'});
-$('#sbUpdB').onclick=()=>P.updateAll();
 
 /* ================= TRAFFIC ================= */
 function dayClock(hours){
@@ -718,7 +717,7 @@ async function loadSystem(){
   vrow('this server',h.version,true);S.ov.kharej.forEach(k=>vrow(k.host,k.version,k.online));vr.appendChild(vl);vr.classList.add('vcard');
   const behind=latest?[h.version,...S.ov.kharej.filter(k=>k.online).map(k=>k.version)].filter(x=>x&&newer(latest,x)).length:0;
   const vt=el('div','tools vfoot');
-  vt.append(btn(behind?'Update all ('+behind+')':'Update all',behind?'fx-aurora':'pri',()=>P.updateAll()),
+  vt.append(btn(behind?'Update all ('+behind+')':'Update all','pri',()=>P.updateAll()),
     btn('Update this server','sec',()=>act('update',{title:'Update this server',confirm:'Downloads the latest release, checks its signature, swaps the binary and restarts the tunnels and this panel. Open connections drop for a few seconds.'})),
     btn('Check for updates','sec push',()=>act('update-check').then(r=>{if(!r)return;toast(newer(r.latest,r.here)?'v'+r.latest+' is out':'Up to date: v'+r.latest+' is the newest');loadSystem()})));
   vr.append(el('p','note',behind?'Update all does the exit servers first, then this one; the page reconnects by itself.':'Every server runs the newest release.'),vt);g.appendChild(vr);
