@@ -31,7 +31,8 @@ func TestLinkSourceSiblings(t *testing.T) {
 		}
 	}
 	plain := &unitSource{name: "t1", dir: dir, alivef: func() bool { return true }}
-	if got := plain.Tunnels(); len(got) != 1 || got[0].Name != "t1" {
-		t.Errorf("a plain unit lists %+v, want itself", got)
+	// its own allowlist too: without it the entry side read "every port allowed" and moved ports were refused
+	if got := plain.Tunnels(); len(got) != 1 || got[0].Name != "t1" || got[0].Ports != "443,80" {
+		t.Errorf("a plain unit lists %+v, want itself with ports 443,80", got)
 	}
 }

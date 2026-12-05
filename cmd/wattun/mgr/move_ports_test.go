@@ -85,3 +85,31 @@ func TestTwinOf(t *testing.T) {
 		t.Fatalf("forward: %q want tunnel", got)
 	}
 }
+
+// A tunnel switched to reverse after its twin was cached: the cache still said "tunnel", so moved ports went to
+// the direct half's allowlist and every one was refused (field 4.5.3). The cached name follows the switch.
+func TestKharejTwinFollowsReverse(t *testing.T) {
+	oldP := P
+	P.Conf = t.TempDir()
+	t.Cleanup(func() {
+		P = oldP
+		twinMu.Lock()
+		delete(twins, "ir")
+		twinMu.Unlock()
+	})
+	os.WriteFile(filepath.Join(P.Conf, "ir.yml"), []byte("mode: client\ncarrier: tcp\nreverse: true\n"), 0o600)
+	twinMu.Lock()
+	twins["ir"] = "tunnel"
+	twinMu.Unlock()
+	names := []string{"tunnel", "tunnel-r"}
+	if got := KharejTwin("ir", names); got != "tunnel-r" {
+		t.Errorf("reverse: twin = %q, want tunnel-r", got)
+	}
+	os.WriteFile(filepath.Join(P.Conf, "ir.yml"), []byte("mode: client\ncarrier: tcp\n"), 0o600)
+	twinMu.Lock()
+	twins["ir"] = "tunnel-r"
+	twinMu.Unlock()
+	if got := KharejTwin("ir", names); got != "tunnel" {
+		t.Errorf("direct: twin = %q, want tunnel", got)
+	}
+}

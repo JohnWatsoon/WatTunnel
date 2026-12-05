@@ -87,6 +87,16 @@ func allowOnKharej(n string, maps []string) error {
 		if !found {
 			return fmt.Errorf("could not tell which tunnel on the exit server is %s's other side", n)
 		}
+		// an exit server before 4.5.3 sends no ports for the tunnel that carries the pairing itself, which read
+		// as "every port allowed": take the token's list then, so the moved ports are really added (field 4.5.2)
+		if cur == "" {
+			if tok, err := ReadToken(TokenOf(n)); err == nil {
+				cur = tok.Ports
+			}
+			if tok, err := readAutoTok(n); cur == "" && err == nil {
+				cur = tok.Ports
+			}
+		}
 	} else if tok, err := ReadToken(TokenOf(n)); err == nil {
 		cur = tok.Ports
 	}
@@ -153,6 +163,13 @@ func KharejTwin(n string, names []string) string {
 	twinMu.Lock()
 	t := twins[n]
 	twinMu.Unlock()
+	// the cache predates a switch between direct and reverse: a reverse tunnel's other side is NAME-r, a direct
+	// one's is NAME. A stale "tunnel" sent moved ports to the wrong allowlist and every one was refused (field 4.5.3)
+	if b, ok := strings.CutSuffix(t, "-r"); ok && !IsReverse(n) && (names == nil || slices.Contains(names, b)) {
+		t = b
+	} else if !ok && t != "" && IsReverse(n) && slices.Contains(names, t+"-r") {
+		t += "-r"
+	}
 	if t != "" && (names == nil || slices.Contains(names, t)) { // gone from the list: renamed or deleted on Kharej
 		return t
 	}

@@ -507,9 +507,30 @@ func (u *unitSource) Tunnels() []wat.ScepterTunnelInfo {
 	if u.alivef() {
 		state, health = "active", "ok"
 	}
-	return []wat.ScepterTunnelInfo{{
-		Name: u.name, Carrier: u.carrier, State: state, Health: health, Metrics: u.metrics,
-	}}
+	t := wat.ScepterTunnelInfo{Name: u.name, Carrier: u.carrier, State: state, Health: health, Metrics: u.metrics}
+	// its allowlist too: without it the entry side read "every port allowed", so moving ports onto this tunnel
+	// never added them here and every moved port was refused (field, 4.5.2)
+	if u.dir != "" {
+		if raw, err := os.ReadFile(filepath.Join(u.dir, u.name+".yml")); err == nil {
+			t.Ports = ymlPorts(string(raw))
+		}
+	}
+	return []wat.ScepterTunnelInfo{t}
+}
+
+// ymlPorts is a config's ports: list as "443,8443:443,53/udp".
+func ymlPorts(raw string) string {
+	var ports []string
+	inPorts := false
+	for _, l := range strings.Split(raw, "\n") {
+		if inPorts && strings.HasPrefix(strings.TrimSpace(l), "- ") {
+			ports = append(ports, strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- ")), `"'`))
+			continue
+		}
+		k, _, _ := strings.Cut(l, ":")
+		inPorts = k == "ports"
+	}
+	return strings.Join(ports, ",")
 }
 
 func (u *unitSource) TunnelStats(name string) (map[string]any, bool) {
