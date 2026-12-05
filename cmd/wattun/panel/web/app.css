@@ -1303,3 +1303,18 @@ dialog#dlg{border-radius:24px;padding:26px;background:linear-gradient(180deg,rgb
   .setg .card>.tog{grid-column:auto}
   .setg .card>.sess{grid-column:2/-1}
 }
+/* system: the speed test's dots and the server's gauges fill a card stretched by its neighbour */
+#vSystem #stCard,#vSystem .sysg>.card:first-child{display:flex;flex-direction:column}
+#vSystem .sysg>.card:first-child>.arcs{flex:1}
+.arc{display:flex;flex-direction:column;justify-content:center}
+/* tunnel page on desktop: ports, details and actions each take the full width, so no column runs out early */
+@media (min-width:1181px){
+  .dr-cols{grid-template-columns:minmax(0,1fr);gap:0}
+  .dr-col+.dr-col>.dsec:first-child{margin-top:32px}
+  #dPorts.pgrid{grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+  #dInfo{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+  #dInfo .kv{flex-direction:column;align-items:flex-start;gap:6px;border:0;background:var(--well);border-radius:12px;padding:12px 14px}
+  #dActs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  #dActs>.qbar,#dActs>.ofold{grid-column:1/-1}
+  #dActs>.ogrp{margin-top:0}
+}

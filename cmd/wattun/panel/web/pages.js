@@ -1063,6 +1063,7 @@ let stRun=null,stDown=[];
 function mxFit(box){return [Math.max(7,Math.floor((box.clientWidth+5)/14)),Math.max(4,Math.floor((box.clientHeight+5)/14))]}
 function mxDraw(){const box=$('#mx');if(!box||stRun)return;const [n,rows]=mxFit(box);matrix(box,fillCols(stDown.slice(0,n).reverse(),n,rows),rows,false)}
 let mxT=0;window.addEventListener('resize',()=>{clearTimeout(mxT);mxT=setTimeout(mxDraw,150)});
+if(window.ResizeObserver&&$('#mx'))new ResizeObserver(()=>{clearTimeout(mxT);mxT=setTimeout(mxDraw,60)}).observe($('#mx'));
 async function loadSpeedCard(){
   const box=$('#mx');if(!box||!S.ov)return;
   const iran=S.ov.tunnels.filter(t=>t.role==='Iran');const btn=$('#stBtn');
