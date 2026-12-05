@@ -119,7 +119,7 @@ let jobT=0;
 const strip=l=>l.replace(/\x1b\[[0-9;]*m/g,'');
 function jobShell(){
   const d=$('#dlg');d.classList.add('wide');$('#dlgE').textContent='';const b=$('#dlgB');b.textContent='';
-  const head=el('div','jh');const st=pill('p-run','running');const sub=el('span','lab n');head.append(st,sub);const bar=el('div','jbar run');bar.appendChild(el('i'));
+  const head=el('div','jh');const st=pill('p-slow','running');const sub=el('span','lab n');head.append(st,sub);const bar=el('div','jbar run');bar.appendChild(el('i'));
   const body=el('div','jbody');const det=el('details','jlog');det.appendChild(el('summary',null,'Full log'));const pre=el('pre','log');det.appendChild(pre);const res=el('div','mt8');
   b.append(head,bar,body,res,det);
   const a=$('#dlgA');a.textContent='';const close=el('button','btn sec','Close (it keeps running)');close.type='button';close.onclick=()=>{clearTimeout(jobT);d.close()};a.appendChild(close);
@@ -309,7 +309,7 @@ async function openJob(id){
     const atEnd=v.pre.scrollTop+v.pre.clientHeight>=v.pre.scrollHeight-8;v.pre.textContent=shown.join('\n')||'…';if(atEnd)v.pre.scrollTop=v.pre.scrollHeight;
     const secs=Math.max(0,Math.round(Date.now()/1000-j.started));const dur=secs<60?secs+' s':Math.floor(secs/60)+' min '+(secs%60)+' s';if(j.state==='running')v.seen=1;v.sub.textContent=j.state==='running'?dur:v.seen?'took '+dur:'';
     v.bar.className='jbar '+({running:'run',done:'ok'}[j.state]||'bad');
-    const cls={running:'p-run',done:'p-up',failed:'p-down',lost:'p-down'}[j.state];v.st.className='pill '+cls;v.st.lastChild.textContent={running:'running',done:'done',failed:'failed (code '+j.rc+')',lost:'ended without a result'}[j.state];
+    const cls={running:'p-slow',done:'p-up',failed:'p-down',lost:'p-down'}[j.state];v.st.className='pill '+cls;v.st.lastChild.textContent={running:'running',done:'done',failed:'failed (code '+j.rc+')',lost:'ended without a result'}[j.state];
     if(j.state==='running'){jobT=setTimeout(tick,1000);return}
     v.close.textContent='Close';v.res.textContent='';
     if(j.state!=='done'){const last=shown.filter(l=>l.trim()).slice(-2).join(' · ');
@@ -395,8 +395,8 @@ function tile(t,i){
   const r=el('div','t-route');const me=el('span','t-end',S.ov.host.name||'here');const ln=el('i','t-line'+(cls==='p-up'||cls==='p-slow'?' on':''));ln.appendChild(el('b'));const far=el('span','t-end',t.peer||(t.role==='Kharej'?'Entry server clients':'–'));r.append(me,ln,far);a.appendChild(r);
   const rt=el('div','t-rate');const big=el('span','big2 n');big.dataset.k='down';const sub=el('span','lab');sub.dataset.k='up';rt.append(big,sub);a.appendChild(rt);
   const sv=svgEl('svg',{class:'t-spark',viewBox:'0 0 300 54',preserveAspectRatio:'none','aria-hidden':'true'});
-  const gid='tg'+i;const defs=svgEl('defs',{});const pat=svgEl('pattern',{id:gid,width:4,height:4,patternUnits:'userSpaceOnUse'});pat.appendChild(svgEl('circle',{cx:2,cy:2,r:.8,fill:'var(--fg)',opacity:.22}));defs.appendChild(pat);sv.appendChild(defs);
-  sv.appendChild(svgEl('path',{'data-k':'area',fill:'url(#'+gid+')'}));sv.appendChild(svgEl('path',{'data-k':'line',fill:'none',stroke:'var(--fg)','stroke-width':1.5,'vector-effect':'non-scaling-stroke'}));a.appendChild(sv);
+  const gid='tg'+i;const defs=svgEl('defs',{});const pat=svgEl('pattern',{id:gid,width:4,height:4,patternUnits:'userSpaceOnUse'});pat.appendChild(svgEl('circle',{cx:2,cy:2,r:.8,fill:colOf(t.name),opacity:.55}));defs.appendChild(pat);sv.appendChild(defs);
+  sv.appendChild(svgEl('path',{'data-k':'area',fill:'url(#'+gid+')'}));sv.appendChild(svgEl('path',{'data-k':'line',fill:'none',stroke:colOf(t.name),'stroke-width':1.6,'vector-effect':'non-scaling-stroke'}));a.appendChild(sv);
   const m=el('div','t-meta');[['latency','rtt'],['loss','loss'],['users','conns']].forEach(([l,k])=>{const d=el('div');d.append(el('span','lab',l),el('span','n',''));d.lastChild.dataset.k=k;m.appendChild(d)});a.appendChild(m);
   const w=el('div','t-wd');w.append(el('span','lab','24 h'),P.sparkCells(t.name));a.appendChild(w);
   const pr=el('div','t-ports');(t.ports||[]).slice(0,6).forEach(p=>pr.appendChild(el('span','pchip',p)));if((t.ports||[]).length>6)pr.appendChild(el('span','pchip','+'+(t.ports.length-6)));a.appendChild(pr);

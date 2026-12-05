@@ -569,7 +569,7 @@ function chart(){
   const vals=d.map(p=>mb(p[1]));const top=Math.max(1,Math.ceil(Math.max(...vals)/5)*5);
   const X=t=>L+Math.max(0,Math.min(1,(t-from)/(h*3600)))*(W-L-4),Y=v=>T+(1-v/top)*(H-T-B);
   // a dot field: one column every 8 px, lit up to that moment's speed and fading toward the floor; the last quarter
-  // is brighter so "now" reads first
+  // in blue so "now" reads first
   const CW=8,RH=7,y0=Y(0),x0=L+4,xa=x0+(W-4-x0)*0.75;
   let s=`<defs><pattern id="dg" x="${x0-CW/2}" y="${(y0-RH/2).toFixed(1)}" width="${CW}" height="${RH}" patternUnits="userSpaceOnUse"><circle cx="${CW/2}" cy="${RH/2}" r="1" class="dgrid"/></pattern></defs>`;
   s+=`<rect x="${x0-CW/2}" y="${T}" width="${W-x0}" height="${(y0-T+RH/2).toFixed(1)}" fill="url(#dg)"/>`;
@@ -580,8 +580,8 @@ function chart(){
     let v=-1;d.forEach((p,i)=>{const px=X(p[0]);if(px>=x-CW/2&&px<x+CW/2)v=Math.max(v,vals[i])});
     if(v<0){const j=d.findIndex(p=>X(p[0])>=x);if(j>0&&d[j][0]-d[j-1][0]<=2*S.tp.step){const a=X(d[j-1][0]),b=X(d[j][0]);v=vals[j-1]+(vals[j]-vals[j-1])*(b>a?(x-a)/(b-a):0)}}
     if(v<=0)continue;
-    const k=Math.max(1,Math.round((y0-Y(v))/RH)),top1=x>=xa?1:.55;
-    for(let i=0;i<=k;i++)s+=`<circle cx="${x}" cy="${(y0-i*RH).toFixed(1)}" r="1.8" fill="var(--fg)" opacity="${(top1*(.14+.86*i/k)).toFixed(2)}"/>`;
+    const k=Math.max(1,Math.round((y0-Y(v))/RH)),c=x>=xa?'var(--blue)':'var(--fg)';
+    for(let i=0;i<=k;i++)s+=`<circle cx="${x}" cy="${(y0-i*RH).toFixed(1)}" r="1.8" fill="${c}" opacity="${(.14+.86*i/k).toFixed(2)}"/>`;
   }
   const avg=vals.reduce((a,b)=>a+b,0)/n,lx=X(d[n-1][0]),ly=Y(vals[n-1]);
   s+=`<line x1="${L}" x2="${W}" y1="${Y(avg).toFixed(1)}" y2="${Y(avg).toFixed(1)}" class="ref"/><text x="${L}" y="${(Y(avg)-6).toFixed(1)}" class="rl">avg ${avg.toFixed(1)} MB/s</text>`;
@@ -721,12 +721,12 @@ function drawHist(d){
   const top=Math.max(1,Math.ceil(Math.max(...dn,...up)/5)*5),rt=Math.max(10,Math.max(...r)*1.2);
   const X=i=>L+i*(W-L-4)/(n-1),Y=x=>T+(1-x/top)*(H-T-B),YR=x=>T+(1-x/rt)*(H-T-B),path=(v,f)=>v.map((x,i)=>(i?'L':'M')+X(i).toFixed(1)+' '+f(x).toFixed(1)).join('');
   let s='';for(let k=0;k<=4;k++){const y=top*k/4;s+=`<line x1="${L}" x2="${W}" y1="${Y(y).toFixed(1)}" y2="${Y(y).toFixed(1)}" class="gl"/><text x="0" y="${(Y(y)+3.5).toFixed(1)}">${y.toFixed(y<10?1:0)}</text>`}
-  // one ink: download bright with a soft fill, upload grey, latency dashed
-  s+=`<defs><linearGradient id="dgf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--fg)" stop-opacity=".14"/><stop offset="1" stop-color="var(--fg)" stop-opacity="0"/></linearGradient></defs>`;
+  // download green with a soft fill, upload blue, latency violet dashed
+  s+=`<defs><linearGradient id="dgf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--green)" stop-opacity=".22"/><stop offset="1" stop-color="var(--green)" stop-opacity="0"/></linearGradient></defs>`;
   s+=`<path d="${path(dn,Y)}L${X(n-1).toFixed(1)} ${Y(0).toFixed(1)}L${X(0).toFixed(1)} ${Y(0).toFixed(1)}Z" fill="url(#dgf)"/>`;
-  s+=`<path d="${path(r,YR)}" fill="none" stroke="var(--dim)" stroke-width="1.2" stroke-dasharray="2 4"/>`;
-  if(up.length)s+=`<path d="${path(up,Y)}" fill="none" stroke="var(--mut)" stroke-width="1.4" opacity=".7"/>`;
-  s+=`<path d="${path(dn,Y)}" fill="none" stroke="var(--fg)" stroke-width="1.8" stroke-linejoin="round"/>`;
+  s+=`<path d="${path(r,YR)}" fill="none" stroke="var(--violet)" stroke-width="1.2" stroke-dasharray="3 3" opacity=".8"/>`;
+  if(up.length)s+=`<path d="${path(up,Y)}" fill="none" stroke="var(--blue)" stroke-width="1.6"/>`;
+  s+=`<path d="${path(dn,Y)}" fill="none" stroke="var(--green)" stroke-width="2" stroke-linejoin="round"/>`;
   s+=`<text x="${L}" y="${H-4}">${fmtDur(ts[n-1]-ts[0])} ago</text><text x="${W}" y="${H-4}" text-anchor="end">MB/s · latency max ${Math.max(...r).toFixed(0)} ms</text>`;
   svg.innerHTML=s;
   $('#dLegend').textContent=real?'— download · — upload · - - latency':'— pacing rate (update this tunnel for real traffic) · - - latency';

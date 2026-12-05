@@ -1205,15 +1205,12 @@ dialog#dlg.nt{width:min(720px,calc(100vw - 32px))}
   #dSet>.ogrp{break-inside:avoid;margin:0 0 16px}
   .dset{margin-top:32px}
 }
-/* tunnel tiles in one ink: the state lives in the pill, so the tile's own text, sparkline and edge stay neutral;
+/* tunnel tiles: the state lives in the pill, so the tile's text stays neutral (it took the pill's color before);
    a tunnel that is not moving traffic drops the empty graph and figures instead of showing a void */
 .tile.p-up,.tile.p-slow,.tile.p-down,.tile.p-off{color:var(--fg);background:var(--card)}
 .tile.p-up:hover,.tile.p-slow:hover,.tile.p-down:hover,.tile.p-off:hover{background:var(--hov2)}
-.tile:before{display:none}
 .tile{box-shadow:inset 0 0 0 1px rgba(var(--hi),.05)}
 .tile.p-down .t-spark,.tile.p-off .t-spark,.tile.p-down .t-meta,.tile.p-off .t-meta{display:none}
-.tile .t-line.on{background:repeating-linear-gradient(90deg,rgba(var(--hi),.28) 0 4px,transparent 4px 8px)}
-.tile .t-line.on b{background:var(--fg);box-shadow:0 0 8px rgba(var(--hi),.6)}
 .tile .t-rate .lab{color:var(--mut)}
 /* overview (desktop): the map runs across the top, then the live speed beside the exit servers and this server,
    then every tunnel; rows end level, no column runs on alone */
@@ -1250,24 +1247,14 @@ dialog#dlg.nt{width:min(720px,calc(100vw - 32px))}
   .sb-host,.sb-row{margin-left:6px}
   .sb-row{border-top-color:rgba(var(--hi),.07)}
 }
-/* dialogs in one ink: the card surface and edge, every choice outlined (the picked one brighter), progress in white */
+/* dialogs: the card surface and edge, every choice outlined (the picked one brighter) */
 dialog#dlg{border-radius:24px;padding:26px;background:linear-gradient(180deg,rgba(var(--hi),.03),rgba(var(--hi),0) 140px),var(--card);box-shadow:inset 0 0 0 1px rgba(var(--hi),.07),0 30px 80px -20px rgba(0,0,0,.6)}
 .nt-c{box-shadow:inset 0 0 0 1px rgba(var(--hi),.07)}
 .nt-c:hover{box-shadow:inset 0 0 0 1px rgba(var(--hi),.14)}
 .nt-c.on{background:var(--sec);box-shadow:inset 0 0 0 1px rgba(var(--hi),.32)}
 .nt-ci{background:var(--well)}.nt-c.on .nt-ci{color:var(--fg)}
-.nt-s.ok i{background:rgba(var(--hi),.1);color:var(--fg)}
-.nt-rail .t-line.on,.nt-route .t-line.on{background:repeating-linear-gradient(90deg,rgba(var(--hi),.3) 0 4px,transparent 4px 8px)}
-.nt-rail .t-line.on b,.nt-route .t-line.on b{background:var(--fg);box-shadow:0 0 8px rgba(var(--hi),.6)}
 .nt-v{min-height:180px}
-/* a running job: a neutral badge with a white pulse; the progress line runs edge to edge of the dialog */
-.p-run{background:rgba(var(--hi),.08);color:var(--fg)}.p-run i{background:var(--fg);animation:blink 1.4s infinite}
+/* the job's progress line runs edge to edge of the dialog */
 .jbar{margin:0 -26px 18px;background:rgba(var(--hi),.06)}
-.jbar.run i{background:var(--fg)}.jbar.ok i{background:rgba(var(--hi),.5)}
-/* carrier test and auto tune in one ink: the carrier in use is white and boxed, kinds are grey text, done steps grey */
-.jc-p.ok i{background:rgba(var(--hi),.1);color:var(--fg)}
-.jc-row.win .jc-bar i.on,.tn-c.win .tn-mx i.on{background:var(--fg)}
+/* carrier test: the carrier in use gets an edge */
 .jc-row.win{box-shadow:inset 0 0 0 1px rgba(var(--hi),.12)}
-.jc-row.win .jc-rank,.tn-c.win .tn-v,.tn-c.win .tn-s{color:var(--fg)}
-.jc-pick{color:var(--fg)}.jc-pick:before{background:var(--fg)}
-.jc-kind.k-c,.jc-kind.k-r{color:var(--dim)}
