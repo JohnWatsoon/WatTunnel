@@ -97,6 +97,13 @@ func bondAddReverse(n, c string, say func(string)) error {
 	}
 	say("The exit server takes it. Opening the leg on this side ...")
 	p2FWOpen(ps + "/tcp")
+	// ws, wss, h2, h2c and grpc dial a URL path, and the exit server uses its own: a tunnel switched to a carrier
+	// without one (udp hop) had no path line, so this side listened on /wat and every handshake missed (field, 4.5.1)
+	if c != "tcp" && c != "tls" && Cfg(n, "path") == "" {
+		if p := tokPath(n); p != "" {
+			SetValue(n, "path", p)
+		}
+	}
 	SetValue(n, "listen-"+leg, "\":"+ps+"\"")
 	SetValue(n, "carrier", cr+"+"+leg)
 	if err := bondRestart(n); err != nil {
@@ -858,4 +865,15 @@ func bondPaths(w io.Writer, ti *tunnelInfo) {
 			parseF(c.RTT), parseF(c.Loss)*100, parseF(c.Share)*100)
 	}
 	fmt.Fprintln(w)
+}
+
+// tokPath is the exit server's URL path as the tunnel's tokens carry it ("" = the shared default /wat).
+func tokPath(n string) string {
+	if t, err := readAutoTok(n); err == nil && t.Path != "" {
+		return t.Path
+	}
+	if t, err := readTokFile(n); err == nil {
+		return t.Path
+	}
+	return ""
 }

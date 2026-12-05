@@ -479,7 +479,7 @@ dialog#dlg[open]::backdrop{background:rgba(var(--lo),.55);backdrop-filter:blur(1
 .og-t+.btn.arow{border-top:0}
 .btn.arow>svg{grid-row:1/3;color:var(--mut)}
 .ar-c{grid-column:3;grid-row:1/3;width:7px;height:7px;border-right:1.5px solid var(--dim);border-bottom:1.5px solid var(--dim);transform:rotate(-45deg);margin-right:4px}
-.ar-n{grid-column:2;font:500 13.5px var(--sans)}.ar-d{grid-column:2;font:400 12.5px/1.4 var(--sans);color:var(--mut)}
+.ar-n{grid-column:2;font:500 13.5px var(--sans)}.ar-d{grid-column:2;font:400 12.5px/1.4 var(--sans);color:var(--mut);white-space:normal;text-align:left}
 .btn.arow:hover{background:none}.btn.arow:hover .ar-n{color:var(--green)}.btn.arow:hover .ar-c{border-color:var(--fg)}
 .btn.arow.bad .ar-n,.btn.arow.bad>svg{color:var(--down-fg)}.btn.arow.bad:hover .ar-n{color:var(--down-fg)}
 
@@ -881,7 +881,7 @@ td.ta .btn{margin-left:4px;--h:30px}
 .tag{font:500 11px var(--sans);color:var(--blue);background:rgba(91,147,255,.12);padding:2px 8px;border-radius:999px}
 .ochips{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(max-content,1fr);gap:2px;padding:3px;background:var(--card);border-radius:12px;overflow-x:auto;scrollbar-width:none}
 .ochips::-webkit-scrollbar{display:none}
-.ochips:not(.tiles):not(:has(>:nth-child(4))){justify-self:start;grid-auto-columns:minmax(88px,max-content)}
+.ochips:not(.tiles):not(.qbar):not(:has(>:nth-child(4))){justify-self:start;grid-auto-columns:minmax(88px,max-content)}
 .och{height:32px;padding:0 12px;border-radius:9px;border:0;background:transparent;color:var(--mut);font:400 12.5px var(--sans);cursor:pointer;white-space:nowrap;transition:background .2s,color .2s,box-shadow .2s}
 .och:hover{background:var(--hov);color:var(--fg)}
 .och.on{color:var(--fg);background:var(--well);box-shadow:inset 0 0 0 1px var(--green)}
@@ -1151,7 +1151,8 @@ dialog#dlg.nt{width:min(720px,calc(100vw - 32px))}
 }
 
 /* bonding in the drawer: mode as a segmented control, one stacked bar of who carries what, legs as a legend */
-.bondg{grid-column:1/-1;gap:12px}
+.bondg{grid-column:1/-1;gap:12px;padding:4px 14px 14px}
+.bondg .bd-hd>.og-t{padding-bottom:0}
 .bd-hd{display:flex;justify-content:space-between;align-items:baseline}
 .bmodes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;padding:3px;background:var(--card);border-radius:12px}
 .bmode{border:0;background:none;color:var(--mut);font:inherit;font-size:13px;padding:8px 6px;border-radius:9px;cursor:pointer;white-space:nowrap;transition:background .2s,color .2s}
@@ -1314,9 +1315,12 @@ dialog#dlg{border-radius:24px;padding:26px;background:linear-gradient(180deg,rgb
   #dPorts.pgrid{grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
   #dInfo{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
   #dInfo .kv{flex-direction:column;align-items:flex-start;gap:6px;border:0;background:var(--well);border-radius:12px;padding:12px 14px}
-  #dActs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
-  #dActs>.qbar,#dActs>.ofold{grid-column:1/-1}
-  #dActs>.ogrp{margin-top:0}
+  /* groups share one row whatever their count (an exit server has two); the quick bar, Bonding and More span it.
+     A 3-column grid left holes around the full-width Bonding block (owner report 2026-12-05). */
+  #dActs{display:flex;flex-flow:row wrap;gap:12px;align-items:stretch}
+  #dActs>.ogrp{flex:1 1 260px;min-width:0;margin-top:0}
+  #dActs>.qbar,#dActs>.bondg,#dActs>.ofold{flex-basis:100%;margin:0}
+  #dActs>.bondg{order:1}#dActs>.ofold{order:2}
 }
 /* the dialog's top edge stays put while its content grows or shrinks (the next step, an error line, the job board).
    Centred, every height change moved the whole dialog up or down, which read as a jump (owner report 2026-12-05). */

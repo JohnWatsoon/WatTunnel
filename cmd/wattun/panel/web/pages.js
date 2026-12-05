@@ -642,7 +642,7 @@ const BOND_MODES=[['balanced','Balanced','spreads traffic by each leg\'s capacit
 function bondPic(m){const g=el('span','bpic');[0,1,2].forEach(i=>{const r=el('span','bp-l');for(let j=0;j<5;j++){const d=el('i');
     const on=m==='balanced'?j<(i===0?5:i===1?3:2):m==='replicate'?true:i===0;if(on)d.className=m==='adaptive'&&i===0?'on g':'on';r.appendChild(d)}g.appendChild(r)});return g}
 async function bondBlock(a,name){
-  const g=el('div','agrp bondg');const hd=el('div','bd-hd');hd.append(el('div','lab','Bonding'),el('span','lab bd-sum n',''));g.appendChild(hd);a.appendChild(g);
+  const g=el('div','agrp bondg');const hd=el('div','bd-hd');hd.append(el('div','og-t','Bonding'),el('span','lab bd-sum n',''));g.appendChild(hd);a.appendChild(g);
   const seg=el('div','bmodes');seg.setAttribute('role','radiogroup');seg.setAttribute('aria-label','Bond mode');const desc=el('div','bm-d');const share=el('div','bshare');const legs=el('div','legs');const foot=el('div','bd-foot');g.append(seg,desc,share,legs,foot);
   const r=await api('tunnels/'+enc(name)+'/paths').catch(()=>null);if(!r||!r.ok||S.drawer!==name)return;
   const mode=r.j.mode||'balanced';

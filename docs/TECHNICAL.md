@@ -944,7 +944,9 @@ Adding one by hand is not needed (4.5.1). On a paired entry tunnel, the Bonding 
 manager), the panel's tunnel drawer row **Add a reverse leg**, or `wattun bond-add-rev NAME tls` does both ends: it
 picks a random free port here, changes the exit server through the pairing (`carrier += tls-rev`,
 `peer-tls-rev: <this server's public IP>:<port>`), opens the port in the firewall, writes `listen-tls-rev` and the
-carrier here and restarts. When the new leg is not alive within 60 s, both servers are put back as they were (the
+carrier here and restarts. A ws, wss, h2, h2c or grpc leg also writes the exit server's `path` here when this
+side has none (4.5.2: a tunnel switched to udp hop had none, so the exit server's handshakes went to `/wat` and
+missed). When the new leg is not alive within 60 s, both servers are put back as they were (the
 usual cause: a firewall in front of this server, or a path that blocks that direction). `wattun bond-del-rev NAME
 tls-rev`, the Bonding screen's Remove, or the panel's Remove on the leg's row takes one out on both ends. Both ends
 need 4.1.2 or newer; the command checks the exit server's version first. The carrier test board and `wattun

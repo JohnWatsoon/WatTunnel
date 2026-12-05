@@ -1,19 +1,20 @@
 package mgr
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-// A reverse leg that never comes up puts both servers back: the exit server gets its old carrier and loses the
-// peer key, this side loses the listen key and the leg (4.5.1).
-func TestBondAddReverseRollsBack(t *testing.T) {
+// bondRevSetup: a paired entry tunnel "ir" on carrier CAR whose exit server takes every change, and a reverse leg
+// that never comes up (the wait is 10 ms), so bondAddReverse always rolls back.
+func bondRevSetup(t *testing.T, car string) (string, *scriptClient, *int) {
 	dir := scepterCarrierTestConf(t)
-	writeTestYml(t, dir, "ir", "mode: client\ncarrier: tls\npeer: 198.51.100.7:8443\npairing: true\n")
+	writeTestYml(t, dir, "ir", "mode: client\ncarrier: "+car+"\npeer: 198.51.100.7:8443\npairing: true\n")
 	doc := ScepterResult{Code: scepterCodeOK, Params: map[string]any{"v": float64(1), "ver": "4.5.0", "state_seq": float64(3),
-		"tunnels": []any{map[string]any{"name": "ir", "carrier": "tls", "state": "active", "health": "ok"}}}}
+		"tunnels": []any{map[string]any{"name": "ir", "carrier": car, "state": "active", "health": "ok"}}}}
 	ok := ScepterResult{Code: scepterCodeOK, Params: map[string]any{}}
 	cl := &scriptClient{byCmd: map[string][]scriptAns{
 		"state.get":   {{r: doc}, {r: doc}, {r: doc}},
@@ -36,7 +37,13 @@ func TestBondAddReverseRollsBack(t *testing.T) {
 	twinMu.Lock()
 	twins["ir"] = "ir"
 	twinMu.Unlock()
+	return dir, cl, &restarts
+}
 
+// A reverse leg that never comes up puts both servers back: the exit server gets its old carrier and loses the
+// peer key, this side loses the listen key and the leg (4.5.1).
+func TestBondAddReverseRollsBack(t *testing.T) {
+	dir, cl, restarts := bondRevSetup(t, "tls")
 	err := bondAddReverse("ir", "tls", func(string) {})
 	if err == nil || !strings.Contains(err.Error(), "Both servers are put back") {
 		t.Fatalf("err = %v", err)
@@ -56,7 +63,18 @@ func TestBondAddReverseRollsBack(t *testing.T) {
 	if !strings.Contains(y, "carrier: tls\n") || strings.Contains(y, "listen-tls-rev") || strings.Contains(y, "tls-rev") {
 		t.Errorf("this side not put back:\n%s", y)
 	}
-	if restarts != 2 {
-		t.Errorf("restarts = %d, want 2 (with the leg, then back)", restarts)
+	if *restarts != 2 {
+		t.Errorf("restarts = %d, want 2 (with the leg, then back)", *restarts)
+	}
+}
+
+// A ws leg on a tunnel with no path line (switched to udp hop) takes the exit server's path from the plan token:
+// the exit server dials that path, and this side listened on /wat (field, 4.5.1).
+func TestBondAddReverseTakesPath(t *testing.T) {
+	dir, _, _ := bondRevSetup(t, "udp")
+	os.WriteFile(filepath.Join(dir, "ir.auto"), []byte(MakeToken("auto", "198.51.100.7", "k", "/api/x", "", "", "", "", "d=udp:8443")+"\n"), 0o600)
+	bondAddReverse("ir", "ws", func(string) {})
+	if y := mustRead(filepath.Join(dir, "ir.yml")); !strings.Contains(y, "path: /api/x") {
+		t.Errorf("no exit server path:\n%s", y)
 	}
 }
