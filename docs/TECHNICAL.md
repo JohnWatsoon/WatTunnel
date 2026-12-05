@@ -445,7 +445,8 @@ Manager-created tunnels pick verified-free random high ports (`10000..32767`, be
 outside the metrics/probe bands `18990..18999` and `19700..20999`) instead of squatting common ports (`80`, `443`,
 `8080`, `8443`, `4443`, `123`), unless you pass `--listen` explicitly or enable Cloudflare CDN (`--cdn-domain`).
 
-**Windows (2.5.0).** Releases include `wattun-windows-amd64.exe`, the engine alone (no installer, no manager): run it
+**Windows (2.5.0).** Releases up to 4.5.0 include `wattun-windows-amd64.exe`; from 4.5.1 on releases are Linux-only,
+and `sh build.sh windows` builds it from source. It is the engine alone (no installer, no manager): run it
 with `-config FILE` or flags, as a client or a server. Every carrier but ICMP works; `icmp` needs a Linux raw socket
 and fails at start. `tcp-cc` is ignored (BBR is set only on Linux). Use Windows paths in the config file.
 

@@ -1,9 +1,9 @@
 #!/bin/sh
-# Reproducible WatTunnel build: static linux/amd64 and linux/arm64 binaries, and windows/amd64 (wattun-windows-amd64.exe,
-# no ICMP), in dist/ with a .sha256 next to each.
-# Also builds the wprobe path prober as wattun-wprobe-linux-{amd64,arm64} and wattun-wprobe-windows-amd64.exe.
+# Reproducible WatTunnel build: static linux/amd64 and linux/arm64 binaries in dist/ with a .sha256 next to each.
+# `windows` builds wattun-windows-amd64.exe (no ICMP) on request only: releases are Linux-only since 4.5.1.
+# Also builds the wprobe path prober as wattun-wprobe-linux-{amd64,arm64} (and -windows-amd64.exe with `windows`).
 # install.sh and wattun-manager ship in dist/ too, so the signed SHA256SUMS covers the scripts that run as root.
-# Usage: build.sh [amd64|arm64|windows ...]   (default: all three)
+# Usage: build.sh [amd64|arm64|windows ...]   (default: amd64 arm64)
 # Go: `go` on PATH (or $GO).
 # Prints one line per binary and "BUILD_OK <version>" at the end, or "BUILD_FAIL <step>".
 set -eu
@@ -13,7 +13,7 @@ GO=${GO:-$(command -v go || true)}
 [ -n "$GO" ] || { echo "BUILD_FAIL no-go (install Go 1.26+)"; exit 1; }
 VER=$(sed -n 's/^const Version = "\([0-9A-Za-z.+-]*\)".*/\1/p' wat/version.go)
 [ -n "$VER" ] || { echo "BUILD_FAIL version (wat/version.go)"; exit 1; }
-ARCHES=${*:-"amd64 arm64 windows"}
+ARCHES=${*:-"amd64 arm64"}
 export CGO_ENABLED=0
 mkdir -p dist
 rm -f dist/wattun-* dist/install.sh dist/SHA256SUMS dist/SHA256SUMS.sig
