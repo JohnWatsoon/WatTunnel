@@ -855,7 +855,7 @@ if [ "${#WARNINGS[@]}" -gt 0 ] || [ "$PREV_WARN" = 1 ]; then echo; fi
 # An update restarts a running panel so it serves the new binary; it never turns the panel on or off.
 if systemctl is-active -q wattun-panel 2>/dev/null; then systemctl restart wattun-panel >/dev/null 2>&1 || true; fi
 # Non-interactive installs turn it on only when asked (WAT_PANEL=1); the interactive Iran wizard asks below.
-if [ "${WAT_PANEL:-0}" = 1 ] && ! [ -f "$CONF/panel.conf" ]; then "$BIN" panel on || warn "Web panel could not start (wattun panel on)."; echo; fi
+if [ "${WAT_PANEL:-0}" = 1 ] && ! [ -f "$CONF/panel.conf" ]; then "$BIN" panel on ${WAT_PANEL_DOMAIN:+--domain "$WAT_PANEL_DOMAIN"} || warn "Web panel could not start (wattun panel on)."; echo; fi
 
 # ---- coming from before 3.6.0: what is new, and the one step left on each side ----
 # Since 4.0.0 a tunnel made before 3.5 links its Kharej by itself once both ends run the new build (the engine

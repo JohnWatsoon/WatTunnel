@@ -34,7 +34,14 @@ func panelCmd(args []string) int {
 	}
 	switch sub {
 	case "on":
-		return b2i(panelEnable())
+		dom := ""
+		if len(args) > 2 && args[1] == "--domain" {
+			dom = strings.ToLower(strings.TrimSpace(args[2]))
+			if !panelDomainOK(dom) {
+				return 2
+			}
+		}
+		return b2i(panelEnable(dom))
 	case "off":
 		return b2i(panelDisable(len(args) > 1 && args[1] == "--forget"))
 	case "url", "status", "":
@@ -46,7 +53,7 @@ func panelCmd(args []string) int {
 	case "2fa-reset":
 		return b2i(panel2FAReset())
 	default:
-		fmt.Fprintln(Stderr, "usage: wattun panel on | off [--forget] | url | status | reset | 2fa | 2fa-reset")
+		fmt.Fprintln(Stderr, "usage: wattun panel on [--domain NAME] | off [--forget] | url | status | reset | 2fa | 2fa-reset")
 		return 2
 	}
 }
@@ -79,7 +86,7 @@ func panelPickPort() int {
 
 // panelEnable writes the config on first use (random port, secret path, username and password, printed once),
 // makes the certificate, writes and starts the unit, opens the port. Running it again keeps the credentials.
-func panelEnable() bool {
+func panelEnable(domain string) bool {
 	cfg, err := panel.LoadConfig(panelConf())
 	pass := ""
 	if err != nil {
@@ -109,6 +116,14 @@ func panelEnable() bool {
 	if err := panel.EnsureCert(cfg.CertFile, cfg.KeyFile, panelIPs()); err != nil {
 		Err("Could not make the certificate: " + err.Error())
 		return false
+	}
+	if pass != "" { // first time: the address, then a real certificate for it before the credentials are shown
+		if domain == "" && IsTTY && !NonInteractive && Confirm("Reach the panel by a domain name instead of this server's IP?", false) {
+			if AskOK("Domain (its A record must point at "+orStr(publicIP(), "this server")+")", "", panelDomainOK) {
+				domain = strings.ToLower(ReplyV)
+			}
+		}
+		panelFirstCert(cfg, domain)
 	}
 	ud := unitDir()
 	_ = os.MkdirAll(ud, 0o755)
@@ -176,6 +191,9 @@ func firstIP(l []net.IP) net.IP {
 
 func panelURL(cfg *panel.Config) string {
 	host := orStr(publicIP(), "SERVER-IP")
+	if cfg.ACMEName != "" && net.ParseIP(cfg.ACMEName) == nil {
+		host = cfg.ACMEName
+	}
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}
@@ -198,7 +216,7 @@ func panelPrint(cfg *panel.Config, pass string) {
 		twofa = "on"
 	}
 	fmt.Fprintf(Stdout, "  %s2FA%s       %s\n", GRY, RST, twofa)
-	if fp := panel.CertFingerprint(cfg.CertFile); fp != "" {
+	if fp := panel.CertFingerprint(cfg.CertFile); fp != "" && cfg.CertKind != "acme" {
 		fmt.Fprintf(Stdout, "  %sCertificate SHA-256%s\n  %s\n", GRY, RST, fp)
 		Hint("The browser warns once (the certificate is made on this server). Check its SHA-256 matches the one above.")
 	}
@@ -348,7 +366,7 @@ func panelMenu() {
 		ClearScreen()
 		switch items[i].Key {
 		case "n":
-			panelEnable()
+			panelEnable("")
 		case "u":
 			panelShow(true)
 		case "2":
@@ -367,3 +385,55 @@ func panelMenu() {
 
 // PanelUnit is the panel's systemd unit name (the panel restarts itself after a certificate change).
 func PanelUnit() string { return panelUnit() }
+
+// panelDomainOK: a host name whose address is this server's public IP (when that is known), so Let's Encrypt can
+// check it. It prints why not.
+func panelDomainOK(d string) bool {
+	d = strings.ToLower(strings.TrimSpace(d))
+	if net.ParseIP(d) != nil || !strings.Contains(d, ".") || strings.Trim(d, "abcdefghijklmnopqrstuvwxyz0123456789.-") != "" {
+		Err("Give a domain name like panel.example.com (an IP needs no domain: answer no above).")
+		return false
+	}
+	ip := publicIP()
+	if ip == "" {
+		return true
+	}
+	addrs, err := panelLookup(d)
+	if err != nil {
+		Err(d + " does not resolve yet (" + err.Error() + "). Add an A record for it pointing at " + ip + ".")
+		return false
+	}
+	for _, a := range addrs {
+		if a == ip {
+			return true
+		}
+	}
+	Err(d + " points at " + strings.Join(addrs, ", ") + ", not this server (" + ip + "). Fix its A record (behind Cloudflare: DNS only, grey cloud).")
+	return false
+}
+
+var panelLookup = net.LookupHost
+
+// panelFirstCert asks Let's Encrypt for DOMAIN, or this server's public IP when it is empty. When that fails the
+// self-signed certificate stays and the panel asks again by itself every 6 hours (acme-auto); a domain is kept
+// in acme-name so the retry and the printed address use it.
+func panelFirstCert(cfg *panel.Config, domain string) {
+	name := domain
+	if name == "" {
+		name = publicIP()
+		if ip := net.ParseIP(name); ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+			return // no public IP known: the self-signed certificate it is, the panel retries later
+		}
+	}
+	Hint("Getting a Let's Encrypt certificate for " + name + " (needs port 80 or 443 reachable for a few seconds) ...")
+	if err := panel.IssueACME(cfg, name, func(f string, a ...any) { Hint(fmt.Sprintf(f, a...)) }); err != nil {
+		Warn("No certificate yet: " + err.Error())
+		Hint("The panel starts with its own certificate and asks Let's Encrypt again by itself every 6 hours.")
+		if domain != "" {
+			cfg.ACMEName = domain
+			_ = cfg.Save()
+		}
+		return
+	}
+	Ok("Certificate for " + name + " is in place.")
+}

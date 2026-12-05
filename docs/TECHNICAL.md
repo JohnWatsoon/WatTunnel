@@ -3700,7 +3700,8 @@ never re-implements a manager action: each one calls the manager's Go functions,
 or a scepter command, so a panel login can never do more than the pairing's capability tier on the exit server allows.
 
 It is optional. The installer's entry server wizard asks `Turn on the web panel ...? [Y/n]` (Enter = yes) on a fresh
-install; non-interactive installs turn it on only with `WAT_PANEL=1`. An update never turns it on or off; it
+install; non-interactive installs turn it on only with `WAT_PANEL=1` (add `WAT_PANEL_DOMAIN=panel.example.com` for a
+domain). An update never turns it on or off; it
 restarts a running panel so it serves the new binary. Uninstall removes the unit and its data.
 
 ### Commands
@@ -3733,6 +3734,14 @@ through to the binary.
 | `wattun-panel.service` | Runs `wattun -panel /etc/wattun/panel.conf`, `Restart=always`. |
 
 ### TLS
+
+**Domain or IP (4.5.2).** The first `wattun panel on` asks whether to reach the panel by a domain name instead of
+this server's IP. A domain must already resolve to this server's public IP (behind Cloudflare: DNS only); the
+answer is checked before anything is written. Then, before the address and the password are printed, it asks
+Let's Encrypt for a certificate for the domain, or for the IP when there is none, so the printed address opens
+without a warning. When that fails (port 80 and 443 both blocked, CA not reachable) the panel starts on its
+self-signed certificate and retries by itself every 6 hours, for the domain when one was given (kept as
+`acme-name`). Unattended: `wattun panel on --domain panel.example.com`.
 
 The panel starts on its own self-signed certificate and, since 4.5.1, asks Let's Encrypt for a certificate for the
 server's public IP by itself: a minute after start, then every 6 hours until one is issued (the ACME row below; an

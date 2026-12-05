@@ -693,7 +693,7 @@ async function changeCarrier(name){
   const r=await api('tunnels/'+enc(name)+'/carriers').catch(()=>null);
   if(!r||!r.ok||!r.j.rows.length)return retest(name); // nothing saved to pick from yet: the test is the only way
   const body=el('div');info('Change the carrier of '+name,body);
-  body.appendChild(el('p','note','From the test of '+when(r.j.at)+'. Tick one to switch, or several of one kind to bond them. Test again if the route changed since.'));
+  body.appendChild(el('p','note','From the test of '+when(r.j.at)+'. Tick one to switch, or several to bond them. Test again if the route changed since.'));
   carrierView(body,'')(['TUNNEL='+name,'ATPRESET='+(r.j.preset||'')].concat(r.j.rows.map(x=>'ATROW='+x),(r.j.use||[]).map(x=>'ATPICK='+x)),'done');
   body.appendChild(btn('Test again','sec',()=>retest(name))); // the same dialog turns into the test form
 }

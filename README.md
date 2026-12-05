@@ -209,13 +209,14 @@ The installer asks `Turn on the web panel ...? [Y/n]` when you pick the entry se
 existing server:
 
 ```bash
-wattun panel on        # prints the address, user and password (shown once) and a QR code
+wattun panel on        # asks domain or IP, gets the certificate, prints the address, user and password (shown once)
 wattun panel 2fa       # optional: authenticator app 2FA from the console (or in the panel's Settings)
 wattun panel off       # stop it; --forget also deletes its address and password
 ```
 
-It listens on a random port behind a random secret path. It starts with its own certificate and then asks Let's
-Encrypt for one for the server's IP by itself, retrying every 6 hours and renewing it; until that works (entry
+It listens on a random port behind a random secret path. The first `panel on` asks whether to use a domain or the
+server's IP and gets a Let's Encrypt certificate for it before it prints the address. If that fails it starts with its
+own certificate and asks Let's Encrypt again by itself, retrying every 6 hours and renewing it; until that works (entry
 servers often cannot reach a CA) the browser warns once: compare the fingerprint the console printed. Anything outside the
 secret path looks like a default nginx 404, and 5 wrong passwords ban the address for 15 minutes.
 Authenticator-app 2FA with 10 one-time recovery codes is in the panel's Settings.

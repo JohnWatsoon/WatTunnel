@@ -551,7 +551,11 @@ func (s *Server) schedule(ctx context.Context) {
 		// minute after start and then every 6 hours until one is issued; the renewal above keeps it. Choosing
 		// the self-signed certificate in Settings turns this off (acme-auto: off).
 		if cfg.CertKind == "self" && cfg.ACMEAuto && now.Sub(time.Unix(st.ACME, 0)) >= 6*time.Hour {
-			if ip := net.ParseIP(s.be.Host().IP); ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() {
+			if cfg.ACMEName != "" { // the domain picked at `panel on` whose certificate did not come through yet
+				st.ACME = now.Unix()
+				save()
+				s.startACME("auto", cfg.ACMEName)
+			} else if ip := net.ParseIP(s.be.Host().IP); ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() {
 				st.ACME = now.Unix()
 				save()
 				s.startACME("auto", ip.String())

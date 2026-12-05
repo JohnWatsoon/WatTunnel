@@ -429,3 +429,14 @@ func csrFor(name string) *x509.CertificateRequest {
 	}
 	return &x509.CertificateRequest{DNSNames: []string{name}}
 }
+
+// IssueACME is the console's way in (`wattun panel on`): a Let's Encrypt certificate for NAME, a domain or this
+// server's public IP, written into cfg and saved before the panel starts, so the address it prints is valid at once.
+func IssueACME(cfg *Config, name string, say func(string, ...any)) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	if err := useACME(ctx, cfg, name, say); err != nil {
+		return err
+	}
+	return cfg.Save()
+}
