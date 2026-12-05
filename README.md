@@ -238,7 +238,8 @@ forwards any TCP or UDP port between them. One static binary, no dependencies.
   shrink the payload while an ISP drops large packets but small ones pass (off by default, set per end, invisible
   to the other side), and `wattun mute NAME PATH` / `wattun unmute NAME PATH` to take one leg out of a bond or put
   it back without a restart. Mix a direct and a reverse leg in one bond (`carrier: tls+tls-rev`): on a paired tunnel, **Add a
-  reverse leg** in the Bonding screen or the panel (or `wattun bond-add-rev NAME tls`) sets up both servers. Pick
+  reverse leg** in the Bonding screen or the panel (or `wattun bond-add-rev NAME tls`) sets up both servers, and the carrier test board
+  bonds tested direct and reverse rows together the same way. Pick
   `bond-mode: adaptive` to stay on the best leg and change it only after it has been clearly better for 5 minutes.
 - **Gets past filters:** fake-SNI desync, `udp-dns`, `udp-hop` (a new UDP source port every few packets, for routes that cut each flow after ~30 packets), `tcp-mimic`, connection rotation with `pool-rotate`, and `wattun matrix NAME` to
   try the combinations and apply the best. `wattun blackout NAME` turns the whole kit on.

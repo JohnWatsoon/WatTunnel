@@ -795,7 +795,7 @@ td.ta .btn{margin-left:4px;--h:30px}
   #app .main{padding-bottom:104px}
   .nav,.fab{position:fixed;bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:25;height:60px;isolation:isolate;
     background:linear-gradient(rgba(var(--hi),.07),rgba(var(--hi),.04)),rgba(18,18,22,.32);box-shadow:0 10px 30px rgba(0,0,0,.35),inset 0 0 14px -4px rgba(255,255,255,.45);animation:barIn .8s .2s var(--spring) both}
-  .nav{left:14px;right:88px;margin:0;flex-direction:row;gap:0;padding:6px;border-radius:30px}
+  .nav{left:14px;right:14px;margin:0;flex-direction:row;gap:0;padding:6px;border-radius:30px}
   .fab{right:14px;width:60px;border-radius:30px;color:var(--fg);transition:transform .4s var(--spring)}
   .fab:hover{transform:rotate(90deg)}
   .nav:after,.fab:after{content:"";position:absolute;inset:0;z-index:-2;border-radius:inherit;pointer-events:none;

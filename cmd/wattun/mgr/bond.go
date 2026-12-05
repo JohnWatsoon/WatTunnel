@@ -56,10 +56,7 @@ func bondAddReverse(n, c string, say func(string)) error {
 	if slices.Contains(strings.Split(cr, "+"), leg) {
 		return fmt.Errorf("%s already has the leg %s", n, leg)
 	}
-	ip := cachedPublicIP()
-	if ip == "" {
-		ip = p2PublicIP()
-	}
+	ip := p2PublicIP() // not cachedPublicIP: its once-only cache would pin whatever answered first
 	if ip == "" {
 		return fmt.Errorf("this server's public address is not known yet (the exit server needs it to dial in); try again in a minute")
 	}

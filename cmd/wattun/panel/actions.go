@@ -695,7 +695,10 @@ var kharejCarriers = map[string]bool{"auto": true, "wss": true, "grpc": true, "t
 	"reverse-h2": true, "reverse-h2c": true, "reverse-udp": true}
 
 func (s *Server) apiNew(c *call) {
-	var in struct{ Where, Token, Map, Name, Via, Carrier, Test, Pick, Domain string }
+	var in struct {
+		Where, Token, Map, Name, Via, Carrier, Test, Pick, Domain string
+		Use                                                       []string // tested rows of the pairing test: no new test (4.5.1)
+	}
 	if c.json(&in) != nil {
 		c.fail(http.StatusBadRequest, "bad request")
 		return
@@ -713,6 +716,16 @@ func (s *Server) apiNew(c *call) {
 		c.fail(http.StatusBadRequest, "unknown test preset or pick")
 		return
 	}
+	if len(in.Use) > 8 || len(in.Use) > 0 && in.Carrier != "auto" {
+		c.fail(http.StatusBadRequest, "Tested carriers go with an automatic tunnel, up to 8.")
+		return
+	}
+	for _, l := range in.Use {
+		if !labelRe.MatchString(l) || strings.Contains(l, ",") {
+			c.fail(http.StatusBadRequest, "bad carrier label")
+			return
+		}
+	}
 	in.Domain = strings.ToLower(strings.TrimSpace(in.Domain))
 	if in.Domain != "" && (in.Carrier != "auto" || !domainRe.MatchString(in.Domain)) {
 		c.fail(http.StatusBadRequest, "Cloudflare domain: a name like cdn.example.com, for an auto tunnel.")
@@ -722,6 +735,9 @@ func (s *Server) apiNew(c *call) {
 		a := []string{"iran", "--token", tok, "--map", in.Map}
 		if in.Name != "" {
 			a = append(a, "--name", in.Name)
+		}
+		if len(in.Use) > 0 {
+			return append(a, "--use", strings.Join(in.Use, ","), "--yes")
 		}
 		if in.Test != "" {
 			a = append(a, "--test", in.Test)

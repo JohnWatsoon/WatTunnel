@@ -946,8 +946,11 @@ picks a random free port here, changes the exit server through the pairing (`car
 carrier here and restarts. When the new leg is not alive within 60 s, both servers are put back as they were (the
 usual cause: a firewall in front of this server, or a path that blocks that direction). `wattun bond-del-rev NAME
 tls-rev`, the Bonding screen's Remove, or the panel's Remove on the leg's row takes one out on both ends. Both ends
-need 4.1.2 or newer; the command checks the exit server's version first. The automatic carrier test still does not
-bond direct and reverse rows together on its own: it bonds the best rows of one side (see Auto mode).
+need 4.1.2 or newer; the command checks the exit server's version first. The carrier test board and `wattun
+auto-use NAME "LABEL,LABEL"` bond direct and reverse rows together on a paired tunnel (4.5.1): the direct rows are
+applied first, then each reverse row is added as a `-rev` leg the same way (tcp, tls, ws, wss, h2, h2c and grpc;
+icmp and udp reverse rows cannot sit next to direct ones). The automatic pick (`--pick bond`) still bonds the best
+rows of one side.
 
 ### Bond modes
 
@@ -3846,9 +3849,15 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   `WAT_AT_CTL`) polls it every 0.5 s during a probe and between probes. A skip counts only for the label it names.
   An ended re-test switches nothing: pick from the table. An ended new tunnel is created on the best carrier
   measured so far, and the table lets you switch. When the test is done you can tick one
-  row to switch to it, or several of one kind to bond them: that runs `wattun auto-use NAME "LABEL[,LABEL]" --yes`,
+  row to switch to it, or several to bond them: that runs `wattun auto-use NAME "LABEL[,LABEL]" --yes`,
   which rebuilds the variants from the tunnel's auto plan and applies them without testing again (no tuning pass;
-  the engine's auto values apply). Other jobs show their last steps, the current one pulsing; the raw log is one
+  the engine's auto values apply). On a paired tunnel direct and reverse rows can be ticked together; the reverse
+  ones become `-rev` legs (see "Direct and reverse legs in one bond"). The pairing test of **Add exit server**
+  (4.5.1) is a carrier test too: its board offers **Make a tunnel on X**, and **Make the first tunnel** takes the
+  fastest row. Both open New tunnel on "Use the tested ones", which runs `wattun iran --token T --use
+  "LABEL[,LABEL]" --yes`: the tunnel is built from the pairing test's rows (the link's `.atres`), with no second
+  test. A reverse row next to direct ones is added as a `-rev` leg once the tunnel is up; when that fails the tunnel
+  keeps its direct legs and the job says so. Other jobs show their last steps, the current one pulsing; the raw log is one
   click away.
 - **Auto tune** (4.0.5, every entry tunnel) is a carrier re-test with the normal preset that takes the best row,
   tunes it and switches to it (`wattun auto-test NAME --yes --test normal --pick best`).

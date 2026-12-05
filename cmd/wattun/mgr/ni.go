@@ -19,6 +19,7 @@ type niOpts struct {
 	FakeSNI, FakeMode, FakeTTL, PoolRot, PoolBytes, Preset   string
 	Test, ECH, Governor, DNSListen, SrcIP                    string
 	Token, Map, Pick, Policy                                 string
+	Use                                                      string // --use LABELS: take these tested rows, no new test (4.5.1)
 	Bind                                                     string // no flag: the pairing link binds its dummy map to 127.0.0.1
 	Sessions, Conns, MTU                                     int
 	UDPDNS, Extended                                         bool
@@ -123,6 +124,12 @@ func niParse(args []string) error {
 				Err("--test: use normal, anti, fast, reverse or extended (got '" + v + "')")
 				return fmt.Errorf("bad --test %q", v)
 			}
+		case "--use":
+			if !regexp.MustCompile(`^[A-Za-z0-9 :./_+()·-]+(,[A-Za-z0-9 :./_+()·-]+)*$`).MatchString(v) {
+				Err("--use: tested row labels joined with commas, such as 'tls,wss reverse' (got '" + v + "')")
+				return fmt.Errorf("bad --use %q", v)
+			}
+			NI.Use = v
 		case "--token":
 			if !vToken(v) {
 				return fmt.Errorf("bad --token")

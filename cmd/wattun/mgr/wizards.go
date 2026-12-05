@@ -14,6 +14,7 @@ import (
 	"net"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -1168,6 +1169,14 @@ func wizardIranWith(tok, name string) bool {
 		} else {
 			Ok("Connected: data passes")
 		}
+		for _, c := range atPendingRev { // reverse rows picked next to direct ones: -rev legs, both servers
+			if err := bondAddReverse(name, c, func(s string) { Say("  " + s) }); err != nil {
+				Warn(c + " reverse: " + err.Error())
+				atPicks = slices.DeleteFunc(atPicks, func(l string) bool { return l == c+" reverse" })
+				atSaveUse(name)
+			}
+		}
+		atPendingRev = nil
 	} else {
 		linkok = false
 		Err("Not connected yet — running doctor")

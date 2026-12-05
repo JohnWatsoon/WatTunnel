@@ -10814,7 +10814,8 @@ main() {
     "") main_menu ;;
     new) new_tunnel "${2:-}" ;;
     kharej) if [ "$NONINTERACTIVE" = 1 ]; then ni_run wizard_kharej; else run_flow wizard_kharej; fi ;;
-    iran) if [ "$NONINTERACTIVE" = 1 ]; then ni_run wizard_iran; else run_flow wizard_iran; fi ;;
+    iran) case " $* " in *" --use "*|*" --use="*) exec env -u WAT_BASH_MGR "$BIN" "$@" ;; esac # 4.5.1: --use (tested rows, no new test) is Go-manager only
+      if [ "$NONINTERACTIVE" = 1 ]; then ni_run wizard_iran; else run_flow wizard_iran; fi ;;
     delete) need_tunnel "${NI_POS[0]:?name}" && if [ "$NONINTERACTIVE" = 1 ]; then ni_run delete_tunnel "${NI_POS[0]}"; else run_flow delete_tunnel "${NI_POS[0]}"; fi ;;
     uninstall) if [ "$NONINTERACTIVE" = 1 ]; then ni_run uninstall_all; else run_flow uninstall_all; fi ;;
     status|list) status_all ;;

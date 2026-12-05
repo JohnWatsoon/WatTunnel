@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2555,6 +2556,10 @@ func autoIranFront(tok Token) (atChoice, error) {
 	if tok.Auto == "" {
 		return c, fmt.Errorf("This auto token has no test plan. Make a new token on the exit server (wattun 2.1.0 or newer).")
 	}
+	atPendingRev = nil
+	if NI.Use != "" {
+		return atUseTested(tok, NI.Use)
+	}
 	preset, err := atPresetAsk(NonInteractive, NI.Test, &tok)
 	if err != nil {
 		return c, fmt.Errorf("Cancelled.")
@@ -2589,6 +2594,66 @@ func autoIranFront(tok Token) (atChoice, error) {
 	tune, _, _ := atTune(sel)
 	atTuneExtra(&ch, tune)
 	return ch, nil
+}
+
+// atPendingRev: reverse rows picked next to direct ones (--use, 4.5.1), added as -rev legs once the new tunnel's
+// link is up (bondAddReverse needs the running tunnel and its pairing).
+var atPendingRev []string
+
+// atUseTested builds the choice from rows an earlier test measured (the pairing test of this exit server, 4.5.1)
+// instead of testing again: the panel's "Make a tunnel" after Add exit server. The labels name carriers, and the new
+// tunnel's auto plan has the same carriers, so they map onto its variants. The pairing link's rows are kept as this
+// tunnel's test results.
+func atUseTested(tok Token, labels string) (atChoice, error) {
+	var c atChoice
+	want := strings.Split(labels, ",")
+	for _, pr := range []string{"normal", "extended", "anti", "fast", "reverse"} {
+		atPreset = pr
+		autoVariants(tok)
+		var dir, rev []int
+		for _, w := range want {
+			for i := range av {
+				if av[i].Label == strings.TrimSpace(w) {
+					if av[i].Kind == "r" {
+						rev = append(rev, i)
+					} else {
+						dir = append(dir, i)
+					}
+					break
+				}
+			}
+		}
+		if len(dir)+len(rev) != len(want) {
+			continue
+		}
+		sel := dir
+		if len(dir) == 0 {
+			sel = rev
+		} else {
+			for _, i := range rev {
+				if !slices.Contains(revLegBases, av[i].Car) {
+					return c, fmt.Errorf("%s cannot share a bond with direct carriers: a reverse leg next to direct ones can be %s", av[i].Label, strings.Join(revLegBases, ", "))
+				}
+				atPendingRev = append(atPendingRev, av[i].Car)
+			}
+		}
+		if len(sel) > 1 {
+			atFallback, _ = atToT(sel[:1])
+		}
+		ch, err := atToT(sel)
+		if err != nil {
+			return c, err
+		}
+		atPicks = append(atPicks[:0], want...)
+		if host, _ := SplitHP(strings.SplitN(tok.Peer, ",", 2)[0]); host != "" {
+			if l := linkTo(host); l != "" {
+				_, _, atDone = AutoResults(l)
+			}
+		}
+		Ok("Using the tested " + strings.Join(want, " + ") + " (no new test)")
+		return ch, nil
+	}
+	return c, fmt.Errorf("'%s' is not a carrier of this exit server's plan; test instead", labels)
 }
 
 // auto_refine — re-measure the top 3 with 16 streams and a sustained run, re-rank.
@@ -3113,6 +3178,17 @@ func autoUse(name, labels string) error {
 		if len(sel) != len(want) {
 			continue
 		}
+		var dir, rev []int
+		for _, i := range sel {
+			if av[i].Kind == "r" {
+				rev = append(rev, i)
+			} else {
+				dir = append(dir, i)
+			}
+		}
+		if len(dir) > 0 && len(rev) > 0 {
+			return autoUseMixed(name, dir, rev)
+		}
 		ch, terr := atToT(sel)
 		if terr != nil {
 			return terr
@@ -3121,6 +3197,47 @@ func autoUse(name, labels string) error {
 		return autoApply(name, ch, nil)
 	}
 	return fmt.Errorf("'%s' is not a variant of this tunnel's auto plan.", labels)
+}
+
+// autoUseMixed bonds direct rows DIR with reverse rows REV (4.5.1): the direct rows become the tunnel's bond as
+// usual, then each reverse row joins it as a -rev leg (bondAddReverse: the exit server dials this server through
+// the pairing). The engine's -rev legs exist for the pool carriers only, and the exit server must be paired.
+func autoUseMixed(name string, dir, rev []int) error {
+	for _, i := range rev {
+		if !slices.Contains(revLegBases, av[i].Car) {
+			return fmt.Errorf("%s cannot share a bond with direct carriers: a reverse leg next to direct ones can be %s", av[i].Label, strings.Join(revLegBases, ", "))
+		}
+	}
+	if !IsPaired(name) {
+		return fmt.Errorf("%s is not paired with its exit server, and a reverse leg next to direct ones changes both servers; pair it first, or bond one side only", name)
+	}
+	labels := make([]string, 0, len(dir)+len(rev))
+	for _, i := range append(append([]int{}, dir...), rev...) {
+		labels = append(labels, av[i].Label)
+	}
+	ch, err := atToT(dir)
+	if err != nil {
+		return err
+	}
+	Ok("Switching " + name + " to " + ch.Label + ", then adding the reverse legs")
+	if err := autoApply(name, ch, nil); err != nil {
+		return err
+	}
+	var failed []string
+	for _, i := range rev {
+		if err := bondAddReverse(name, av[i].Car, func(s string) { Say("  " + s) }); err != nil {
+			Warn(av[i].Label + ": " + err.Error())
+			failed = append(failed, av[i].Label)
+			labels = slices.DeleteFunc(labels, func(l string) bool { return l == av[i].Label })
+		}
+	}
+	atPicks = labels
+	atSaveUse(name)
+	if len(failed) > 0 {
+		return fmt.Errorf("%s runs on %s; these reverse legs did not come up and were left out: %s", name, Cfg(name, "carrier"), strings.Join(failed, ", "))
+	}
+	Ok(name + " runs on " + Cfg(name, "carrier"))
+	return nil
 }
 
 // auto_retest — unattended (auto-heal or auto-optimize): same duration-based screening;
