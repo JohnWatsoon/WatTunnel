@@ -666,6 +666,17 @@ func isShapedUDP(c string) bool { return shapedUDP[c] }
 // IsShapedCarrier mirrors is_shaped_carrier.
 func IsShapedCarrier(c string) bool { return isShapedRaw(c) || isShapedUDP(c) }
 
+// noBondHop: the hopping raw-socket carriers (engine main.go hopCarrier). Single carrier only, like the shapes.
+var noBondHop = map[string]bool{"ptcp": true, "spray": true}
+
+// CanBond reports whether carrier c may be a leg of a '+'-bond. It is the one rule every bond pick uses and
+// mirrors the engine's refusal (main.go shapedBondCarrier); TestBondRuleMatchesEngine keeps the two equal. Before
+// 4.5.1 the pickers checked only the F19 shapes, so an auto plan bonded spray and the tunnel never started.
+func CanBond(c string) bool {
+	b := strings.TrimSuffix(CarrierLegBase(c), "-rev")
+	return b != "" && !strings.Contains(b, "+") && !IsShapedCarrier(b) && !noBondHop[b]
+}
+
 // isShapedList mirrors is_shaped_list: any bond leg is a shaped carrier.
 func isShapedList(list string) bool {
 	for _, c := range strings.Split(list, "+") {
@@ -736,13 +747,11 @@ func VCarrierList(v string) bool {
 	if strings.Contains(v, "+") {
 		// D7: the engine refuses shaped carriers in a bond (untested,
 		// per-protocol port defaults collide)
-		var bases []string
 		for _, c := range strings.Split(v, "+") {
-			bases = append(bases, CarrierLegBase(c))
-		}
-		if isShapedList(strings.Join(bases, "+")) {
-			Err(fmt.Sprintf("F19 shaped carriers are single-carrier only in 3.3.0; the engine refuses them in a '+'-bond ('%s').", v))
-			return false
+			if !CanBond(c) {
+				Err(fmt.Sprintf("%s works as a single carrier only; the engine refuses it in a '+'-bond ('%s').", CarrierLegBase(c), v))
+				return false
+			}
 		}
 	} else if strings.HasSuffix(v, ":up") || strings.HasSuffix(v, ":down") {
 		Err(fmt.Sprintf("A :up/:down direction suffix only makes sense on a '+'-bond leg ('%s' alone would lose a direction).", v))

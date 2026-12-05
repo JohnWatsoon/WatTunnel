@@ -29,6 +29,7 @@ type Config struct {
 	KeyFile  string
 	CertKind string   // self (default) | owner | ca | acme: what the certificate is, for Settings and alerts
 	ACMEName string   // the domain or IP the ACME certificate is for (renewal)
+	ACMEAuto bool     // try an ACME certificate for the public IP while on the self-signed one (default on; off once the owner picks a tier)
 	Allow    []string // IP allowlist (CIDRs or single IPs); empty = everyone may reach the sign-in page
 
 	// alerts and schedules (phase 3)
@@ -47,7 +48,7 @@ func LoadConfig(file string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Config{file: file}
+	c := &Config{file: file, ACMEAuto: true}
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -86,6 +87,8 @@ func LoadConfig(file string) (*Config, error) {
 			c.CertKind = v
 		case "acme-name":
 			c.ACMEName = v
+		case "acme-auto":
+			c.ACMEAuto = v != "off"
 		case "allow":
 			c.Allow = splitList(v)
 		case "alert-loss":
@@ -137,6 +140,9 @@ func (c *Config) SaveAs(file string) error {
 	}
 	if c.ACMEName != "" {
 		fmt.Fprintf(&b, "acme-name: %s\n", c.ACMEName)
+	}
+	if !c.ACMEAuto {
+		b.WriteString("acme-auto: off\n")
 	}
 	if len(c.Allow) > 0 {
 		fmt.Fprintf(&b, "allow: %s\n", strings.Join(c.Allow, ","))

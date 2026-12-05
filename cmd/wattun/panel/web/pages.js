@@ -148,11 +148,13 @@ function speedView(body){
 // carrier test: a live board, one row per carrier as the manager tests it (ATROW lines), the winner marked
 const PRESETS={normal:'standard carriers',fast:'anti-censor fast',anti:'anti-censor grid',reverse:'reverse only',extended:'extended (shaped too)'};
 const SHAPED=new Set(['sit','6to4','xfrm-ipsec','etherip','l2tpv3','fou-gre','gue-ipip','vxlan','geneve','dnscrypt-udp','ntp-direct','openvpn-dco','srtp-direct']);
+const NOBOND=new Set(['ptcp','spray']); // the hopping raw carriers: single carrier only, like the shapes (engine hopCarrier)
 // a row label's kind, as the manager builds them (mgr/auto.go avAdd): "tcp", "wss via CDN", "tcp reverse", "vxlan (shape only)"
 const rowKind=l=>/ reverse$/.test(l)?'r':/via CDN| · chrome\+ech/.test(l)?'c':'d';
 const KIND_TAG={d:'direct',c:'CDN',r:'reverse'};
 // rows a bond can join (mgr atJoinableSummary): no shaped carrier, no anti-censor variant (those carry their own fake-SNI mix)
-const joinable=l=>{const k=rowKind(l);if(k!=='d')return !SHAPED.has(l.split(' ')[0]);return (/^[a-z0-9]+$/.test(l)&&!SHAPED.has(l))||l==='udp hop'};
+const solo=c=>SHAPED.has(c)||NOBOND.has(c);
+const joinable=l=>{const k=rowKind(l);if(k!=='d')return !solo(l.split(' ')[0]);return (/^[a-z0-9]+$/.test(l)&&!solo(l))||l==='udp hop'};
 // direct and CDN rows bond together; reverse rows only with each other (the exit server dials those)
 const bondSide=l=>rowKind(l)==='r'?'r':'d';
 function carrierView(body,id){
@@ -168,7 +170,7 @@ function carrierView(body,id){
   const ctl=(cmd,b)=>P.busy(b,act('jobs/'+id+'/ctl',{body:{cmd,label:now}}));
   end.onclick=()=>ctl('stop',end);
   const pend=el('div','jc-row pend');const pl=el('span','jc-lab');const pmx=el('div','mx line');matrix(pmx,new Array(12).fill(0),1,true);
-  const skip=el('button','btn sec','Skip');skip.type='button';skip.hidden=true;end.hidden=true;skip.onclick=()=>ctl('skip',skip); // shown only while a carrier is under test
+  const skip=el('button','btn sec','Skip');skip.type='button';skip.hidden=true;end.hidden=true;skip.onclick=()=>ctl('skip',skip); // shown for the whole carrier test; live only while a carrier is under test
   pend.append(el('span','jc-rank'),pl,pmx);
   $('#dlgA').prepend(skip,end); // next to Close, one row of buttons
   return (lines,state)=>{
@@ -205,7 +207,8 @@ function carrierView(body,id){
     if(state==='done'&&tun&&!chosen&&good.length){chosen=true;recommend(best,list,tun,good,picks)}
     if(state==='running'){const re=rq.length>0||(plan&&done>=plan);pl.textContent='';
       if(now)pl.append(re?'re-measuring ':'testing ',el('b',null,now));else pl.textContent=re?'re-measuring the best ones':'starting the next carrier';
-      skip.hidden=!now;skip.textContent='Skip '+now;if(pend.parentNode!==list)list.appendChild(pend)}else{pend.remove();skip.hidden=true}
+      // it stays in place between probes (disabled) instead of blinking out, so it is there when you reach for it
+      skip.hidden=false;skip.disabled=!now;skip.textContent=now?'Skip '+now:'Skip';if(pend.parentNode!==list)list.appendChild(pend)}else{pend.remove();skip.hidden=true}
     return true;
   };
 }
@@ -464,7 +467,7 @@ async function newTunnel(pre){
       st.ports.map(p=>p.replace(':','→')).join(', '),
       at===2?(auto?((TESTS.find(t=>t[0]===st.test)||[])[1]||'')+' test'+(st.bond?' + bond':''):st.where==='both'?st.carrier.replace('reverse-','reverse '):st.tok?st.tok.carrier:''):''];
     rs.forEach((b,i)=>{const sp=b.querySelector('.nt-st span');sp.textContent=vals[i]||'';sp.title=vals[i]||''});
-    lines.forEach((ln,i)=>ln.classList.toggle('on',i<at||i===at&&ok(at)))};
+    lines.forEach((ln,i)=>ln.classList.toggle('on',i<at||i===at&&ok(at)));if(ok(at))E.textContent=''}; // a fixed step drops its old error line
   const foot=()=>{A.textContent='';const back=el('button','btn sec',at?'Back':'Cancel');back.type='button';back.onclick=()=>at?go(at-1):close();
     const last=at===STEPS.length-1;const nx=el('button','btn pri',last?'Create':'Next');nx.type='button';
     nx.onclick=()=>{if(!ok(at)){E.textContent=why(at);return}E.textContent='';last?create(nx):go(at+1)};A.append(back,nx)};
@@ -599,7 +602,8 @@ P.onDrawer=async(name,t)=>{
   // three everyday groups; the rarely used tools fold into More (owner: the drawer was too busy, 4.0.12)
   grp('Carrier',[ir&&row('Auto tune','Keep '+(t.carrier||'this carrier')+', find its fastest settings',()=>act('tunnels/'+enc(name)+'/tune',{title:'Auto tune '+name,confirm:'Measures '+(t.carrier||'this carrier')+' again with each sessions and connections setting and keeps the fastest. No other carrier is tested. The tunnel restarts once per try, so open connections drop for a few seconds each time.',ok:'Start'})),
     au&&row('Change carrier','Pick from the last test, or test again',()=>changeCarrier(name,t)),
-    ir&&!au&&row('Test carriers','The exit server opens every carrier for a test; the best replaces '+(t.carrier||'this one'),()=>retest(name))]);
+    ir&&!au&&row('Test carriers','The exit server opens every carrier for a test; the best replaces '+(t.carrier||'this one'),()=>retest(name)),
+    ir&&!t.reverse&&t.paired&&row('Add a reverse leg','The exit server also dials in here, so the tunnel keeps going when one direction is blocked',()=>addRevLeg(name,t))]);
   if(/\+/.test(t.carrier||''))bondBlock(a,name);
   grp('Ports',[row('Ports','Public ports here and their targets on the exit server',()=>editPorts(name,t)),
     ir&&row('Move ports','Hand ports over to another entry tunnel',()=>movePorts(name,t))]);
@@ -655,9 +659,21 @@ async function bondBlock(a,name){
     const nums=el('span','leg-q n',p.alive&&!p.muted?[p.rtt?p.rtt+' ms':'',p.loss&&+p.loss>0?p.loss+' % loss':''].filter(Boolean).join(' · '):'');
     const mb=el('button','lnk',p.muted?'Unmute':'Mute');mb.type='button';mb.title=p.muted?'Let '+p.name+' carry traffic again':'Take '+p.name+' out of the bond, without a restart';
     mb.onclick=()=>{mb.disabled=true;act('tunnels/'+enc(name)+'/mute',{body:{path:p.name,mute:!p.muted}}).then(x=>{mb.disabled=false;if(x){toast(p.name+(p.muted?' carries traffic again':' muted'));setTimeout(()=>P.openDrawer(name),2500)}})};
-    row.append(nm,st,nums,mb);legs.appendChild(row)});
+    row.append(nm,st,nums,mb);
+    if(/-rev$/.test(p.name)&&ps.length>1){const rb=el('button','lnk','Remove');rb.type='button';rb.title='Take the reverse leg '+p.name+' out on both servers';
+      rb.onclick=()=>act('tunnels/'+enc(name)+'/tool',{body:{op:'delrev',carrier:p.name},title:'Remove '+p.name+' from '+name,confirm:'Removes the reverse leg on both servers. Both restart; open connections drop for a few seconds.',ok:'Remove'});row.appendChild(rb)}
+    legs.appendChild(row)});
   foot.append(el('span','cap',up<ps.length?'A leg that comes back joins again by itself.':mode==='adaptive'?'Switches after a leg is 20 % better for 5 min; change it under Bonding below.':'Every leg carries traffic; one that drops is skipped at once.'),
     btn('Test the legs again','sec sm',()=>act('tunnels/'+enc(name)+'/tool',{body:{op:'bondretest'},title:'Re-test the legs of '+name,confirm:'Tests every leg again plus the ones that failed before, and adds back one that works.',ok:'Start'})));
+}
+// A reverse leg (engine 4.1.2 -rev): both servers change through the pairing, and both go back when the leg is
+// not up within a minute. The legs already there keep the tunnel running meanwhile.
+const REV_LEGS=[['tls','tls','TLS, the usual choice'],['tcp','tcp','plain TCP, fastest'],['wss','wss','WebSocket over TLS'],['ws','ws','WebSocket'],
+  ['h2','h2','HTTP/2 over TLS'],['h2c','h2c','HTTP/2 without TLS'],['grpc','grpc','gRPC']];
+function addRevLeg(name,t){
+  const have=(t.carrier||'').split('+');
+  act('tunnels/'+enc(name)+'/tool',{title:'Add a reverse leg to '+name,fields:[{k:'carrier',label:'Carrier of the new leg',cards:REV_LEGS.filter(c=>!have.includes(c[0]+'-rev'))}],
+    body:{op:'addrev'},confirm:'This server listens on a random free port and the exit server dials it. The tunnel restarts here and on the exit server; open connections drop for a few seconds.',ok:'Add the leg'});
 }
 // Change carrier: the tunnel's last carrier test with the same picker, plus Test again (re-test merged in, 4.0.12)
 const retest=name=>act('tunnels/'+enc(name)+'/retest',{confirm:'Tests every carrier again. The tunnel restarts if it switches; pick bond to join the best ones.',title:'Test the carriers of '+name,fields:[{k:'test',label:'Which test',cards:TESTS}],ok:'Start the test'});

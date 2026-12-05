@@ -214,8 +214,9 @@ wattun panel 2fa       # optional: authenticator app 2FA from the console (or in
 wattun panel off       # stop it; --forget also deletes its address and password
 ```
 
-It listens on a random port behind a random secret path, with its own certificate (entry servers often cannot
-get one from a CA, so the browser warns once: compare the fingerprint the console printed). Anything outside the
+It listens on a random port behind a random secret path. It starts with its own certificate and then asks Let's
+Encrypt for one for the server's IP by itself, retrying every 6 hours and renewing it; until that works (entry
+servers often cannot reach a CA) the browser warns once: compare the fingerprint the console printed. Anything outside the
 secret path looks like a default nginx 404, and 5 wrong passwords ban the address for 15 minutes.
 Authenticator-app 2FA with 10 one-time recovery codes is in the panel's Settings.
 Settings also changes the sign-in name (with the password). The panel has a light theme (the sun/moon button at
@@ -236,7 +237,8 @@ forwards any TCP or UDP port between them. One static binary, no dependencies.
   carrier, downlink over another; each carrier once per bond; both ends need the same release), let `-mtu-adapt`
   shrink the payload while an ISP drops large packets but small ones pass (off by default, set per end, invisible
   to the other side), and `wattun mute NAME PATH` / `wattun unmute NAME PATH` to take one leg out of a bond or put
-  it back without a restart. Mix a direct and a reverse leg in one bond (`carrier: tls+tls-rev`), and pick
+  it back without a restart. Mix a direct and a reverse leg in one bond (`carrier: tls+tls-rev`): on a paired tunnel, **Add a
+  reverse leg** in the Bonding screen or the panel (or `wattun bond-add-rev NAME tls`) sets up both servers. Pick
   `bond-mode: adaptive` to stay on the best leg and change it only after it has been clearly better for 5 minutes.
 - **Gets past filters:** fake-SNI desync, `udp-dns`, `udp-hop` (a new UDP source port every few packets, for routes that cut each flow after ~30 packets), `tcp-mimic`, connection rotation with `pool-rotate`, and `wattun matrix NAME` to
   try the combinations and apply the best. `wattun blackout NAME` turns the whole kit on.

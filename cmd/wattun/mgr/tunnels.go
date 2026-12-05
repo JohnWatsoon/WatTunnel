@@ -1679,7 +1679,7 @@ func orStr(s, def string) string {
 
 // start_unit (bash 2366): the sandbox template, enable + wait for active, the
 // hidden auto helpers, and the last log lines when it fails.
-func p2StartUnit(n string) {
+func p2StartUnit(n string) bool {
 	if IsActive(Unit(n)) { // a process left from an earlier config (same name) would keep its old peer and listen
 		_ = Systemctl("restart", Unit(n))
 	}
@@ -1689,9 +1689,10 @@ func p2StartUnit(n string) {
 				unitUp(u)
 			}
 		}
-		return
+		return true
 	}
 	Err("Tunnel '" + n + "' failed to start. Last log lines:")
 	out, _ := exec.Command("journalctl", "-u", Unit(n), "-n", "15", "--no-pager", "-o", "cat").Output()
 	Stdout.Write(out)
+	return false
 }

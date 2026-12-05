@@ -127,7 +127,7 @@ LIB=${WAT_MANAGER_LIB:-0}
 # (ask, ask_ok, confirm, key_read, pick_carrier, port_editor, at_choose...) answers with its preset or default.
 # On with --yes, or NONINTERACTIVE=1 in the environment, or when stdin is not a tty and a --flag is given.
 NONINTERACTIVE=${NONINTERACTIVE:-0}
-case "${1:-}" in kharej|iran|cdn-tune|auto-test|delete|uninstall|matrix|auto-retest|bond-retest|auto-prune|scepter)
+case "${1:-}" in kharej|iran|cdn-tune|auto-test|delete|uninstall|matrix|auto-retest|bond-retest|bond-add-rev|bond-del-rev|auto-prune|scepter)
   for _a in "$@"; do
     case "$_a" in --yes) NONINTERACTIVE=1 ;; --*) [ -t 0 ] || NONINTERACTIVE=1 ;; esac
   done ;;
@@ -1760,8 +1760,9 @@ v_carrier_list() { # "icmp+udp" etc: every leg a known carrier, no duplicates; "
   case "$v" in *++*|+*|*+) err "Carrier list '$v' has an empty leg."; return 1 ;; esac
   case "$v" in
     *+*) # D7: the engine refuses shaped carriers in a bond in 3.3.0 (untested, per-protocol port defaults collide)
-      for c in ${v//+/ }; do bases="${bases:+$bases+}$(carrier_leg_base "$c")"; done
-      is_shaped_list "$bases" && { err "F19 shaped carriers are single-carrier only in 3.3.0; the engine refuses them in a '+'-bond ('$v')."; return 1; } ;;
+      # 4.5.1: ptcp and spray too (is_ext_carrier), the same rule as the Go manager's CanBond
+      for c in ${v//+/ }; do c=$(carrier_leg_base "$c"); c=${c%-rev}
+        is_ext_carrier "$c" && { err "$c works as a single carrier only; the engine refuses it in a '+'-bond ('$v')."; return 1; }; done ;;
     *) case "$v" in *:up|*:down) err "A :up/:down direction suffix only makes sense on a '+'-bond leg ('$v' alone would lose a direction)."; return 1 ;; esac ;;
   esac
   for c in ${v//+/ }; do
@@ -5812,7 +5813,7 @@ at_joinable_summary() { # fills AT_JD (joinable direct/CDN row numbers) and AT_J
   for i in "${AT_RANK[@]}"; do
     k=$((k+1))
     case "${AV_CAR[$i]}" in *+*) continue ;; esac
-    is_shaped_carrier "${AV_CAR[$i]}" && continue
+    is_ext_carrier "${AV_CAR[$i]}" && continue
     av_anti "$i" && continue
     if [ "${AV_KIND[$i]}" = r ]; then AT_JR+="${AT_JR:+ }$k"; else AT_JD+="${AT_JD:+ }$k"; fi
   done
@@ -5821,7 +5822,7 @@ at_choose() { # rc 0 = chosen (T_* ready), 1 = cancelled
   local n=${#AT_RANK[@]} best=${AT_RANK[0]} bond=() rbond=() i num rest bd bu can_join=0 jd_n=0 jr_n=0
   for i in "${AT_RANK[@]}"; do
     case "${AV_CAR[$i]}" in *+*) continue ;; esac
-    is_shaped_carrier "${AV_CAR[$i]}" && continue # B4: shaped carriers are single-carrier only
+    is_ext_carrier "${AV_CAR[$i]}" && continue # B4: shaped carriers are single-carrier only
     if [ "${AV_KIND[$i]}" = d ] && ! av_anti "$i"; then bond+=("$i")
     elif [ "${AV_KIND[$i]}" = r ]; then rbond+=("$i"); fi
   done
@@ -6253,7 +6254,7 @@ auto_retest() { # name : unattended (auto-heal or auto-optimize): same duration-
     local -a bond_cars=() rbond_cars=()
     for i in "${AT_RANK[@]}"; do
       case "${AV_CAR[$i]}" in *+*) continue ;; esac
-      is_shaped_carrier "${AV_CAR[$i]}" && continue # B4: shaped carriers never join a bond
+      is_ext_carrier "${AV_CAR[$i]}" && continue # B4: shaped carriers never join a bond
       if [ "${AV_KIND[$i]}" = d ] && ! av_anti "$i"; then bond_cars+=("$i")
       elif [ "${AV_KIND[$i]}" = r ]; then rbond_cars+=("$i"); fi
     done
@@ -9143,7 +9144,7 @@ bond_retest_job() { # name : probe the bond's carriers + the last failures, add 
   [ "$(role "$n")" = Iran ] || { err "Bond auto-retest runs on the entry server (the side that dials the bond), not on the exit server."; return 1; }
   cur=$(cfg "$n" carrier)
   bond_retest_visible Iran "$cur" || { err "'$n' is not bonded (carrier '$cur' has no '+'); nothing to re-test."; return 1; }
-  is_reverse "$n" && { err "Bond auto-retest does not support a reverse bond: the exit server is the dialing side there."; return 1; }
+  is_reverse "$n" && { env -u WAT_BASH_MGR "$BIN" bond-retest "$n" --yes; return $?; } # 4.5.1: reverse bonds live in the Go manager
   cur_sp=${cur//+/ }
   prev=$(bondfail_get "$n")
   sni=$(cfg "$n" sni)
@@ -10724,6 +10725,8 @@ Usage: $SELF [command]
   auto-test NAME        test every connection type again for an auto Iran tunnel, offer to switch
   auto-ip NAME IP       auto Kharej tunnel: set Iran's IP by hand (creates internal reverse companion)
   bond-retest NAME      bonded Iran tunnel: re-test every leg plus the last failures and add one that works again
+  bond-add-rev NAME C   paired Iran tunnel: add carrier C (tcp/tls/ws/wss/h2/h2c/grpc) as a reverse leg; the exit server dials in
+  bond-del-rev NAME C-rev  remove that reverse leg on both servers
   cdn-tune NAME [full]  Iran CDN tunnel (ws/wss/h2/h2c/grpc): find the Cloudflare edges that serve the domain over ECH + TLS settings, apply (needs wattun 2.2.0)
   heal                  restart Iran tunnels whose link is down (used by the timer)
   bundle [amd64|arm64] [OUT.tar.gz]  build a signed offline install/update bundle (e.g. on Kharej for Iran)
@@ -10850,7 +10853,8 @@ main() {
     auto-narrow|auto-prune) hint "Auto carrier lifecycle is automatic now; test carriers stay open in the background." ;;
     auto-watch) need_tunnel "${2:?name}" && auto_watch "$2" ;;
     auto-retest) need_tunnel "${2:?name}" || return 1; mgr_lock || return 0; auto_retest "$2" ;;
-    bond-retest) need_tunnel "${NI_POS[0]:-${2:-}}" || return 1; mgr_lock || return 0; ni_run bond_retest_job "${NI_POS[0]:-${2:-}}" ;;
+    bond-retest) shift; exec env -u WAT_BASH_MGR "$BIN" bond-retest "$@" ;; # 4.5.1: one implementation (reverse bonds too), in the Go manager
+    bond-add-rev|bond-del-rev) exec env -u WAT_BASH_MGR "$BIN" "$@" ;; # 4.5.1: reverse bond legs change both servers through the pairing, Go manager only
     cdn-tune) need_tunnel "${NI_POS[0]:?name}" && ni_run cdn_tune_cmd "${NI_POS[0]}" "${NI_POS[1]:-}" ;;
     iran-firewall|anti-access) shift; iran_firewall_cmd "$@" ;;
     update) shift; update "$@" ;;

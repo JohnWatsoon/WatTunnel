@@ -18,6 +18,146 @@ func init() {
 	Register("bond_retest_job", func(a ...string) int { return b2rc(bondRetestJob(arg(a, 0))) })
 	Register("bonding_menu", func(a ...string) int { bondingMenu(arg(a, 0)); return 0 })
 	Register("bond_mode_cmd", func(a ...string) int { return errRC(bondModeSet(arg(a, 0), arg(a, 1))) })
+	Register("bond_del_rev", func(a ...string) int { return errRC(bondDelReverse(arg(a, 0), arg(a, 1))) })
+	Register("bond_add_rev", func(a ...string) int {
+		return errRC(bondAddReverse(arg(a, 0), arg(a, 1), func(s string) { Say("  " + s) }))
+	})
+}
+
+// revLegBases are the carriers that have a -rev leg (engine 4.1.2): the pool carriers.
+var revLegBases = []string{"tcp", "tls", "ws", "wss", "h2", "h2c", "grpc"}
+
+// bondAliveWait is how long bondAddReverse waits for the new leg to come up before it rolls back.
+var bondAliveWait = 60 * time.Second
+
+// bondRestart restarts tunnel N (a var so tests run without systemd).
+var bondRestart = func(n string) error { return Restart(Unit(n)) }
+
+// bondAddReverse adds carrier C to paired entry tunnel N as a reverse leg (C-rev, engine 4.1.2): this server
+// listens on a random free port and the exit server dials it, while the legs already in the tunnel keep the
+// session up. Both ends are written (the exit server through the pairing), and both are put back when the leg
+// is not alive within bondAliveWait. Before 4.5.1 this needed hand-written YAML on both servers (owner report
+// 2026-12-05: "the useful feature ... not accessible").
+func bondAddReverse(n, c string, say func(string)) error {
+	if Role(n) != "Iran" {
+		return fmt.Errorf("%s is not an entry tunnel: a reverse leg is added on the entry server, where the exit server dials in", n)
+	}
+	if !slices.Contains(revLegBases, c) {
+		return fmt.Errorf("a reverse leg can be %s", strings.Join(revLegBases, ", "))
+	}
+	if Cfg(n, "reverse") == "true" {
+		return fmt.Errorf("%s is a reverse tunnel already: every leg is dialed by the exit server; add a carrier to it instead", n)
+	}
+	if !IsPaired(n) {
+		return fmt.Errorf("%s is not paired with its exit server, so its other end cannot be changed from here; pair it first (Servers, Add an exit server)", n)
+	}
+	leg := c + "-rev"
+	cr := Cfg(n, "carrier")
+	if slices.Contains(strings.Split(cr, "+"), leg) {
+		return fmt.Errorf("%s already has the leg %s", n, leg)
+	}
+	ip := cachedPublicIP()
+	if ip == "" {
+		ip = p2PublicIP()
+	}
+	if ip == "" {
+		return fmt.Errorf("this server's public address is not known yet (the exit server needs it to dial in); try again in a minute")
+	}
+	if v := engineVer(); !verGE(v, "4.1.2") {
+		return fmt.Errorf("this server runs wattun %s; a reverse leg needs 4.1.2 or newer on both servers: update first", v)
+	}
+	doc, err := scepterFetchDocOr(n)
+	if err != nil {
+		return fmt.Errorf("the exit server did not answer, nothing changed: %v", err)
+	}
+	if !verGE(doc.Ver, "4.1.2") {
+		return fmt.Errorf("the exit server runs wattun %s; a reverse leg needs 4.1.2 or newer there: update it first (Servers, Update)", orStr(doc.Ver, "an old version"))
+	}
+	twin := KharejTwin(n, nil)
+	kcar := ""
+	for _, t := range doc.Tunnels {
+		if t.Name == twin {
+			kcar = t.Carrier
+		}
+	}
+	if twin == "" || kcar == "" {
+		return fmt.Errorf("the exit server has no tunnel matching %s, nothing changed", n)
+	}
+	port, err := envRandOpenPort("tcp", nil)
+	if err != nil {
+		return fmt.Errorf("no free port here for the exit server to dial in")
+	}
+	ps := fmt.Sprint(port)
+	say(fmt.Sprintf("The exit server dials %s:%s for the %s leg (a random free port; opened in the firewall).", ip, ps, leg))
+	// the exit server first, while the pairing channel is surely up; it keeps dialing until this side listens
+	if _, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin,
+		"set": map[string]string{"carrier": kcar + "+" + leg, "peer-" + leg: JoinHP(ip, ps)}}); err != nil || refused != "" {
+		return fmt.Errorf("the exit server did not take the change, nothing changed: %v%s", err, refused)
+	}
+	undoThere := func() (string, error) {
+		_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin, "set": map[string]string{"carrier": kcar}, "drop": []string{"peer-" + leg}})
+		return refused, err
+	}
+	say("The exit server takes it. Opening the leg on this side ...")
+	p2FWOpen(ps + "/tcp")
+	SetValue(n, "listen-"+leg, "\":"+ps+"\"")
+	SetValue(n, "carrier", cr+"+"+leg)
+	if err := bondRestart(n); err != nil {
+		bondRevUndoHere(n, leg, cr, ps)
+		undoThere()
+		return fmt.Errorf("%s did not restart; both servers put back: %v", n, err)
+	}
+	say(fmt.Sprintf("Waiting up to %d s for the %s leg to come up ...", int(bondAliveWait.Seconds()), leg))
+	for end := time.Now().Add(bondAliveWait); time.Now().Before(end); time.Sleep(3 * time.Second) {
+		for _, x := range tinfo(n).Cars {
+			if x.Name == leg && x.Alive == "true" {
+				say("The " + leg + " leg is up: " + n + " now runs on " + Cfg(n, "carrier") + ".")
+				return nil
+			}
+		}
+	}
+	refused, err := undoThere()
+	bondRevUndoHere(n, leg, cr, ps)
+	why := fmt.Sprintf("the exit server could not reach %s:%s (a firewall in front of this server, or the path blocks that direction)", ip, ps)
+	if err != nil || refused != "" {
+		return fmt.Errorf("%s. This side is put back, but the exit server did not take the undo (%v%s): remove %s from its carrier there", why, err, refused, leg)
+	}
+	return fmt.Errorf("%s. Both servers are put back as they were", why)
+}
+
+// bondDelReverse takes reverse leg LEG out of paired entry tunnel N, on the exit server first, then here.
+func bondDelReverse(n, leg string) error {
+	legs := strings.Split(Cfg(n, "carrier"), "+")
+	if !strings.HasSuffix(leg, "-rev") || !slices.Contains(legs, leg) || len(legs) < 2 {
+		return fmt.Errorf("%s has no reverse leg %s to remove next to another leg", n, leg)
+	}
+	doc, err := scepterFetchDocOr(n)
+	if err != nil {
+		return fmt.Errorf("the exit server did not answer, nothing changed: %v", err)
+	}
+	twin := KharejTwin(n, nil)
+	for _, t := range doc.Tunnels {
+		if t.Name != twin {
+			continue
+		}
+		kl := slices.DeleteFunc(strings.Split(t.Carrier, "+"), func(l string) bool { return l == leg })
+		if len(kl) > 0 {
+			if _, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin,
+				"set": map[string]string{"carrier": strings.Join(kl, "+")}, "drop": []string{"peer-" + leg}}); err != nil || refused != "" {
+				return fmt.Errorf("the exit server did not take the change, nothing changed: %v%s", err, refused)
+			}
+		}
+	}
+	port := strings.Trim(portOf(Cfg(n, "listen-"+leg)), `"`)
+	bondRevUndoHere(n, leg, strings.Join(slices.DeleteFunc(legs, func(l string) bool { return l == leg }), "+"), port)
+	return nil
+}
+
+func bondRevUndoHere(n, leg, cr, port string) {
+	SetValue(n, "carrier", cr)
+	UnsetValue(n, "listen-"+leg)
+	p2FWClose(port + "/tcp")
+	_ = bondRestart(n)
 }
 
 const bondRetestBudgetMB = 20 // traffic budget of one run, .manager.conf key bondretest-budget
@@ -174,7 +314,7 @@ func bondCandidatesPlan(cur, pd, addr, sni string) [][2]string {
 	}
 	for _, x := range strings.Split(pd, ",") {
 		c, p := strings.SplitN(x, ":", 2)[0], x[strings.LastIndex(x, ":")+1:]
-		if c == "" || strings.Contains(have, " "+c+" ") || IsShapedCarrier(c) || !isDigits(p) || atoi(p) < 1 || atoi(p) > 65535 {
+		if c == "" || strings.Contains(have, " "+c+" ") || !CanBond(c) || !isDigits(p) || atoi(p) < 1 || atoi(p) > 65535 {
 			continue
 		}
 		h := addr
@@ -219,8 +359,7 @@ func bondRetestJob(n string) bool {
 		return false
 	}
 	if IsReverse(n) {
-		Err("Bond auto-retest does not support a reverse bond: the exit server is the dialing side there.")
-		return false
+		return bondRetestReverse(n, cur, log)
 	}
 	legs := strings.Split(cur, "+")
 	prev, sni := bondFailGet(n), Cfg(n, "sni")
@@ -353,6 +492,138 @@ func bondRetestJob(n string) bool {
 	return true
 }
 
+// bondRetestReverse re-tests a reverse bond (4.5.1; it was refused before). The exit server dials there, and its
+// hidden reverse companion (NAME-r) already dials every reverse carrier of the auto plan, so a new leg needs no change
+// on the exit server: this side only listens on that carrier's plan port. Candidates are probed like the carrier
+// test's reverse rows; the bond's own legs are measured through the running tunnel, because a probe cannot listen
+// where the tunnel listens. The running bond's speed per leg is the bar a new leg must reach 10 % of.
+func bondRetestReverse(n, cur string, log func(string)) bool {
+	tok, err := readAutoTok(n)
+	if err != nil || tok.Auto == "" {
+		Ok("'" + n + "' is a hand-made reverse bond: its exit server dials only the legs it was given, so there is no other carrier to try.")
+		return true
+	}
+	legs := strings.Split(cur, "+")
+	atAddr = hostOf(tok.Peer)
+	prev := bondFailGet(n)
+	type cand struct{ c, port string }
+	var cands []cand
+	if isIPv4(atAddr) && !slices.Contains(legs, "icmp") {
+		cands = append(cands, cand{"icmp", ""})
+	}
+	for _, e := range strings.Split(planPart(tok.Auto, "r"), ",") {
+		c, p := strings.SplitN(e, ":", 2)[0], planEntryPort(e)
+		if c == "" || c == "icmp" || p == "" || slices.Contains(legs, c) || !CanBond(c) || !carrierOkHere(c) {
+			continue
+		}
+		cands = append(cands, cand{c, p})
+	}
+	slices.SortStableFunc(cands, func(a, b cand) int { // last run's failures first: they are what a retest is for
+		fa, fb := strings.Contains(","+prev+",", ","+a.c+","), strings.Contains(","+prev+",", ","+b.c+",")
+		switch {
+		case fa && !fb:
+			return -1
+		case fb && !fa:
+			return 1
+		}
+		return 0
+	})
+	key := pskOf(mustRead(filepath.Join(P.Conf, n+".key")))
+	kd, err := atPrep(key)
+	if err != nil {
+		Err("Could not prepare the test directory.")
+		return false
+	}
+	defer kd.cleanup()
+	atKeyFile, atTok = kd.dir+"/key", Token{Path: orStr(Cfg(n, "path"), "/wat"), Icmp: Cfg(n, "icmp-type")}
+	defer func() { atKeyFile = "" }()
+	atQuiet, atMB, atStop, atSkip, atAct = true, 1, false, "", ""
+	av, ar = nil, nil
+	bar, total := 0.0, 0
+	if _, mp := SplitHP(Cfg(n, "metrics")); isDigits(mp) {
+		if s, err := statsOf(n); err == nil && get(s, "alive") == "true" {
+			avAdd("reverse bond "+cur+" (running)", cur, "r", atAddr, "", "", "", "", "", "", "", "")
+			atMeasure(0, atoi(mp))
+			total += 2 * atMB
+			if ar[0].OK {
+				bar = atScore(0) / float64(len(legs))
+				log(fmt.Sprintf(" (reverse bond, running): %.1f down / %.1f up MB/s", ar[0].Down, ar[0].Up))
+			}
+		}
+	}
+	for _, c := range tinfo(n).Cars {
+		st := "up"
+		if c.Muted == "true" {
+			st = "muted"
+		} else if c.Alive != "true" {
+			st = "down"
+		}
+		log("/" + c.Name + " (in the bond): " + st)
+	}
+	budget := atoi(ConfGet("bondretest-budget", ""))
+	if budget <= 0 {
+		budget = bondRetestBudgetMB
+	}
+	nfit := bondBudgetFit(len(cands), max(budget-total, 2))
+	var added, addPort, failed, tested []string
+	for _, x := range cands[:nfit] {
+		if x.c == "icmp" {
+			avAdd("icmp reverse", "icmp", "r", atAddr, "", "", "", "", "", "", "", "")
+		} else {
+			avAdd(x.c+" reverse", x.c, "r", JoinHP(atAddr, x.port), x.port, "", "", "", "", "", "", "")
+		}
+		k := len(av) - 1
+		atProbe(k, atWaitFor(av[k]))
+		tested = append(tested, x.c)
+		total += 2 * atMB
+		switch r := ar[k]; {
+		case r.OK && bondWorth(atScore(k), bar):
+			added, addPort = append(added, x.c), append(addPort, x.port)
+			log(fmt.Sprintf("/%s works now: %.1f down / %.1f up MB/s, adding it to the bond", x.c, r.Down, r.Up))
+		case r.OK:
+			log("/" + x.c + " works but is too slow next to the bond; not adding it")
+		default:
+			failed = append(failed, x.c)
+			log("/" + x.c + " failed: " + r.Why)
+		}
+	}
+	if len(added) > 0 {
+		nw := cur + "+" + strings.Join(added, "+")
+		ok := VCarrierList(nw)
+		for _, a := range added {
+			ok = ok && carrierOkHere(a)
+		}
+		if !ok {
+			log(": '" + nw + "' is not a carrier list this engine can run; keeping the bond unchanged")
+			added = nil
+		} else {
+			for j, a := range added {
+				if addPort[j] != "" { // the companion on the exit server dials this plan port
+					SetValue(n, "listen-"+a, "\":"+addPort[j]+"\"")
+					p2FWOpen(addPort[j] + "/" + p2Rproto(a))
+				}
+			}
+			SetValue(n, "carrier", nw)
+			log(": adding " + strings.Join(added, " ") + " to the reverse bond (" + cur + " -> " + nw + "), restarting the tunnel")
+			_ = Restart(Unit(n))
+			Ok("Added " + strings.Join(added, " ") + " to '" + n + "' (bond now " + nw + "). The tunnel restarted.")
+		}
+	}
+	if len(added) == 0 {
+		msg := "No carrier to add: the bond keeps its legs"
+		if len(cands) == 0 {
+			msg = "Every reverse carrier of this tunnel's plan is in the bond already"
+		} else if prev != "" {
+			msg += " (still failing: " + prev + ")"
+		}
+		Ok(msg + ".")
+	}
+	nf := bondFailNext(prev, cur, strings.Join(tested, " "), strings.Join(failed, " "))
+	bondFailSet(n, nf)
+	log(fmt.Sprintf(": probed %s (%d MB of test traffic)", orStr(strings.Join(tested, " "), "nothing new"), total))
+	return true
+}
+
 // ---- the Bonding screen ----
 
 func bondingMenu(n string) {
@@ -374,8 +645,9 @@ func bondingMenu(n string) {
 		items = append(items,
 			Item{Key: "t", Label: "Mute or unmute a path"},
 			Item{Key: "a", Label: "Add a carrier", Desc: "auto tunnels on the entry server"},
+			Item{Key: "v", Label: "Add a reverse leg", Desc: "the exit server dials in on tcp/tls/ws/...; paired tunnels"},
 			Item{Key: "d", Label: "Remove a carrier", Desc: "auto tunnels on the entry server"})
-		acts = append(acts, "mute", "add", "del")
+		acts = append(acts, "mute", "add", "addrev", "del")
 		i, k := Choose(func(w io.Writer) { Title(w, "Bonding", n+" · "+cr); bondPaths(w, ti) }, items, &sel,
 			[]string{"⏎", "change", "esc", "back"}, 2*time.Second)
 		if i < 0 {
@@ -443,6 +715,16 @@ func bondingMenu(n string) {
 			SetValue(n, "bond-mode", modes[j].Label)
 			Ok("Set bond-mode: " + modes[j].Label)
 			restart("Restart '" + n + "' to apply the mode?")
+		case "addrev":
+			Hint("A reverse leg runs the other way: the exit server dials this server. With the direct legs in the same bond, the tunnel keeps going when one direction is blocked.")
+			if !AskOK("Carrier for the reverse leg ("+strings.Join(revLegBases, ", ")+")", "tls", func(s string) bool { return slices.Contains(revLegBases, s) }) {
+				continue
+			}
+			if err := bondAddReverse(n, ReplyV, func(s string) { Say("  " + s) }); err != nil {
+				Err(err.Error())
+			} else {
+				Ok("Added the " + ReplyV + "-rev leg.")
+			}
 		case "add":
 			if !isAuto {
 				Warn("Adding a carrier here is for auto tunnels on the entry server: the plan already made the exit server listen on every type.")
@@ -458,8 +740,8 @@ func bondingMenu(n string) {
 			switch {
 			case !CarrierOK(nc):
 				Err("Unknown carrier '" + nc + "' (use icmp, udp, tcp, tls, ws, wss, h2, h2c, grpc, gre, ipip or an F19 shape).")
-			case IsShapedCarrier(nc):
-				Err("F19 shaped carriers are single-carrier only (the engine refuses a shaped leg in a '+'-bond).")
+			case !CanBond(nc):
+				Err(nc + " works as a single carrier only (the engine refuses it in a '+'-bond).")
 			case strings.Contains("+"+cr+"+", "+"+nc+"+"):
 				Warn("Carrier '" + nc + "' is already in carrier list '" + cr + "'.")
 			case nc == "icmp":
@@ -486,6 +768,32 @@ func bondingMenu(n string) {
 				restart("Restart '" + n + "' to apply the new bond?")
 			}
 		case "del":
+			if legs := strings.Split(cr, "+"); len(legs) > 1 && slices.ContainsFunc(legs, func(l string) bool { return strings.HasSuffix(l, "-rev") }) {
+				// a reverse leg lives on both servers: offer those here, any tunnel (paired)
+				var revs []Item
+				for _, l := range legs {
+					if strings.HasSuffix(l, "-rev") {
+						revs = append(revs, Item{Label: l, Desc: "reverse leg, removed on both servers"})
+					}
+				}
+				if isAuto {
+					revs = append(revs, Item{Label: "another leg", Desc: "a direct leg of the auto plan"})
+				}
+				rs := 0
+				ClearScreen()
+				j, _ := Choose(func(w io.Writer) { Title(w, "Remove a carrier", n+" · "+cr) }, revs, &rs, []string{"⏎", "remove", "esc", "back"}, 0)
+				if j < 0 {
+					continue
+				}
+				if revs[j].Label != "another leg" {
+					if err := bondDelReverse(n, revs[j].Label); err != nil {
+						Err(err.Error())
+					} else {
+						Ok("Removed " + revs[j].Label + "; " + n + " runs on " + Cfg(n, "carrier") + ".")
+					}
+					break
+				}
+			}
 			if !isAuto {
 				Warn("Removing a carrier here is for auto tunnels on the entry server; for a hand-made bond edit the YAML (tunnel page, o).")
 				break

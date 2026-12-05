@@ -1134,7 +1134,17 @@ func wizardIranWith(tok, name string) bool {
 		atSaveResults(name)
 		atSaveUse(name)
 	}
-	p2StartUnit(name)
+	if !p2StartUnit(name) && autoTok != "" && strings.Contains(t.Carrier, "+") && atFallback.Carrier != "" {
+		Warn("The bond " + t.Carrier + " did not start; using the fastest single carrier instead: " + atFallback.Label)
+		if err := autoApply(name, atFallback, nil); err != nil {
+			Warn(err.Error())
+		} else {
+			t.Carrier, t.Rev = atFallback.Carrier, atFallback.Rev
+			if p := portOf(atFallback.Peer); t.Rev == "1" && p != "" { // the exit server dials this port
+				rports = append(rports, p+"/"+p2Rproto(t.Carrier))
+			}
+		}
+	}
 	if t.Carrier == "icmp" && t.Rev == "1" {
 		kreplyOffer()
 	}

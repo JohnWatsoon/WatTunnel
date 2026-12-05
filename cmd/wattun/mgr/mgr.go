@@ -56,7 +56,7 @@ func Run(args []string) int {
 		cmd = args[0]
 	}
 	switch cmd {
-	case "kharej", "iran", "cdn-tune", "auto-test", "auto-use", "tune-live", "bond-mode", "delete", "uninstall", "matrix", "auto-retest", "bond-retest", "auto-prune",
+	case "kharej", "iran", "cdn-tune", "auto-test", "auto-use", "tune-live", "bond-mode", "delete", "uninstall", "matrix", "auto-retest", "bond-retest", "bond-add-rev", "bond-del-rev", "auto-prune",
 		"pair-token", "add-kharej", "remove-kharej":
 		for _, a := range args {
 			if a == "--yes" {
@@ -340,6 +340,22 @@ func runCommand(cmd string, args []string) int {
 		}
 		Ok("Moved. Both tunnels pick the change up within a few seconds, no restart.")
 		return 0
+	case "bond-add-rev":
+		if !NeedTunnel(posNI(args, 0)) {
+			return 1
+		}
+		if dispatch("mgr_lock") != 0 {
+			return 0
+		}
+		return dispatch("bond_add_rev", posNI(args, 0), posNI(args, 1))
+	case "bond-del-rev":
+		if !NeedTunnel(posNI(args, 0)) {
+			return 1
+		}
+		if dispatch("mgr_lock") != 0 {
+			return 0
+		}
+		return dispatch("bond_del_rev", posNI(args, 0), posNI(args, 1))
 	case "bond-mode":
 		if !NeedTunnel(posNI(args, 0)) {
 			return 1

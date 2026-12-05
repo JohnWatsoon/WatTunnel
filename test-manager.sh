@@ -700,7 +700,9 @@ expect_err_msg "is udp-only in 3.3.9" v_carrier_list 'tcp:down+udp'
 expect_err_msg "every leg is :down" v_carrier_list 'udp:down+udp:down'
 expect_err_msg "every leg is :up" v_carrier_list 'udp:up+udp:up'
 expect_err_msg "only makes sense on a '+'-bond leg" v_carrier_list 'udp:up'
-expect_err_msg "F19 shaped carriers are single-carrier only" v_carrier_list 'sit:up+udp'
+expect_err_msg "works as a single carrier only" v_carrier_list 'sit:up+udp'
+expect_err_msg "works as a single carrier only" v_carrier_list 'udp+spray'
+expect_err_msg "works as a single carrier only" v_carrier_list 'ptcp+tcp'
 rm -f "$SMOKE/err.txt"
 
 # 1f. mute / unmute (Phoenix, 3.3.8): POST /carrier/toggle on the tunnel's metrics server, the leg

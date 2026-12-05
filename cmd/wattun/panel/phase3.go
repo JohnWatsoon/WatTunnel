@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -544,6 +545,17 @@ func (s *Server) schedule(ctx context.Context) {
 			st.ACME = now.Unix()
 			save()
 			s.startACME("schedule", cfg.ACMEName)
+		}
+		// A fresh panel serves a self-signed certificate, which browsers flag as Not secure (field report
+		// 2026-12-05). It asks Let's Encrypt for a certificate for this server's public IP by itself, first a
+		// minute after start and then every 6 hours until one is issued; the renewal above keeps it. Choosing
+		// the self-signed certificate in Settings turns this off (acme-auto: off).
+		if cfg.CertKind == "self" && cfg.ACMEAuto && now.Sub(time.Unix(st.ACME, 0)) >= 6*time.Hour {
+			if ip := net.ParseIP(s.be.Host().IP); ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() {
+				st.ACME = now.Unix()
+				save()
+				s.startACME("auto", ip.String())
+			}
 		}
 	}
 }

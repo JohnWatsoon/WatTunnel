@@ -95,7 +95,7 @@ func panelEnable() bool {
 			return false
 		}
 		cfg = &panel.Config{Port: panelPickPort(), Path: panel.RandToken(16), Title: orStr(host, "server"),
-			User: randLetters(8), PassHash: h}
+			User: randLetters(8), PassHash: h, ACMEAuto: true}
 		_ = os.MkdirAll(P.Conf, 0o755)
 		if err := cfg.SaveAs(panelConf()); err != nil {
 			Err("Could not write " + panelConf() + ": " + err.Error())

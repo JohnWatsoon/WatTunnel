@@ -73,6 +73,8 @@ Usage: $SELF [command]
   auto-use NAME "LABEL[,LABEL]"  switch an auto entry tunnel to tested variants by their result labels, no re-test (several = a bond)
   bond-mode NAME MODE   bonded tunnel: balanced, active-backup, replicate or adaptive, then restart
   bond-retest NAME      bonded the entry tunnel: re-test every leg plus the last failures and add one that works again
+  bond-add-rev NAME C   paired entry tunnel: add carrier C (tcp/tls/ws/wss/h2/h2c/grpc) as a reverse leg; the exit server dials in
+  bond-del-rev NAME C-rev  remove that reverse leg on both servers
   cdn-tune NAME [full]  the entry server CDN tunnel (ws/wss/h2/h2c/grpc): find the Cloudflare edges that serve the domain over ECH + TLS settings, apply (needs wattun 2.2.0)
   heal                  restart the entry tunnels whose link is down (used by the timer)
   bundle [amd64|arm64] [OUT.tar.gz]  build a signed offline install/update bundle (e.g. on the exit server for the entry server)

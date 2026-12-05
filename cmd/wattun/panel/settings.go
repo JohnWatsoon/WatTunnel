@@ -152,7 +152,8 @@ func (s *Server) apiCertOwner(c *call) {
 }
 
 func (s *Server) apiCertSelf(c *call) {
-	s.certChange(c, "certificate: self-signed", useSelfSigned)
+	// picked on purpose: stop the automatic ACME attempts (scheduler)
+	s.certChange(c, "certificate: self-signed", func(cfg *Config) error { cfg.ACMEAuto = false; return useSelfSigned(cfg) })
 }
 
 func (s *Server) apiCertCA(c *call) {

@@ -54,17 +54,18 @@ function hash(a,b){const s=Math.sin(a*127.1+b*311.7)*43758.5453;return s-Math.fl
 
 /* ---------- places ---------- */
 // Positions come from the server's IP-location cache (overview.geo, keyed by address). An address it could not
-// place yet falls back: this server to Tehran (Iran side) or Europe (Kharej side), a Kharej server to a European
-// anchor in pairing order.
+// place yet falls back: this server to Tehran only when it is an entry (Iran) server, else to Europe; a Kharej
+// server to a European anchor in pairing order. A fresh server with no tunnel is not an Iran server: it used to
+// light up Iran while its place was still being looked up (field report 2026-12-05).
 const IRAN_LL=[51.4,35.7];
 const ANCHORS=[[8.7,50.1],[24.9,60.2],[4.9,52.4],[2.35,48.9],[13.4,52.5],[-0.1,51.5],[16.4,48.2],[18.1,59.3]];
 const C_OK='62,224,138',C_BAD='255,93,98',C_IR='154,140,255';
 function regionOf(lon,lat){return inPoly(lon,lat,IRAN)?1:0}
 function places(){
   const ov=S.ov;const geo=ov.geo||{};const g=geo[ov.host.ip];
-  // not placed yet: an Iran server falls back to Tehran, a Kharej server to the first European anchor
-  const kx=ov.host.role==='kharej';
-  const me={ll:g?[g.lon,g.lat]:kx?ANCHORS[0]:IRAN_LL,city:g?(g.city||g.cc):'',cc:g?g.cc:(kx?'':'IR?'),known:!!g};
+  // not placed yet: an entry server falls back to Tehran, anything else to the first European anchor
+  const ir=ov.host.role==='iran'||(!ov.host.role&&ov.tunnels.some(t=>t.role==='Iran'));
+  const me={ll:g?[g.lon,g.lat]:ir?IRAN_LL:ANCHORS[0],city:g?(g.city||g.cc):'',cc:g?g.cc:(ir?'IR?':''),known:!!g};
   const kh=ov.kharej.map((k,i)=>{const q=geo[k.host];return {k,ll:q?[q.lon,q.lat]:ANCHORS[i%ANCHORS.length],city:q?(q.city||q.cc):'',cc:q?q.cc:'',known:!!q}});
   return {me,kh};
 }
@@ -767,11 +768,11 @@ $('#tfOffBtn').addEventListener('click',async()=>{
 });
 $('#unBtn').addEventListener('click',async()=>{
   const r=await api('settings/username',{method:'POST',body:{user:$('#unNew').value.trim(),pass:$('#unPass').value}});
-  $('#unErr').textContent=r.ok?'':(r.j.error||'Failed.');if(r.ok){$('#unPass').value='';if(S.me)S.me.user=r.j.user;$('#unBtn').textContent='Changed';setTimeout(()=>{$('#unBtn').textContent='Change name'},2000)}
+  $('#unErr').textContent=r.ok?'':(r.j.error||'Failed.');if(r.ok){$('#unPass').value='';if(S.me)S.me.user=r.j.user;P.toast('Username changed to '+r.j.user+'. Use it the next time you sign in.');$('#unBtn').textContent='Changed';setTimeout(()=>{$('#unBtn').textContent='Change name'},2000)}
 });
 $('#pwBtn').addEventListener('click',async()=>{
   const r=await api('settings/password',{method:'POST',body:{old:$('#pwOld').value,new:$('#pwNew').value}});
-  $('#pwErr').textContent=r.ok?'':(r.j.error||'Failed.');if(r.ok){$('#pwOld').value='';$('#pwNew').value='';$('#pwErr').textContent='';$('#pwBtn').textContent='Changed';setTimeout(()=>{$('#pwBtn').textContent='Change password'},2000)}
+  $('#pwErr').textContent=r.ok?'':(r.j.error||'Failed.');if(r.ok){$('#pwOld').value='';$('#pwNew').value='';$('#pwErr').textContent='';P.toast('Password changed. Use the new one the next time you sign in.');$('#pwBtn').textContent='Changed';setTimeout(()=>{$('#pwBtn').textContent='Change password'},2000)}
 });
 $('#outAll').addEventListener('click',async()=>{try{await api('logout-all',{method:'POST'})}catch(e){}showLogin()});
 

@@ -1804,6 +1804,10 @@ type atChoice struct {
 	Carrier, Peer, Path, SNI, Rev, Extra, Label, Key string
 }
 
+// atFallback: the fastest single row of the last pick when that pick was a bond (autoIranFront), so a new tunnel
+// whose bond the engine still refuses starts on one carrier instead of being deleted (4.5.1).
+var atFallback atChoice
+
 func atToT(sel []int) (atChoice, error) {
 	var c atChoice
 	atPicks = atPicks[:0]
@@ -1924,7 +1928,7 @@ func atCdnLines(i int) string {
 // at_joinable_summary — joinable direct/CDN and reverse row numbers (1-based).
 func atJoinableSummary(rank []int) (jd, jr []int) {
 	for k, i := range rank {
-		if strings.Contains(av[i].Car, "+") || isShapedRaw(av[i].Car) || isShapedUDP(av[i].Car) || avAnti(av[i]) {
+		if !CanBond(av[i].Car) || avAnti(av[i]) {
 			continue
 		}
 		if av[i].Kind == "r" {
@@ -2570,6 +2574,10 @@ func autoIranFront(tok Token) (atChoice, error) {
 	if err != nil {
 		return c, fmt.Errorf("Cancelled.")
 	}
+	atFallback = atChoice{}
+	if len(sel) > 1 { // a bond that still fails to start falls back to the fastest single row, not a deleted tunnel
+		atFallback, _ = atToT([]int{rank[0]})
+	}
 	ch, err := atToT(sel)
 	if err != nil {
 		return c, err
@@ -2626,11 +2634,50 @@ func autoRefine(rank []int) []int {
 }
 
 // at_choose — pick from the table. Non-interactive: --pick best|bond|rbond|N|N,N.
+// atBondBest is the bond an auto pick makes (4.5.1; the panel's "Bond the best N" uses the same rule): the side of the
+// fastest joinable row (direct and CDN, or reverse), the rows of that side within half of its speed, each carrier
+// once, at most three. nil when fewer than two qualify. Before 4.5.1 "bond" took every direct row however slow, even
+// one the engine refuses in a bond (spray), and preferred the direct side over a faster reverse one.
+func atBondBest(rank []int) []int {
+	side := func(i int) bool { return av[i].Kind == "r" }
+	var out []int
+	lead := -1
+	cars := map[string]bool{}
+	for _, i := range rank {
+		if !CanBond(av[i].Car) || avAnti(av[i]) || !ar[i].OK {
+			continue
+		}
+		if lead < 0 {
+			lead = i
+		}
+		if side(i) != side(lead) || cars[av[i].Car] || ar[i].Down < ar[lead].Down*0.5 {
+			continue
+		}
+		cars[av[i].Car] = true
+		if out = append(out, i); len(out) == 3 {
+			break
+		}
+	}
+	if len(out) < 2 {
+		return nil
+	}
+	return out
+}
+
+// atLabels: the row labels of sel, joined with " + ".
+func atLabels(sel []int) string {
+	l := make([]string, len(sel))
+	for k, i := range sel {
+		l[k] = av[i].Label
+	}
+	return strings.Join(l, " + ")
+}
+
 func atChoose(rank []int, nonInteractive bool, niPick string) ([]int, error) {
 	best := rank[0]
 	var bond, rbond []int
 	for _, i := range rank {
-		if strings.Contains(av[i].Car, "+") || isShapedRaw(av[i].Car) || isShapedUDP(av[i].Car) {
+		if !CanBond(av[i].Car) {
 			continue
 		}
 		if av[i].Kind == "d" && !avAnti(av[i]) {
@@ -2648,11 +2695,8 @@ func atChoose(rank []int, nonInteractive bool, niPick string) ([]int, error) {
 		case pick == "best":
 			return []int{best}, nil
 		case pick == "bond":
-			if len(bond) >= 2 {
-				return bond, nil
-			}
-			if len(rbond) >= 2 {
-				return rbond, nil
+			if b := atBondBest(rank); b != nil {
+				return b, nil
 			}
 			return []int{best}, nil
 		case pick == "rbond":
@@ -2674,10 +2718,9 @@ func atChoose(rank []int, nonInteractive bool, niPick string) ([]int, error) {
 	canJoin := len(jd) >= 2 || len(jr) >= 2
 	fmt.Fprintln(Stdout)
 	fmt.Fprintf(Stdout, "  %s  Use #1 %s(%s · %.1f / %.1f MB/s)%s\n", keyLabel("Enter"), GRY, av[best].Label, ar[best].Down, ar[best].Up, RST)
-	if len(bond) >= 2 {
-		fmt.Fprintf(Stdout, "  %s      Bond all %d direct carriers %s(failover + aggregate)%s\n", keyLabel("b"), len(bond), GRY, RST)
-	} else if len(rbond) >= 2 {
-		fmt.Fprintf(Stdout, "  %s      Bond all %d reverse carriers %s(failover + aggregate)%s\n", keyLabel("b"), len(rbond), GRY, RST)
+	bb := atBondBest(rank)
+	if bb != nil {
+		fmt.Fprintf(Stdout, "  %s      Bond the best %d %s(%s: failover + aggregate)%s\n", keyLabel("b"), len(bb), GRY, atLabels(bb), RST)
 	}
 	var opts []string
 	if len(rank) > 1 {
@@ -2699,13 +2742,10 @@ func atChoose(rank []int, nonInteractive bool, niPick string) ([]int, error) {
 		case "enter":
 			return []int{best}, nil
 		case "b", "B":
-			if len(bond) >= 2 {
-				return bond, nil
+			if bb != nil {
+				return bb, nil
 			}
-			if len(rbond) >= 2 {
-				return rbond, nil
-			}
-			Warn("Bonding needs two or more working direct or reverse carriers.")
+			Warn("Bonding needs two or more working carriers on one side (direct or reverse) within half of the fastest one's speed.")
 		case "c", "C": // custom join (bash at_custom): rows of one kind, each carrier once
 			if !canJoin {
 				Warn("Joining needs at least two compatible direct rows or two reverse rows.")
@@ -3140,21 +3180,8 @@ func autoRetest(name string) error {
 	pol := strings.TrimSpace(mustRead(filepath.Join(P.Conf, name+".policy")))
 	sel := []int{winner}
 	if pol == "bond" {
-		var bondC, rbondC []int
-		for _, i := range rank {
-			if strings.Contains(av[i].Car, "+") || isShapedRaw(av[i].Car) || isShapedUDP(av[i].Car) {
-				continue // B4: shaped carriers never join a bond
-			}
-			if av[i].Kind == "d" && !avAnti(av[i]) {
-				bondC = append(bondC, i)
-			} else if av[i].Kind == "r" {
-				rbondC = append(rbondC, i)
-			}
-		}
-		if len(bondC) >= 2 {
-			sel = bondC
-		} else if len(rbondC) >= 2 {
-			sel = rbondC
+		if b := atBondBest(rank); b != nil {
+			sel = b
 		}
 	}
 	ch, terr := atToT(sel)

@@ -529,9 +529,31 @@ var tunnelTools = map[string]struct{ title, cmd string }{
 	"resettraffic": {"Reset the traffic counters of ", "reset-traffic"},
 }
 
+// revLegs: the carriers a reverse bond leg can use (engine 4.1.2 -rev legs).
+var revLegs = map[string]bool{"tcp": true, "tls": true, "ws": true, "wss": true, "h2": true, "h2c": true, "grpc": true}
+
 func (s *Server) apiTunnelTool(c *call) {
-	var in struct{ Op string }
+	var in struct{ Op, Carrier string }
 	_ = c.json(&in)
+	if in.Op == "addrev" || in.Op == "delrev" { // a reverse leg: changes both servers, so a job
+		t, ok := s.tunnel(c.arg[0])
+		base := strings.TrimSuffix(in.Carrier, "-rev")
+		if !ok || t.Role != "Iran" || !revLegs[base] {
+			c.fail(http.StatusBadRequest, "A reverse leg is added on an entry tunnel and uses tcp, tls, ws, wss, h2, h2c or grpc.")
+			return
+		}
+		cmd, title := "bond-add-rev", "Add the reverse leg "+base+"-rev to "
+		if in.Op == "delrev" {
+			cmd, title = "bond-del-rev", "Remove the reverse leg "+base+"-rev from "
+		}
+		arg := base
+		if in.Op == "delrev" {
+			arg = base + "-rev"
+		}
+		id, err := s.jobs.run("tool", title+t.Name, c.sess.User, s.be.ManagerArgv(cmd, t.Name, arg, "--yes"))
+		s.jobReply(c, cmd, t.Name+" "+arg, id, err)
+		return
+	}
 	tool, known := tunnelTools[in.Op]
 	t, ok := s.tunnel(c.arg[0])
 	if !known || !ok || (in.Op != "resettraffic" && t.Role != "Iran") {

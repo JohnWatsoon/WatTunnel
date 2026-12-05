@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -492,8 +493,19 @@ func (p execProc) Kill() error {
 	if p.c.Process == nil {
 		return nil
 	}
+	// SIGTERM first: the engine then closes its carrier and removes what it set up (a ptcp probe's
+	// wattun-ptcp iptables rule stayed behind after a plain SIGKILL, doctor report 2026-12-05).
+	done := make(chan struct{})
+	go func() { _, _ = p.c.Process.Wait(); close(done) }()
+	if p.c.Process.Signal(syscall.SIGTERM) == nil {
+		select {
+		case <-done:
+			return nil
+		case <-time.After(3 * time.Second):
+		}
+	}
 	err := p.c.Process.Kill()
-	_, _ = p.c.Process.Wait()
+	<-done
 	return err
 }
 

@@ -554,6 +554,8 @@ wattun auto-test NAME  # re-run the Auto mode test
 wattun cdn-tune NAME   # re-tune a Cloudflare tunnel
 wattun auto-ip NAME IP # tell an auto tunnel Iran's IP (on Kharej)
 wattun bond-retest NAME        # bonded Iran tunnel: re-test its legs and add one that works again
+wattun bond-add-rev NAME tls   # paired Iran tunnel: add tls-rev, a leg the exit server dials in on (4.5.1)
+wattun bond-del-rev NAME tls-rev  # take that leg out on both servers
 wattun move-ports FROM TO "8443:443,53/udp" # move port mappings between Iran tunnels (4.0.3)
 wattun rename OLD NEW          # rename a tunnel on this server; its other side keeps its own name (4.0.11)
 wattun tune-live NAME          # Auto tune: keep the carrier, try each sessions/conns value on the live tunnel, keep the fastest (4.0.11)
@@ -935,8 +937,17 @@ peer-tls-rev: 198.51.100.7:9443    # the entry server's IP and its listen-tls-re
 
 Both ends need 4.1.2: an older end exits with "unknown -carrier". A `-rev` leg also takes `src-ip-NAME`, and it
 counts as reverse for `-sessions` (one session only), for the `fake-mode: sum|seqsum` refusal and for
-`allow-clients` (ignored with a warning). The managers accept the names in a hand-made config (Advanced YAML); the
-auto plan does not offer them yet.
+`allow-clients` (ignored with a warning).
+
+Adding one by hand is not needed (4.5.1). On a paired entry tunnel, the Bonding screen's **Add a reverse leg** (Go
+manager), the panel's tunnel drawer row **Add a reverse leg**, or `wattun bond-add-rev NAME tls` does both ends: it
+picks a random free port here, changes the exit server through the pairing (`carrier += tls-rev`,
+`peer-tls-rev: <this server's public IP>:<port>`), opens the port in the firewall, writes `listen-tls-rev` and the
+carrier here and restarts. When the new leg is not alive within 60 s, both servers are put back as they were (the
+usual cause: a firewall in front of this server, or a path that blocks that direction). `wattun bond-del-rev NAME
+tls-rev`, the Bonding screen's Remove, or the panel's Remove on the leg's row takes one out on both ends. Both ends
+need 4.1.2 or newer; the command checks the exit server's version first. The automatic carrier test still does not
+bond direct and reverse rows together on its own: it bonds the best rows of one side (see Auto mode).
 
 ### Bond modes
 
@@ -1030,7 +1041,11 @@ the YAML (the engine rejects unknown keys).
 - Writes its decisions to the journal (`logger -t wattun-bondretest`): which leg failed, which works now, what was
   added, and the total traffic spent.
 
-Limits: the entry side only (the side that dials the bond), and not a reverse bond (the exit server is the dialing side there).
+Limits: the entry side only. A reverse bond (the exit server dials every leg) is re-tested too since 4.5.1: the run
+measures the running bond through its metrics port, probes the carriers of the reverse plan that are not in the bond
+(icmp too, when the exit server has an IPv4 address) the way the auto test does, and adds one that reaches the bar by
+opening `listen-<carrier>` here on its plan port. A reverse bond made by hand (no auto token) has no plan to take a
+carrier from; the run says so and changes nothing.
 Setting the value to `off`, or deleting the tunnel, removes the timer.
 
 ### Fake-SNI field test (2.10.12)
@@ -1552,10 +1567,15 @@ connect (the exit server's reverse dialer backoff made most of them fail with "n
 temp files are in `/run/wattun-auto`. Reverse test ports are opened in the
 firewall only during their probe. Since 2.1.1 the manager opens ufw/firewalld ports without a confirm, the exit server does not
 ask which ports the entry server may reach (all are allowed; restrict later in the port editor), and the entry server enables auto-heal by
-itself (off: `wattun` → `s` → `h`). The table is ranked by download plus upload (ties: lower RTT) and accepts Enter (best), `b` (bond all working direct
-carriers, or all working reverse carriers when fewer than two direct carriers pass), `c` (join rows you pick — either
+itself (off: `wattun` → `s` → `h`). The table is ranked by download plus upload (ties: lower RTT) and accepts Enter (best), `b` (bond the best: since 4.5.1 the
+side, direct or reverse, of the fastest bondable row, with that side's rows within half its speed, each carrier once,
+at most three; before 4.5.1 it took every working direct row however slow), `c` (join rows you pick — either
 2+ direct/CDN rows or 2+ reverse rows, separated by spaces, commas or `+`; direct and reverse cannot be mixed), `1`-`N`
-(one variant) and `q`. The normal wizard continues at port mapping. The token is saved in `/etc/wattun/NAME.auto`.
+(one variant) and `q`. Rows the engine refuses in a `+` bond never join one: the shaped carriers, `ptcp` and `spray`
+(4.5.1: the managers and the panel used to miss ptcp and spray, an unattended bond pick took `udp+spray+gre+icmp`,
+and the engine refused it at start; tests now pin the managers' and the panel's rule to the engine's). When a picked
+bond still does not start, the new tunnel falls back to the fastest single carrier instead of being deleted. The
+normal wizard continues at port mapping. The token is saved in `/etc/wattun/NAME.auto`.
 
 **Test presets (3.0.2; `fast`/`reverse` since 3.4.3).** Before the test starts the manager asks what to test. *Normal* (Enter) is the test above, without anti-censor
 variants; its worst-case traffic and a rough time are printed before it starts (see "Bandwidth of the test"). *Anti-censor fast* (`f`) adds, for every
@@ -3695,7 +3715,7 @@ through to the binary.
 
 | Path | What |
 |---|---|
-| `/etc/wattun/panel.conf` | Port, secret path, title, user, bcrypt password hash, TOTP secret, last used TOTP step, hashed recovery codes, certificate, allowlist, alert thresholds and schedules. Mode 0600. Deliberately not `.yml`: the managers list every `*.yml` as a tunnel. Keys: `port`, `path`, `title`, `user`, `pass`, `totp`, `totp-last`, `recovery`, `cert`, `cert-key`, `cert-kind` (`self`, `owner`, `ca`, `acme`), `acme-name`, `allow` (comma-separated IPs and ranges, empty = anyone), `alert-loss` (%, default 5), `alert-disk` (%, 90), `alert-ram` (%, 90), `speedtest-every` (hours, 0 = off), `backup-every` (hours, 0 = off), `backup-keep` (7). Edit by hand only with the panel stopped. |
+| `/etc/wattun/panel.conf` | Port, secret path, title, user, bcrypt password hash, TOTP secret, last used TOTP step, hashed recovery codes, certificate, allowlist, alert thresholds and schedules. Mode 0600. Deliberately not `.yml`: the managers list every `*.yml` as a tunnel. Keys: `port`, `path`, `title`, `user`, `pass`, `totp`, `totp-last`, `recovery`, `cert`, `cert-key`, `cert-kind` (`self`, `owner`, `ca`, `acme`), `acme-name`, `acme-auto` (`off` stops the automatic Let's Encrypt attempt, 4.5.1), `allow` (comma-separated IPs and ranges, empty = anyone), `alert-loss` (%, default 5), `alert-disk` (%, 90), `alert-ram` (%, 90), `speedtest-every` (hours, 0 = off), `backup-every` (hours, 0 = off), `backup-keep` (7). Edit by hand only with the panel stopped. |
 | `/etc/wattun/.panel.crt`, `.panel.key` | Self-signed ECDSA P-256 certificate, 10 years, SAN = the server's IPs. The other tiers write `.panel-owner.*`, `.panel-ca.*` (leaf) and `.panel-acme.*`; the private CA itself is `.panel-ca.crt` / `.panel-ca.key`. |
 | `/var/lib/wattun/panel/outages.jsonl` | Closed watchdog outages, kept 90 days. |
 | `/var/lib/wattun/panel/sessions` | Signed-in browsers: sha256 of the cookie (never the cookie), user, IP, browser, created and last seen. A panel restart (an update) keeps everyone signed in. |
@@ -3708,8 +3728,11 @@ through to the binary.
 
 ### TLS
 
-Entry servers often cannot reach an ACME CA, so the panel makes its own certificate and the browser shows a
-warning on first visit. Compare the SHA-256 fingerprint the console printed with the one the browser shows, then
+The panel starts on its own self-signed certificate and, since 4.5.1, asks Let's Encrypt for a certificate for the
+server's public IP by itself: a minute after start, then every 6 hours until one is issued (the ACME row below; an
+entry server that cannot reach the CA keeps the self-signed one and retries). Choosing "Back to self-signed" in
+Settings turns the automatic attempt off (`acme-auto: off` in `panel.conf`). Until a certificate is issued the
+browser shows a warning on first visit. Compare the SHA-256 fingerprint the console printed with the one the browser shows, then
 accept it. Settings -> Certificate switches between four kinds without a restart (the listener picks the new pair
 up at once; a pair that does not load leaves the old one in place):
 
@@ -3833,7 +3856,8 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   (`wattun matrix NAME --yes`, every fake-SNI x mode x ECH combination; the entry server pool carriers, not reverse), *Tune
   Cloudflare path* (`wattun cdn-tune NAME --yes`; the entry server CDN carriers with a domain), *Re-test bond legs*
   (`bond-retest`) and *Reset traffic* (`reset-traffic`). Route: `POST /api/tunnels/NAME/tool {op}` with op
-  `acmatrix|cdntune|bondretest|resettraffic`.
+  `acmatrix|cdntune|bondretest|resettraffic`, plus `addrev|delrev` with `carrier` (4.5.1, a reverse bond leg on both
+  servers: `wattun bond-add-rev` / `bond-del-rev`).
 - **Move ports** (the entry server, 4.0.3) moves ticked mappings to another entry tunnel (`POST /api/tunnels/NAME/move-ports
   {to, ports}`, CLI `wattun move-ports`). A paired target gets the missing target ports added to its exit server
   allowlist first (`tunnel.edit`, which restarts that exit unit); an unpaired one must already allow them. The

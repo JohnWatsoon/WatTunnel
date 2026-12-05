@@ -24,7 +24,7 @@ type Geo struct {
 type geoCache struct {
 	mu    sync.Mutex
 	m     map[string]Geo
-	tried map[string]time.Time // last failed lookup, retried after an hour
+	tried map[string]time.Time // last failed lookup, retried after 10 minutes
 }
 
 func (s *Server) geoFile() string { return filepath.Join(s.dataDir, "geo.json") }
@@ -61,8 +61,9 @@ func publicAddr(a string) bool {
 	return ip == nil || !(ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified())
 }
 
-// geoRefresh looks up every address of this server and its Kharej servers that has no place yet.
-func (s *Server) geoRefresh(now time.Time) {
+// geoRefresh looks up every address of this server and its Kharej servers that has no place yet. It reports
+// whether this server has a place now.
+func (s *Server) geoRefresh(now time.Time) bool {
 	want := []string{s.be.Host().IP}
 	s.khMu.Lock()
 	for _, k := range s.kh {
@@ -78,7 +79,7 @@ func (s *Server) geoRefresh(now time.Time) {
 		_, have := s.geo.m[a]
 		last := s.geo.tried[a]
 		s.geo.mu.Unlock()
-		if have || now.Sub(last) < time.Hour {
+		if have || now.Sub(last) < 10*time.Minute {
 			continue
 		}
 		g, err := s.be.Geo(a)
@@ -96,16 +97,23 @@ func (s *Server) geoRefresh(now time.Time) {
 		s.geo.mu.Unlock()
 		os.WriteFile(s.geoFile(), b, 0o600)
 	}
+	s.geo.mu.Lock()
+	_, placed := s.geo.m[want[0]]
+	s.geo.mu.Unlock()
+	return placed
 }
 
-// pollGeo runs geoRefresh soon after start (the Kharej list needs one poll first), then every 2 minutes.
+// pollGeo runs geoRefresh soon after start, every 15 seconds while this server has no place yet (its public IP
+// may not be known in the first seconds, and a freshly opened panel showed "place unknown"), then every 2 minutes.
 func (s *Server) pollGeo(ctx context.Context) {
-	for d := 20 * time.Second; ; d = 2 * time.Minute {
+	for d := 3 * time.Second; ; {
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(d):
 		}
-		s.geoRefresh(time.Now())
+		if d = 2 * time.Minute; !s.geoRefresh(time.Now()) {
+			d = 15 * time.Second
+		}
 	}
 }

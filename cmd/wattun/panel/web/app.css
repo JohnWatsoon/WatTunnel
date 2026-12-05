@@ -1318,3 +1318,6 @@ dialog#dlg{border-radius:24px;padding:26px;background:linear-gradient(180deg,rgb
   #dActs>.qbar,#dActs>.ofold{grid-column:1/-1}
   #dActs>.ogrp{margin-top:0}
 }
+/* the dialog's top edge stays put while its content grows or shrinks (the next step, an error line, the job board).
+   Centred, every height change moved the whole dialog up or down, which read as a jump (owner report 2026-12-05). */
+dialog#dlg{margin:min(12vh,96px) auto auto;max-height:calc(100dvh - min(12vh,96px) - 24px)}
