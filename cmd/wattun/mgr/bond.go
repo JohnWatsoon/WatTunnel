@@ -86,13 +86,20 @@ func bondAddReverse(n, c string, say func(string)) error {
 	}
 	ps := fmt.Sprint(port)
 	say(fmt.Sprintf("The exit server dials %s:%s for the %s leg (a random free port; opened in the firewall).", ip, ps, leg))
+	// the exit server may still carry this leg from an earlier switch that left it behind: appending it again
+	// wrote "...+tcp-rev+tcp-rev", which the engine refuses, and the exit tunnel stopped (field, 4.5.2). Re-point
+	// the old leg instead; the undo takes it out, since this side never listened for it.
+	kNew, kUndo := kcar+"+"+leg, kcar
+	if kl := strings.Split(kcar, "+"); slices.Contains(kl, leg) {
+		kNew, kUndo = kcar, strings.Join(slices.DeleteFunc(kl, func(x string) bool { return x == leg }), "+")
+	}
 	// the exit server first, while the pairing channel is surely up; it keeps dialing until this side listens
 	if _, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin,
-		"set": map[string]string{"carrier": kcar + "+" + leg, "peer-" + leg: JoinHP(ip, ps)}}); err != nil || refused != "" {
+		"set": map[string]string{"carrier": kNew, "peer-" + leg: JoinHP(ip, ps)}}); err != nil || refused != "" {
 		return fmt.Errorf("the exit server did not take the change, nothing changed: %v%s", err, refused)
 	}
 	undoThere := func() (string, error) {
-		_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin, "set": map[string]string{"carrier": kcar}, "drop": []string{"peer-" + leg}})
+		_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin, "set": map[string]string{"carrier": kUndo}, "drop": []string{"peer-" + leg}})
 		return refused, err
 	}
 	say("The exit server takes it. Opening the leg on this side ...")

@@ -11,10 +11,15 @@ import (
 // bondRevSetup: a paired entry tunnel "ir" on carrier CAR whose exit server takes every change, and a reverse leg
 // that never comes up (the wait is 10 ms), so bondAddReverse always rolls back.
 func bondRevSetup(t *testing.T, car string) (string, *scriptClient, *int) {
+	return bondRevSetupK(t, car, car)
+}
+
+// bondRevSetupK is bondRevSetup with the exit server's carrier KCAR.
+func bondRevSetupK(t *testing.T, car, kcar string) (string, *scriptClient, *int) {
 	dir := scepterCarrierTestConf(t)
 	writeTestYml(t, dir, "ir", "mode: client\ncarrier: "+car+"\npeer: 198.51.100.7:8443\npairing: true\n")
 	doc := ScepterResult{Code: scepterCodeOK, Params: map[string]any{"v": float64(1), "ver": "4.5.0", "state_seq": float64(3),
-		"tunnels": []any{map[string]any{"name": "ir", "carrier": car, "state": "active", "health": "ok"}}}}
+		"tunnels": []any{map[string]any{"name": "ir", "carrier": kcar, "state": "active", "health": "ok"}}}}
 	ok := ScepterResult{Code: scepterCodeOK, Params: map[string]any{}}
 	cl := &scriptClient{byCmd: map[string][]scriptAns{
 		"state.get":   {{r: doc}, {r: doc}, {r: doc}},
@@ -76,5 +81,22 @@ func TestBondAddReverseTakesPath(t *testing.T) {
 	bondAddReverse("ir", "ws", func(string) {})
 	if y := mustRead(filepath.Join(dir, "ir.yml")); !strings.Contains(y, "path: /api/x") {
 		t.Errorf("no exit server path:\n%s", y)
+	}
+}
+
+// The exit server still carries tcp-rev from an earlier switch: the leg is re-pointed, never written twice (the
+// engine refuses a duplicate and the exit tunnel stopped, field 4.5.2), and the undo takes the stale leg out.
+func TestBondAddReverseLegLeftOnExit(t *testing.T) {
+	_, cl, _ := bondRevSetupK(t, "udp", "udp+tcp-rev")
+	bondAddReverse("ir", "tcp", func(string) {})
+	ed := cl.cmds["tunnel.edit"]
+	if len(ed) != 2 {
+		t.Fatalf("tunnel.edit calls = %d", len(ed))
+	}
+	if c := ed[0]["set"].(map[string]string)["carrier"]; c != "udp+tcp-rev" {
+		t.Errorf("exit server carrier = %q", c)
+	}
+	if c := ed[1]["set"].(map[string]string)["carrier"]; c != "udp" {
+		t.Errorf("undo carrier = %q", c)
 	}
 }
