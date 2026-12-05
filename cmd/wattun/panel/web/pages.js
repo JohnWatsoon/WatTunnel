@@ -843,6 +843,7 @@ async function kharejDelete(k,rt){const r=await act('kharej/'+enc(k.host)+'/dele
 const newer=P.newer;
 // every server behind the newest release: Kharej first, then this one (the backend's update-all job)
 P.updateAll=()=>act('update-all',{title:'Update every server',ok:'Update all',confirm:'Each exit server that runs an older version updates itself (its tunnels restart, it rolls back by itself if the new version fails), then this server updates and this page reconnects.'});
+$('#sbUpdB').onclick=()=>P.updateAll();
 
 /* ================= TRAFFIC ================= */
 function dayClock(hours){

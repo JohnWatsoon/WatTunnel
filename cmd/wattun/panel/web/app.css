@@ -1258,3 +1258,48 @@ dialog#dlg{border-radius:24px;padding:26px;background:linear-gradient(180deg,rgb
 .jbar{margin:0 -26px 18px;background:rgba(var(--hi),.06)}
 /* carrier test: the carrier in use gets an edge */
 .jc-row.win{box-shadow:inset 0 0 0 1px rgba(var(--hi),.12)}
+
+/* settings on desktop: one compact row per card. Title on the left, fields side by side, the action at the end */
+.tg-k{background:rgba(var(--hi),.12)}
+.setg .fld input{background:var(--well);border:1px solid var(--line2);border-radius:10px;padding:9px 12px;font-size:14.5px}
+.setg .fld input:focus{border-color:var(--fg)}
+@media (min-width:1181px){
+  .grid.setg{grid-template-columns:minmax(0,1fr);max-width:1180px;gap:12px}
+  .setg>.setmore,.setmore>.grid{display:contents}
+  .setg .card{display:grid;grid-template-columns:200px minmax(0,1fr) minmax(0,1fr) 190px;column-gap:24px;row-gap:0;align-items:end;padding:8px 24px 22px}
+  .setg .card>*,.setg .card>.ch{margin-top:14px}
+  .setg .card>.ch{grid-column:1;grid-row:1/span 12;align-self:start;margin:14px 0 0;display:block}
+  .setg .card>.ch .ct{display:block}
+  .setg .card>.ch .ct .lab{display:block;margin:6px 0 0;font-family:var(--sans);font-size:12.5px;line-height:1.5}
+  .setg .card>.ch .chip{display:inline-block;margin-top:10px}
+  .setg .card>*{grid-column:2/-1}
+  .setg .card>.fld{grid-column:auto;margin-bottom:0}
+  .setg .card>.btn{grid-column:4;justify-self:stretch;justify-content:center;margin-bottom:0}
+  .setg .card>.note{margin-bottom:0;align-self:center}
+  .setg .card>.err:empty{display:none}
+  .setg .card>.ch~.ch{grid-column:2/-1;grid-row:auto;margin:28px 0 0}
+  /* two factor: note and button on one line */
+  .setg #tfOff{display:grid;grid-template-columns:minmax(0,1fr) 190px;column-gap:24px;align-items:center}
+  .setg #tfOff>.note{margin:0}.setg #tfOff>.btn{justify-content:center}
+  .setg #tfSetup{grid-column:1/-1;margin-top:18px}
+  /* sessions: note beside its button, the recovery hint under both */
+  .setg #outAll{grid-row:1;grid-column:4}
+  .setg #outAll~.note{grid-column:2/-1}
+  .setg .card>.note:has(+#outAll){grid-row:1;grid-column:2/4}
+  /* panel access: port beside the address list */
+  .setg .card>.fld:has(#stPort){grid-column:2;align-self:start;display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;row-gap:6px}
+  .setg .fld:has(#stPort)>label,.setg .fld:has(#stPort)>.lab{grid-column:1/-1}
+  .setg .fld:has(#stPort)>.btn{margin:0}
+  .setg .card>.fld:has(#stAllow){grid-column:3;align-self:start}
+  .setg #stAllow{min-height:42px}
+  /* certificate, alerts, this browser */
+  .setg .cetiles{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .setg .ceinfo{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:24px}
+  .setg .ceinfo .kv{flex-direction:column;align-items:flex-start;gap:4px;border:0}
+  .setg .ceinfo .fp,.setg .ceinfo>.btn{grid-column:1/-1}
+  .setg .card>.numf{grid-column:2;align-self:stretch}
+  .setg .card>.numf:nth-child(odd){grid-column:3}
+  .setg .card>.numf:nth-child(-n+3){border-top:0}
+  .setg .card>.tog{grid-column:auto}
+  .setg .card>.sess{grid-column:2/-1}
+}
