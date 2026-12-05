@@ -943,10 +943,17 @@ async function loadSystem(){
     btn('Check for updates','sec push',()=>act('update-check').then(r=>{if(!r)return;toast(newer(r.latest,r.here)?'v'+r.latest+' is out':'Up to date: v'+r.latest+' is the newest');loadSystem()})));
   vr.append(el('p','note',behind?'Update all does the exit servers first, then this one; the page reconnects by itself.':'Every server runs the newest release.'),vt);g.appendChild(vr);
   // the manager's server tools (4.0.3)
-  const st=card('s2','Speed and access','kernel tuning, auto tunnels, who may connect');const stool=(op,label,cls,confirm)=>btn(label,cls,()=>act('server-tool',{body:{op},title:label,confirm,ok:'Start'}));
-  const sw=el('div','tools');sw.append(stool('boost','Kernel speed boost','pri','Turns on BBR, 64 MB socket buffers and FQ on this server. Safe to run again; Undo puts the old values back.'),stool('boost-undo','Undo boost','sec','Puts the kernel settings back as they were before the boost.'),
-    stool('optimize','Re-test auto tunnels','sec','Tests every auto tunnel again now, as the night run does, and switches where a carrier is clearly better.'),
-    stool('fw-on','Iran-only clients','sec','Only Iranian addresses may connect to the client ports of this server. Others are dropped by the firewall.'),stool('fw-off','Allow every address','sec','Removes Iran-only rule from the client ports.'));
+  // each tool is a row that says what it does, grouped like the tunnel page's actions
+  const st=card('s2','Speed and access','kernel tuning, auto tunnels, who may connect');
+  const tool=(op,label,desc,confirm)=>{const r=el('button','btn arow');r.type='button';r.append(el('span','ar-n',label),el('span','ar-d',desc),el('i','ar-c'));
+    r.onclick=()=>P.busy(r,act('server-tool',{body:{op},title:label,confirm,ok:'Start'}));return r};
+  const tg=(title,rows)=>{const g2=el('div','ogrp');g2.appendChild(el('div','og-t',title));rows.forEach(x=>g2.appendChild(x));return g2};
+  const sw=el('div','acts');
+  sw.append(tg('Speed',[tool('boost','Kernel speed boost','BBR, 64 MB socket buffers and FQ on this server','Turns on BBR, 64 MB socket buffers and FQ on this server. Safe to run again; Undo puts the old values back.'),
+      tool('boost-undo','Undo boost','Put the kernel settings back as they were','Puts the kernel settings back as they were before the boost.'),
+      tool('optimize','Re-test auto tunnels','Test every auto tunnel now, as the night run does','Tests every auto tunnel again now, as the night run does, and switches where a carrier is clearly better.')]),
+    tg('Who may connect',[tool('fw-on','Iran-only clients','Only Iranian addresses reach the client ports','Only Iranian addresses may connect to the client ports of this server. Others are dropped by the firewall.'),
+      tool('fw-off','Allow every address','Remove the Iran-only rule from the client ports','Removes Iran-only rule from the client ports.')]));
   st.appendChild(sw);g.appendChild(st);stc.classList.add('s2');g.appendChild(stc);
   // backups
   const bk=card('s2','Backups','settings and keys of this server',btn('Back up now','pri',async()=>{if(await act('backups'))setTimeout(loadSystem,1500)}));
