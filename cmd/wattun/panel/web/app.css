@@ -280,7 +280,12 @@ span.dm>i{width:var(--s);height:var(--s);border-radius:50%;background:currentCol
 .hr{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:3px}
 .hr i{aspect-ratio:1;border-radius:3px;animation:fade .4s both}
 .h0{background:var(--hov2)}.h1{background:color-mix(in srgb,var(--green) 62%,var(--hov2))}.h2{background:var(--orange)}.h3{background:var(--red)}
-.hx{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));font-family:var(--mono);font-size:10.5px;color:var(--dim);margin-top:4px}
+.hx{position:relative;height:14px;font-family:var(--mono);font-size:10.5px;color:var(--dim);margin-top:4px}
+.hx span{position:absolute;top:0;white-space:nowrap}.hx .nw{right:0}
+.hr i{transition:transform .18s cubic-bezier(.16,1,.3,1),filter .18s}.hr i:hover{transform:scaleY(1.35);filter:brightness(1.25)}
+.wd-card{position:relative}
+.wdtip{position:absolute;z-index:6;max-width:320px;background:var(--hov);border-radius:10px;padding:8px 11px;font-size:12px;line-height:1.55;pointer-events:none;box-shadow:0 8px 24px rgb(0 0 0/.28)}
+.wdtip[hidden]{display:none}.wdtip b{font-weight:500}.wdtip div{color:var(--mut)}
 .legend{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 .lg{display:flex;align-items:center;gap:4px}
 .lg i{width:9px;height:9px;border-radius:2.5px}
@@ -370,6 +375,20 @@ details summary{cursor:pointer}
 .warnc{color:var(--slow-fg)}.bad{color:var(--down-fg)}
 /* phases 2-4: dialog, toasts, forms */
 .gl{stroke:var(--line)}
+.gl.gd{stroke-dasharray:2 5;opacity:.7}
+.dchart .tc{cursor:crosshair}
+.dhov{transition:opacity .2s;pointer-events:none}.dhov circle{stroke:var(--card);stroke-width:2;transition:cx .12s ease-out,cy .12s ease-out}
+.dcross{stroke:rgba(var(--hi),.35);stroke-dasharray:2 3}
+.dpulse{transform-box:fill-box;transform-origin:center;animation:dpulse 2s ease-out infinite}
+@keyframes dpulse{from{transform:scale(1);opacity:.6}to{transform:scale(3.2);opacity:0}}
+svg.intro .dln{stroke-dasharray:1 1;animation:ddraw 1.1s cubic-bezier(.16,1,.3,1) both}
+svg.intro .dlat{animation:fade .8s .5s both}
+svg.intro .dar{animation:fade .9s .35s both}
+@keyframes ddraw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+.dtt{top:4px;display:flex;gap:10px;align-items:baseline;font-family:var(--mono);font-size:11.5px}
+.dtt.lf{transform:translate(calc(-100% - 12px),0)}.dtt.rt{transform:translate(12px,0)}.dtt:not(.lf):not(.rt){transform:translate(-50%,0)}
+.dtt .tg{color:var(--green)}.dtt .tb{color:var(--blue)}.dtt .tv{color:var(--violet)}.tt[hidden]{display:none}
+@media (prefers-reduced-motion:reduce){.dpulse{animation:none;opacity:0}}
 .bar{fill:var(--blue)}
 .s2w{grid-column:span 2}
 .tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
@@ -1194,6 +1213,12 @@ dialog#dlg.nt{width:min(720px,calc(100vw - 32px))}
 .tc .dgrid{fill:rgba(var(--hi),.07)}
 .tc .ref{stroke:rgba(var(--hi),.28);stroke-dasharray:2 4}
 .tc .now{stroke:rgba(var(--hi),.35);stroke-dasharray:1 3}
+.tc g.col{transition:opacity .3s}.tc g.col circle{transform-box:fill-box;transform-origin:center;transition:transform .35s cubic-bezier(.16,1,.3,1)}
+.tc svg.hot g.col{opacity:calc(.28 + .72*var(--k,0))}.tc svg.hot g.col circle{transform:scale(calc(1 + .8*var(--k,0)))}
+.tc svg.intro g.col{animation:dotrise .6s cubic-bezier(.16,1,.3,1) both}
+@keyframes dotrise{from{opacity:0;transform:translateY(10px)}}
+.tp-leg i{display:inline-block;width:7px;height:7px;border-radius:50%;margin:0 5px 0 8px;vertical-align:1px}.tp-leg .lg-d{background:var(--fg);margin-left:2px}.tp-leg .lg-u{background:var(--blue)}
+@media (prefers-reduced-motion:reduce){.tc g.col,.tc g.col circle{transition:none}}
 .tc text.hv{font:500 12.5px var(--mono);fill:var(--fg)}
 .tc text.rl{font:500 10px var(--mono);fill:var(--mut);letter-spacing:.04em}
 .tc text.rl,.tc text.hv{stroke:var(--card);stroke-width:5px;stroke-linejoin:round;paint-order:stroke}
@@ -1231,7 +1256,7 @@ dialog#dlg.nt{width:min(720px,calc(100vw - 32px))}
   .ovg>.s4{grid-row:4}
 }
 @media (min-width:1181px) and (max-width:1480px){.ovg>.c-kh .khgrid{grid-template-columns:minmax(0,1fr)}}
-.ovg .tw td:nth-child(9){white-space:normal;min-width:120px}
+.ovg .tw td:nth-child(9){min-width:120px}
 @media (min-width:1181px){.ovg table{min-width:0}}
 /* sidebar (desktop): the same surface as the cards; the current page is white text with a short white bar, the
    rest stay grey, group labels quiet */
@@ -1314,7 +1339,7 @@ dialog#dlg{border-radius:24px;padding:26px;background:linear-gradient(180deg,rgb
   .dr-col+.dr-col>.dsec:first-child{margin-top:32px}
   #dPorts.pgrid{grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
   #dInfo{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
-  #dInfo .kv{flex-direction:column;align-items:flex-start;gap:6px;border:0;background:var(--well);border-radius:12px;padding:12px 14px}
+  #dInfo .kv{flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:6px;border:0;background:var(--well);border-radius:12px;padding:12px 14px}
   /* groups share one row whatever their count (an exit server has two); the quick bar, Bonding and More span it.
      A 3-column grid left holes around the full-width Bonding block (owner report 2026-12-05). */
   #dActs{display:flex;flex-flow:row wrap;gap:12px;align-items:stretch}

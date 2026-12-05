@@ -430,7 +430,7 @@ function renderTables(){
       td('r n',l.metrics&&l.rtt?l.rtt.toFixed(0)+' ms':'–');
       const lo=td('r n',l.metrics?l.loss.toFixed(1)+'%':'–');if(cls==='p-slow')lo.classList.add('warnc');
       td().appendChild(sparkCells(t.name));
-      td('ports n',(t.ports||[]).join(', ')||'–');
+      td('ports n',portRuns(t.ports)||'–').title=(t.ports||[]).join(', ');
       const ta=td('r ta');const P=window.PANEL,enc=encodeURIComponent;
       const ib=(lab,fn)=>{const b=el('button','btn ic',lab);b.type='button';b.onclick=e=>{e.stopPropagation();busy(b,fn())};ta.appendChild(b)};
       ib(t.active?'Restart':'Start',()=>P.act('tunnels/'+enc(t.name)+'/'+(t.active?'restart':'start')).then(r=>{if(r)loadOverview()}));
@@ -447,12 +447,38 @@ function renderWatchdog(){
   let up=0,n=0,outs=0,longest=0,ongoing=0,longestName='';
   wd.forEach((w,r)=>{
     hm.appendChild(el('span','nm',w.name));const row=el('div','hr');
-    w.hours.forEach((v,h)=>{const c=el('i','h'+v);c.style.animationDelay=(0.3+(r*24+h)*0.004).toFixed(3)+'s';c.title=w.name+' · '+(24-h)+' h ago';row.appendChild(c)});
+    w.hours.forEach((v,h)=>{const c=el('i','h'+v);c.style.animationDelay=(0.3+(r*24+h)*0.004).toFixed(3)+'s';c.tabIndex=-1;
+      c.addEventListener('pointerenter',()=>wdTip(c,w,h,v));c.addEventListener('pointerleave',()=>{$('#wdTip').hidden=true});row.appendChild(c)});
     hm.appendChild(row);up+=w.uptime_pct;n++;outs+=w.outages;if(w.longest_s>longest){longest=w.longest_s;longestName=w.name}if(w.ongoing_since)ongoing++;
   });
   $('#hmPad').textContent=wd.reduce((a,w)=>w.name.length>a.length?w.name:a,'');
+  // the axis in clock time: the start of cells 0, 6, 12 and 18, then now
+  const from=wd.length&&wd[0].from?wd[0].from:Date.now()/1000-86400;const hx=$('#hx');hx.textContent='';
+  [0,6,12,18].forEach(h=>{const sp=el('span',null,hhmm(from+h*3600));sp.style.left=(h/24*100)+'%';hx.appendChild(sp)});hx.appendChild(el('span','nw','now'));
   const pct=n?up/n:100;const u=$('#wdUp');u.textContent='';u.append(String(Math.floor(pct)));const dec=el('span','dim','.'+(pct%1).toFixed(1).slice(2)+'%');u.appendChild(dec);u.appendChild(el('span','unit','uptime'));
   $('#wdN').textContent=outs;$('#wdL').textContent=fmtDur(longest);$('#wdO').textContent=ongoing;$('#wdO').classList.toggle('bad',ongoing>0);
+}
+// a port list for one line: plain ports in runs (10000–10012), mappings and udp ports as they are
+function portRuns(ps){ps=ps||[];const n=ps.filter(p=>/^\d+$/.test(p)).map(Number).sort((a,b)=>a-b),o=[];
+  for(let i=0;i<n.length;){let j=i;while(j+1<n.length&&n[j+1]<=n[j]+1)j++;o.push(n[i]===n[j]?String(n[i]):n[i]+'–'+n[j]);i=j+1}
+  return o.concat(ps.filter(p=>!/^\d+$/.test(p))).join(', ')}
+const hhmm=t=>new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+// one watchdog cell under the pointer: its hour in clock time and why it has its colour
+function wdTip(c,w,h,v){
+  const tip=$('#wdTip'),hs=w.from+h*3600,he=hs+3600;tip.textContent='';
+  tip.append(el('b',null,w.name),el('span','lab',' '+hhmm(hs)+' – '+(h===23?'now':hhmm(he))));
+  const line=t=>tip.appendChild(el('div',null,t));
+  const sp=(w.spans||[]).filter(o=>o[1]>hs&&o[0]<he);const down=sp.reduce((a,o)=>a+Math.min(he,o[1])-Math.max(hs,o[0]),0);
+  if(v===0)line('No data: the panel was not watching this tunnel yet');
+  else if(v===1)line('Up the whole hour');
+  else{line((v===3?'Down most of the hour':'Some downtime')+': '+fmtDur(down)+' in '+sp.length+(sp.length===1?' outage':' outages'));
+    sp.slice(0,3).forEach(o=>line('· '+new Date(o[0]*1000).toLocaleTimeString([],{hourCycle:'h23'})+(w.ongoing_since===o[0]?', still down':' for '+fmtDur(o[1]-o[0]))));
+    if(sp.length>3)line('· and '+(sp.length-3)+' more');
+    if(w.seen>hs)line('Watched only from '+hhmm(w.seen)+', when the panel started');
+    line('The tunnel should run but had no live link to the other server');}
+  const card=$('#wdCard').getBoundingClientRect(),r=c.getBoundingClientRect();tip.hidden=false;
+  const x=Math.max(8,Math.min(card.width-tip.offsetWidth-8,r.left-card.left+r.width/2-tip.offsetWidth/2));
+  tip.style.left=x+'px';tip.style.top=(r.top-card.top-tip.offsetHeight-8)+'px';
 }
 function setBar(id,lab,text,pct){$(lab).textContent=text;const b=$(id);b.style.width=Math.max(0,Math.min(100,pct)).toFixed(0)+'%';b.classList.toggle('hi',pct>=85)}
 // a ring per resource: the arc is the share used, orange from 70 %, red from 85 %
@@ -567,33 +593,39 @@ function chart(){
   const now=Date.now()/1000,from=now-h*3600;
   const foot=(a,p,l)=>{$('#fAvg').textContent=a;$('#fPeak').textContent=p;$('#fLow').textContent=l;$('#fMoved').textContent=fmtBytes(S.tp.md+S.tp.mu)};
   if(!n){svg.innerHTML=`<text x="${W/2}" y="${H/2}" text-anchor="middle">No traffic recorded in the last ${h} h yet.</text>`;foot('–','–','–');return}
-  const vals=d.map(p=>mb(p[1]));const top=Math.max(1,Math.ceil(Math.max(...vals)/5)*5);
+  const vals=d.map(p=>mb(p[1])),ups=d.map(p=>mb(p[2]||0));const top=Math.max(1,Math.ceil(Math.max(...vals.map((v,i)=>v+ups[i]))/5)*5);
   const X=t=>L+Math.max(0,Math.min(1,(t-from)/(h*3600)))*(W-L-4),Y=v=>T+(1-v/top)*(H-T-B);
-  // a dot field: one column every 8 px, lit up to that moment's speed and fading toward the floor; the last quarter
-  // in blue so "now" reads first
-  const CW=8,RH=7,y0=Y(0),x0=L+4,xa=x0+(W-4-x0)*0.75;
+  // a dot field, one column every 8 px: download in the ink colour, upload stacked on top of it in blue, so a
+  // column's height is everything the tunnels moved at that moment and the blue part is what users sent
+  const CW=8,RH=7,y0=Y(0),x0=L+4;
   let s=`<defs><pattern id="dg" x="${x0-CW/2}" y="${(y0-RH/2).toFixed(1)}" width="${CW}" height="${RH}" patternUnits="userSpaceOnUse"><circle cx="${CW/2}" cy="${RH/2}" r="1" class="dgrid"/></pattern></defs>`;
   s+=`<rect x="${x0-CW/2}" y="${T}" width="${W-x0}" height="${(y0-T+RH/2).toFixed(1)}" fill="url(#dg)"/>`;
   for(let k=0;k<=4;k+=2){const v=top*k/4;s+=`<text x="0" y="${(Y(v)+3.5).toFixed(1)}">${v.toFixed(v<10?1:0)}</text>`}
-  for(let x=x0;x<=W-4;x+=CW){
-    // the highest point inside the column, else the line between its neighbours; a gap longer than two buckets
-    // is time the panel was off and stays dark
-    let v=-1;d.forEach((p,i)=>{const px=X(p[0]);if(px>=x-CW/2&&px<x+CW/2)v=Math.max(v,vals[i])});
-    if(v<0){const j=d.findIndex(p=>X(p[0])>=x);if(j>0&&d[j][0]-d[j-1][0]<=2*S.tp.step){const a=X(d[j-1][0]),b=X(d[j][0]);v=vals[j-1]+(vals[j]-vals[j-1])*(b>a?(x-a)/(b-a):0)}}
-    if(v<=0)continue;
-    const k=Math.max(1,Math.round((y0-Y(v))/RH)),c=x>=xa?'var(--blue)':'var(--fg)';
-    for(let i=0;i<=k;i++)s+=`<circle cx="${x}" cy="${(y0-i*RH).toFixed(1)}" r="1.8" fill="${c}" opacity="${(.14+.86*i/k).toFixed(2)}"/>`;
+  // the highest point inside a column, else the line between its neighbours; a gap longer than two buckets is
+  // time the panel was off and stays dark
+  const at=(x,arr)=>{let v=-1;d.forEach((p,i)=>{const px=X(p[0]);if(px>=x-CW/2&&px<x+CW/2)v=Math.max(v,arr[i])});
+    if(v<0){const j=d.findIndex(p=>X(p[0])>=x);if(j>0&&d[j][0]-d[j-1][0]<=2*S.tp.step){const a=X(d[j-1][0]),b=X(d[j][0]);v=arr[j-1]+(arr[j]-arr[j-1])*(b>a?(x-a)/(b-a):0)}}return v};
+  const intro=S.tpIntro!==h&&!RM;S.tpIntro=h;let ci=0;const cols=[];
+  for(let x=x0;x<=W-4;x+=CW,ci++){
+    const vd=at(x,vals),vu=Math.max(0,at(x,ups));if(vd<0&&vu<=0)continue;
+    const kd=Math.max(vd>0?1:0,Math.round((y0-Y(Math.max(0,vd)))/RH)),kt=Math.max(kd,Math.round((y0-Y(Math.max(0,vd)+vu))/RH));
+    let g=`<g class="col" data-x="${x}"${intro?` style="animation-delay:${(ci*6)}ms"`:''}>`;
+    for(let i=0;i<=kd;i++)g+=`<circle cx="${x}" cy="${(y0-i*RH).toFixed(1)}" r="1.8" fill="var(--fg)" opacity="${(.14+.86*i/Math.max(1,kd)).toFixed(2)}"/>`;
+    for(let i=kd+1;i<=kt;i++)g+=`<circle cx="${x}" cy="${(y0-i*RH).toFixed(1)}" r="1.8" fill="var(--blue)" opacity=".9"/>`;
+    s+=g+'</g>';cols.push(x);
   }
   const avg=vals.reduce((a,b)=>a+b,0)/n,lx=X(d[n-1][0]),ly=Y(vals[n-1]);
   s+=`<line x1="${L}" x2="${W}" y1="${Y(avg).toFixed(1)}" y2="${Y(avg).toFixed(1)}" class="ref"/><text x="${L}" y="${(Y(avg)-6).toFixed(1)}" class="rl">avg ${avg.toFixed(1)} MB/s</text>`;
   s+=`<line x1="${lx}" x2="${lx}" y1="${T+16}" y2="${y0}" class="now"/><text x="${lx}" y="${T+8}" text-anchor="${lx>W-80?'end':'middle'}" class="hv">${vals[n-1].toFixed(1)} MB/s</text>`;
   s+=`<circle r="5" class="fgdot" cx="${lx}" cy="${ly}"/>`;
   s+=`<text x="${L}" y="${H-6}">${h} h ago</text><text x="${W}" y="${H-6}" text-anchor="end">now</text>`;
-  svg.innerHTML=s;
+  svg.innerHTML=s;svg.classList.toggle('intro',intro);
   foot(avg.toFixed(1)+' MB/s',Math.max(...vals).toFixed(1)+' MB/s',Math.min(...vals).toFixed(1)+' MB/s');
   svg.onpointermove=(e)=>{const b=svg.getBoundingClientRect();const px=(e.clientX-b.left)/b.width*W;let i=0,bd=1e9;d.forEach((p,k)=>{const dd=Math.abs(X(p[0])-px);if(dd<bd){bd=dd;i=k}});
-    const tt=$('#tt');tt.hidden=false;tt.style.left=(X(d[i][0])/W*100)+'%';tt.textContent=vals[i].toFixed(1)+' MB/s · '+new Date(d[i][0]*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})};
-  svg.onpointerleave=()=>{$('#tt').hidden=true};
+    const tt=$('#tt');tt.hidden=false;tt.style.left=(X(d[i][0])/W*100)+'%';tt.textContent=hhmm(d[i][0])+' · ↓ '+vals[i].toFixed(1)+' · ↑ '+ups[i].toFixed(1)+' MB/s';
+    // the columns near the pointer swell and the rest fade back, a wave that follows it
+    svg.classList.add('hot');svg.querySelectorAll('g.col').forEach(g=>g.style.setProperty('--k',Math.max(0,1-Math.abs(+g.dataset.x-px)/(CW*5)).toFixed(2)))};
+  svg.onpointerleave=()=>{$('#tt').hidden=true;svg.classList.remove('hot')};
 }
 
 // drawn in real pixels, so it redraws when its box changes size (and once the page holding it is shown)
@@ -689,7 +721,7 @@ function drawerHead(t){
   $('#dName').textContent=t.name;$('#dSub').textContent=[{Iran:'Entry server',Kharej:'Exit server'}[t.role]||t.role,t.carrier,t.reverse?'reverse':'',t.uptime?'up '+t.uptime:''].filter(Boolean).join(' · ');
   const info=$('#dInfo');info.textContent='';
   const kv=(k,v)=>{const d=el('div','kv');d.append(el('span',null,k),el('span','n',v));info.appendChild(d)};
-  if(t.peer)kv('Exit server',t.peer);kv('Ports',(t.ports||[]).join(', ')||'–');kv('Paired',t.paired?'yes':'no');kv('Starts at boot',t.enabled?'yes':'no');
+  if(t.peer)kv('Exit server',t.peer);kv('Ports',portRuns(t.ports)||'–');kv('Paired',t.paired?'yes':'no');kv('Starts at boot',t.enabled?'yes':'no');
   const [pc,pw]=statusOf(t);const pl=$('#dPill');pl.textContent='';const pp=el('span','pill '+pc);pp.append(el('i'),pw);pl.appendChild(pp);
   const key=[t.active,t.enabled,t.paired,t.carrier].join('/');
   if(S.dKey!==key){S.dKey=key;if(window.PANEL&&PANEL.onDrawer)PANEL.onDrawer(t.name,t)}
@@ -720,19 +752,37 @@ function drawHist(d){
   else{d.forEach(s=>{dn.push(mb(s.rate_bps||0));r.push(s.srtt_ms||0);ts.push(s.t)})}
   const n=dn.length;if(n<2){svg.innerHTML='<text x="'+W/2+'" y="90" text-anchor="middle">Collecting: the graph fills in over the next seconds.</text>';return}
   const top=Math.max(1,Math.ceil(Math.max(...dn,...up)/5)*5),rt=Math.max(10,Math.max(...r)*1.2);
-  const X=i=>L+i*(W-L-4)/(n-1),Y=x=>T+(1-x/top)*(H-T-B),YR=x=>T+(1-x/rt)*(H-T-B),path=(v,f)=>v.map((x,i)=>(i?'L':'M')+X(i).toFixed(1)+' '+f(x).toFixed(1)).join('');
-  let s='';for(let k=0;k<=4;k++){const y=top*k/4;s+=`<line x1="${L}" x2="${W}" y1="${Y(y).toFixed(1)}" y2="${Y(y).toFixed(1)}" class="gl"/><text x="0" y="${(Y(y)+3.5).toFixed(1)}">${y.toFixed(y<10?1:0)}</text>`}
-  // download green with a soft fill, upload blue, latency violet dashed
-  s+=`<defs><linearGradient id="dgf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--green)" stop-opacity=".22"/><stop offset="1" stop-color="var(--green)" stop-opacity="0"/></linearGradient></defs>`;
-  s+=`<path d="${path(dn,Y)}L${X(n-1).toFixed(1)} ${Y(0).toFixed(1)}L${X(0).toFixed(1)} ${Y(0).toFixed(1)}Z" fill="url(#dgf)"/>`;
-  s+=`<path d="${path(r,YR)}" fill="none" stroke="var(--violet)" stroke-width="1.2" stroke-dasharray="3 3" opacity=".8"/>`;
-  if(up.length)s+=`<path d="${path(up,Y)}" fill="none" stroke="var(--blue)" stroke-width="1.6"/>`;
-  s+=`<path d="${path(dn,Y)}" fill="none" stroke="var(--green)" stroke-width="2" stroke-linejoin="round"/>`;
+  const X=i=>L+i*(W-L-4)/(n-1),Y=x=>T+(1-x/top)*(H-T-B),YR=x=>T+(1-x/rt)*(H-T-B),y0=Y(0);
+  // smooth curves (Catmull-Rom as cubic Béziers), the handles kept inside the plot so a curve never dips below 0
+  const cl=y=>Math.max(T,Math.min(y0,y));
+  const path=(v,f)=>{const P=v.map((x,i)=>[X(i),f(x)]);let o='M'+P[0][0].toFixed(1)+' '+P[0][1].toFixed(1);
+    for(let i=0;i<P.length-1;i++){const p0=P[Math.max(0,i-1)],p1=P[i],p2=P[i+1],p3=P[Math.min(P.length-1,i+2)];
+      o+=`C${(p1[0]+(p2[0]-p0[0])/6).toFixed(1)} ${cl(p1[1]+(p2[1]-p0[1])/6).toFixed(1)} ${(p2[0]-(p3[0]-p1[0])/6).toFixed(1)} ${cl(p2[1]-(p3[1]-p1[1])/6).toFixed(1)} ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`}return o};
+  const area=v=>path(v,Y)+`L${X(n-1).toFixed(1)} ${y0.toFixed(1)}L${X(0).toFixed(1)} ${y0.toFixed(1)}Z`;
+  let s=`<defs><linearGradient id="dgf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--green)" stop-opacity=".14"/><stop offset="1" stop-color="var(--green)" stop-opacity="0"/></linearGradient>`+
+    `<linearGradient id="dgu" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--blue)" stop-opacity=".1"/><stop offset="1" stop-color="var(--blue)" stop-opacity="0"/></linearGradient>`+'</defs>';
+  for(let k=0;k<=4;k++){const y=top*k/4;s+=`<line x1="${L}" x2="${W}" y1="${Y(y).toFixed(1)}" y2="${Y(y).toFixed(1)}" class="gl${k?' gd':''}"/><text x="0" y="${(Y(y)+3.5).toFixed(1)}">${y.toFixed(y<10?1:0)}</text>`}
+  // download green with a faint fill, upload blue with its own fill, latency violet dashed
+  if(up.length)s+=`<path class="dar" d="${area(up)}" fill="url(#dgu)"/>`;
+  s+=`<path class="dar" d="${area(dn)}" fill="url(#dgf)"/>`;
+  s+=`<path class="dlat" d="${path(r,YR)}" fill="none" stroke="var(--violet)" stroke-width="1.2" stroke-dasharray="3 3" opacity=".7"/>`;
+  if(up.length)s+=`<path class="dln" pathLength="1" d="${path(up,Y)}" fill="none" stroke="var(--blue)" stroke-width="1.4" stroke-linecap="round"/>`;
+  s+=`<path class="dln" pathLength="1" d="${path(dn,Y)}" fill="none" stroke="var(--green)" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>`;
+  // now: a live dot on the download line's end that keeps pulsing
+  s+=`<circle class="dpulse" cx="${X(n-1).toFixed(1)}" cy="${Y(dn[n-1]).toFixed(1)}" r="4" fill="var(--green)"/><circle cx="${X(n-1).toFixed(1)}" cy="${Y(dn[n-1]).toFixed(1)}" r="3.2" fill="var(--green)" stroke="var(--card)" stroke-width="1.5"/>`;
+  s+=`<g class="dhov" opacity="0"><line y1="${T}" y2="${y0.toFixed(1)}" class="dcross"/><circle r="4.5" class="dhd" fill="var(--green)"/>${up.length?'<circle r="3.5" class="dhu" fill="var(--blue)"/>':''}<circle r="3" class="dhr" fill="var(--violet)"/></g>`;
   s+=`<text x="${L}" y="${H-4}">${fmtDur(ts[n-1]-ts[0])} ago</text><text x="${W}" y="${H-4}" text-anchor="end">MB/s · latency max ${Math.max(...r).toFixed(0)} ms</text>`;
-  svg.innerHTML=s;
+  const intro=S.dIntro!==S.drawer&&!RM;S.dIntro=S.drawer;
+  svg.innerHTML=s;svg.classList.toggle('intro',intro);
   $('#dLegend').textContent=real?'— download · — upload · - - latency':'— pacing rate (update this tunnel for real traffic) · - - latency';
-  svg.onpointermove=e=>{const bx=svg.getBoundingClientRect();const i=Math.max(0,Math.min(n-1,Math.round(((e.clientX-bx.left)/bx.width*W-L)/((W-L-4)/(n-1)))));
-    svg.setAttribute('aria-label',dn[i].toFixed(2)+' MB/s');svg.querySelector('title')||svg.appendChild(document.createElementNS('http://www.w3.org/2000/svg','title'));svg.querySelector('title').textContent=new Date(ts[i]*1000).toLocaleTimeString()+'  ↓ '+dn[i].toFixed(2)+(up.length?'  ↑ '+up[i].toFixed(2):'')+' MB/s  '+r[i].toFixed(0)+' ms'};
+  const hov=svg.querySelector('.dhov'),tip=$('#dtt');
+  svg.onpointermove=e=>{const bx=svg.getBoundingClientRect();const i=Math.max(0,Math.min(n-1,Math.round(((e.clientX-bx.left)/bx.width*W-L)/((W-L-4)/(n-1)))));const x=X(i).toFixed(1);
+    hov.setAttribute('opacity','1');hov.querySelector('line').setAttribute('x1',x);hov.querySelector('line').setAttribute('x2',x);
+    const put=(c,y)=>{const e=hov.querySelector(c);if(e){e.setAttribute('cx',x);e.setAttribute('cy',y.toFixed(1))}};put('.dhd',Y(dn[i]));if(up.length)put('.dhu',Y(up[i]));put('.dhr',YR(r[i]));
+    tip.hidden=false;tip.textContent='';tip.append(el('span','lab',ts[i]?new Date(ts[i]*1000).toLocaleTimeString([],{hourCycle:'h23'}):''),el('span','tg','↓ '+dn[i].toFixed(2)),...(up.length?[el('span','tb','↑ '+up[i].toFixed(2))]:[]),el('span','tv',r[i].toFixed(0)+' ms'));
+    tip.style.left=(X(i)/W*100)+'%';tip.classList.toggle('lf',X(i)>W*0.8);tip.classList.toggle('rt',X(i)<W*0.2);
+    svg.setAttribute('aria-label',dn[i].toFixed(2)+' MB/s')};
+  svg.onpointerleave=()=>{hov.setAttribute('opacity','0');tip.hidden=true};
 }
 new ResizeObserver(()=>{if(S.drawer&&S.dHist&&$('#dChart').parentNode.clientWidth)drawHist(S.dHist)}).observe($('#dChart').parentNode);
 const closeDrawer=()=>{S.drawer=null;$('#drawer').hidden=true};

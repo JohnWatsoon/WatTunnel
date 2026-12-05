@@ -339,7 +339,8 @@ func TestWatchdog(t *testing.T) {
 	w.observe("a", false, false, t0.Add(-time.Hour)) // stopped by hand: not an outage
 	w.observe("a", true, false, t0.Add(-10*time.Minute))
 	s := w.summary([]string{"a"}, t0)[0]
-	if s.Outages != 2 || s.Longest != 1800 || s.Ongoing == 0 {
+	if s.Outages != 2 || s.Longest != 1800 || s.Ongoing == 0 || len(s.Spans) != 2 || s.From != t0.Unix()-24*3600 ||
+		s.Spans[1] != [2]int64{t0.Unix() - 600, t0.Unix()} {
 		t.Fatalf("%+v", s)
 	}
 	if s.Hours[20] != 0 || s.Hours[21] != 1 || s.Hours[22] != 3 || s.Hours[23] != 2 {

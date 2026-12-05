@@ -77,6 +77,12 @@ type wdTunnel struct {
 	Outages  int     `json:"outages"`
 	Longest  int64   `json:"longest_s"`
 	Ongoing  int64   `json:"ongoing_since,omitempty"`
+	// From is the window's start: cell h covers From+h*3600 to From+(h+1)*3600. Spans are the outages inside the
+	// window as [start, end] (an ongoing one ends now) and Seen the first watched second, so the page can say per
+	// cell when and why it is not green (owner report 2026-12-05).
+	From  int64      `json:"from"`
+	Seen  int64      `json:"seen,omitempty"`
+	Spans [][2]int64 `json:"spans,omitempty"`
 }
 
 func (w *watchdog) summary(names []string, now time.Time) []wdTunnel {
@@ -86,7 +92,7 @@ func (w *watchdog) summary(names []string, now time.Time) []wdTunnel {
 	from := end - 24*3600
 	out := []wdTunnel{}
 	for _, n := range names {
-		row := wdTunnel{Name: n, Hours: make([]int, 24)}
+		row := wdTunnel{Name: n, Hours: make([]int, 24), From: from}
 		var spans []outage
 		for _, o := range w.past {
 			if o.Tunnel == n && o.End > from {
@@ -126,7 +132,9 @@ func (w *watchdog) summary(names []string, now time.Time) []wdTunnel {
 				row.Hours[h] = 3
 			}
 		}
+		row.Seen = seen
 		for _, o := range spans {
+			row.Spans = append(row.Spans, [2]int64{o.Start, o.End})
 			row.Outages++
 			row.Longest = max(row.Longest, o.End-o.Start)
 		}

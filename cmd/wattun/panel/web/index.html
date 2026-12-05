@@ -135,8 +135,8 @@
         <section class="card wd-card" id="wdCard">
           <div class="ch"><div class="ct">Watchdog</div><span class="lab">last 24 h</span></div>
           <div class="mid n" id="wdUp">–</div>
-          <div class="hm mt18" id="hm"></div>
-          <div class="hm mt2"><span class="nm ghost" id="hmPad"></span><div class="hx"><span>−24 h</span><span>−18</span><span>−12</span><span>−6</span></div></div>
+          <div class="hm mt18" id="hm"></div><div class="wdtip" id="wdTip" role="tooltip" hidden></div>
+          <div class="hm mt2"><span class="nm ghost" id="hmPad"></span><div class="hx" id="hx"></div></div>
           <div class="legend mt14"><div class="lg lab">no data <i class="h0"></i><i class="h1"></i> up</div><div class="lg lab"><i class="h2"></i>some <i class="h3"></i>down</div></div>
           <div class="stats3"><div><div class="lab">outages</div><div class="v n" id="wdN">0</div></div><div><div class="lab">longest</div><div class="v n" id="wdL">–</div></div><div><div class="lab">ongoing</div><div class="v n" id="wdO">0</div></div></div>
         </section>
@@ -148,7 +148,7 @@
           <button class="btn sec st-btn" id="stBtn" type="button">Run test</button>
         </section>
       <section class="card s4 c-tp" id="tpCard">
-        <div class="ch"><div class="ct">Throughput <span class="lab">download, all tunnels</span></div><div class="ochips tp-r" id="tpR" role="group" aria-label="Time range"><button class="och on" type="button" data-h="1">1 h</button><button class="och" type="button" data-h="6">6 h</button><button class="och" type="button" data-h="24">24 h</button></div></div>
+        <div class="ch"><div class="ct">Throughput <span class="lab tp-leg"><i class="lg-d"></i>download <i class="lg-u"></i>upload · all tunnels</span></div><div class="ochips tp-r" id="tpR" role="group" aria-label="Time range"><button class="och on" type="button" data-h="1">1 h</button><button class="och" type="button" data-h="6">6 h</button><button class="och" type="button" data-h="24">24 h</button></div></div>
         <div class="tc"><svg id="tsvg" viewBox="0 0 640 200" role="img" aria-label="Download speed over time"></svg><div class="tt" id="tt" hidden></div></div>
         <div class="feet">
           <div><div class="lab">average</div><div class="v n" id="fAvg">–</div></div>
@@ -229,7 +229,7 @@
         <div><div class="lab">loss</div><div class="mid n" id="dLoss">–</div></div>
       </div>
       <div class="dsec dchart"><div class="dsh"><span>Last 5 minutes</span><span class="lab" id="dLegend"></span></div>
-        <div class="tc"><svg id="dChart" viewBox="0 0 640 180" role="img" aria-label="Rate over the last five minutes"></svg></div></div>
+        <div class="tc"><svg id="dChart" viewBox="0 0 640 180" role="img" aria-label="Rate over the last five minutes"></svg><div class="tt dtt" id="dtt" hidden></div></div></div>
       <div class="dr-cols">
       <div class="dr-col">
       <div class="dsec"><div class="dsh"><span>Ports</span><span class="lab" id="dPortsSub"></span></div><div id="dPorts" class="pgrid"></div></div>
