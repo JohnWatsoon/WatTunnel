@@ -1350,3 +1350,17 @@ dialog#dlg{border-radius:24px;padding:26px;background:linear-gradient(180deg,rgb
 /* the dialog's top edge stays put while its content grows or shrinks (the next step, an error line, the job board).
    Centred, every height change moved the whole dialog up or down, which read as a jump (owner report 2026-12-05). */
 dialog#dlg{margin:min(12vh,96px) auto auto;max-height:calc(100dvh - min(12vh,96px) - 24px)}
+
+/* traffic: a gap under the throughput card (it sat flush on the grid below); the day bars lift under the pointer
+   and the rest fade, with a tooltip listing every tunnel's share of that day */
+#vTraffic>#tpCard{margin-bottom:12px}
+.trbars .bday{transition:opacity .25s}.trbars .bday rect:not(.bhit){transition:transform .3s cubic-bezier(.16,1,.3,1),filter .25s;opacity:.88}
+.trbars.hot .bday{opacity:.35}.trbars.hot .bday.on{opacity:1}.trbars .bday.on rect:not(.bhit){transform:translateY(-3px);filter:brightness(1.12);opacity:1}
+.trbars .bhit{fill:transparent;cursor:pointer}
+.tt.dtip{top:8px;transform:translate(-50%,0);min-width:220px;padding:10px 12px;line-height:1.5;white-space:normal;z-index:5;box-shadow:0 8px 24px rgb(0 0 0/.28)}
+.tt.dtip.lf{transform:translate(calc(-100% - 12px),0)}
+.bt-h{display:flex;justify-content:space-between;gap:16px;margin-bottom:4px}.bt-h b{font-weight:500}
+.bt-r{display:grid;grid-template-columns:8px 1fr auto 36px;gap:2px 8px;align-items:baseline;font-size:12px}
+.bt-r i{width:7px;height:7px;border-radius:50%;align-self:center}.bt-r .lab{text-align:right}.bt-r .bt-d{grid-column:2/-1;text-align:left;margin-bottom:3px}
+.tr-gone{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--mut);cursor:pointer;margin-right:8px}
+@media (prefers-reduced-motion:reduce){.trbars .bday,.trbars .bday rect{transition:none}}

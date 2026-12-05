@@ -7,7 +7,12 @@ const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},se
 P.VIEWS.traffic=['#vTraffic','Traffic'];P.VIEWS.system=['#vSystem','System'];
 const enc=encodeURIComponent;
 const COLS=['#3ee08a','#5b93ff','#9a8cff','#ff7a33','#d4f36a','#ff5d62','#7fe0ff','#f0a6ff'];
-const colOf=n=>{const i=(S.ov?S.ov.tunnels:[]).findIndex(t=>t.name===n);return COLS[(i<0?0:i)%COLS.length]};
+// a tunnel's colour: the live ones by their order, a deleted one (only in the traffic history) the next free colour,
+// so no two tunnels share one (owner report 2026-12-05: every deleted tunnel took the first tunnel's green)
+const GONE={};
+const colOf=n=>{const ts=S.ov?S.ov.tunnels:[];const i=ts.findIndex(t=>t.name===n);if(i>=0)return COLS[i%COLS.length];
+  if(!(n in GONE))GONE[n]=COLS[(ts.length+Object.keys(GONE).length)%COLS.length];return GONE[n]};
+const isGone=n=>!!S.ov&&!S.ov.tunnels.some(t=>t.name===n);
 function svgEl(tag,attrs){const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const k in attrs)e.setAttribute(k,attrs[k]);return e}
 function btn(txt,cls,fn){const b=el('button','btn sm '+(cls||'sec'),txt);b.type='button';if(fn)b.onclick=e=>P.busy(b,fn(e));return b}
 function card(cls,title,sub,right){const c=el('section','card '+(cls||''));const h=el('div','ch');const t=el('div','ct',title);if(sub)t.appendChild(el('span','lab',sub));h.appendChild(t);if(right)h.appendChild(right);c.appendChild(h);return c}
@@ -898,10 +903,18 @@ async function loadTraffic(){
   const v=$('#vTraffic');if(!v.childElementCount)loading(v,'rail');
   const [r,sp]=await Promise.all([api('traffic?days=30'),api('speedtests')]);if(S.view!=='traffic')return;
   const tp=$('#tpCard');v.textContent='';v.appendChild(tp);const g=el('div','grid trg');
-  const days=r.ok?r.j.days:[];const tot=r.ok?r.j.totals:{};const hours=r.ok?r.j.hours:[];
+  // deleted tunnels stay in the history; they are shown only when the box is ticked
+  const showGone=store.get('wat.trGone')==='1';const keep=nm=>showGone||!isGone(nm);
+  const raw=r.ok?r.j.days:[];const days=raw.map(d=>({day:d.day,tunnels:Object.fromEntries(Object.entries(d.tunnels).filter(([nm])=>keep(nm)))}));
+  const tot=Object.fromEntries(Object.entries(r.ok?r.j.totals:{}).filter(([nm])=>keep(nm)));const hours=r.ok?r.j.hours:[];
+  const gone=[...new Set([...raw.flatMap(d=>Object.keys(d.tunnels)),...Object.keys(r.ok?r.j.totals:{})])].filter(isGone);
   const sum=k=>Object.values(tot).reduce((a,x)=>a+((x[k]||[0,0])[0]+(x[k]||[0,0])[1]),0);
   // hero: this month, with the 30-day bars stacked per tunnel
-  const hero=card('s3 trhero','Traffic','last 30 days, both directions',(()=>{const a=el('a','btn sec sm','CSV');a.href='api/traffic.csv';a.download='traffic.csv';return a})());
+  const tools=el('div','tools');
+  if(gone.length){const lb=el('label','tr-gone');const cb=el('input');cb.type='checkbox';cb.checked=showGone;
+    cb.onchange=()=>{store.set('wat.trGone',cb.checked?'1':'0');loadTraffic()};lb.append(cb,' Show deleted tunnels ('+gone.length+')');tools.appendChild(lb)}
+  tools.appendChild((()=>{const a=el('a','btn sec sm','CSV');a.href='api/traffic.csv';a.download='traffic.csv';return a})());
+  const hero=card('s3 trhero','Traffic','last 30 days, both directions',tools);
   const nums=el('div','tr-nums');const big=el('div','tr-big');big.appendChild(el('div','lab','30 days'));const bv=el('div','huge n');bv.appendChild(bytesSplit(sum('month')));big.appendChild(bv);nums.appendChild(big);
   [['today','today'],['week','7 days']].forEach(([k,l])=>{const d=el('div','tr-small');d.append(el('div','lab',l));const x=el('div','mid n');x.appendChild(bytesSplit(sum(k)));d.appendChild(x);nums.appendChild(d)});
   hero.appendChild(nums);
@@ -909,11 +922,24 @@ async function loadTraffic(){
   const W=1300,H=210,B=22,T=8,L=56;const dsum=days.map(d=>Object.values(d.tunnels).reduce((a,x)=>a+x[0]+x[1],0));const top=Math.max(1,...dsum);const n=Math.max(30,days.length);const bw=(W-L)/n;
   const svg=svgEl('svg',{viewBox:`0 0 ${W} ${H}`,class:'trbars',role:'img','aria-label':'Traffic per day, per tunnel'});
   for(let k=1;k<=3;k++){const y=T+(H-T-B)*(1-k/3);svg.appendChild(svgEl('line',{x1:L,x2:W,y1:y,y2:y,class:'gl'}));const tx=svgEl('text',{x:0,y:y+3});tx.textContent=P.fmtBytes(top*k/3);svg.appendChild(tx)}
-  days.forEach((d,i)=>{let y=H-B;const x=L+(n-days.length+i)*bw;names.forEach(nm=>{const v=d.tunnels[nm];if(!v)return;const h=(v[0]+v[1])/top*(H-T-B);y-=h;const rc=svgEl('rect',{x:x+1.5,y:y,width:Math.max(1,bw-3),height:Math.max(0,h-1),rx:2,fill:colOf(nm),opacity:.85});const tt=svgEl('title',{});tt.textContent=dayLabel(d.day)+' · '+nm+': '+P.fmtBytes(v[0]+v[1]);rc.appendChild(tt);svg.appendChild(rc)})});
+  // one group per day: its stacked tunnels plus a full-height hit area, so hovering anywhere over a day lifts it
+  // and the tooltip lists every tunnel's share of that day
+  const tc=el('div','tc');const tip=el('div','tt dtip');tip.hidden=true;
+  days.forEach((d,i)=>{let y=H-B;const x=L+(n-days.length+i)*bw;const gd=svgEl('g',{class:'bday'});gd.style.setProperty('--i',i);
+    names.forEach(nm=>{const v=d.tunnels[nm];if(!v)return;const h=(v[0]+v[1])/top*(H-T-B);y-=h;gd.appendChild(svgEl('rect',{x:x+1.5,y:y,width:Math.max(1,bw-3),height:Math.max(0,h-1),rx:2,fill:colOf(nm)}))});
+    gd.appendChild(svgEl('rect',{x:x,y:T,width:bw,height:H-T-B,class:'bhit'}));
+    gd.addEventListener('pointerenter',()=>{svg.classList.add('hot');gd.classList.add('on');tip.textContent='';
+      const t=dsum[i];const hd=el('div','bt-h');hd.append(el('b',null,dayLabel(d.day)),el('span','n',P.fmtBytes(t)));tip.appendChild(hd);
+      Object.entries(d.tunnels).sort((a,b)=>(b[1][0]+b[1][1])-(a[1][0]+a[1][1])).forEach(([nm,v])=>{const row=el('div','bt-r');const dot=el('i');dot.style.background=colOf(nm);
+        row.append(dot,el('span',null,nm+(isGone(nm)?' (deleted)':'')),el('span','n',P.fmtBytes(v[0]+v[1])),el('span','lab',(t?(v[0]+v[1])*100/t:0).toFixed(0)+'%'));
+        row.appendChild(el('span','lab bt-d','↓ '+P.fmtBytes(v[0])+' · ↑ '+P.fmtBytes(v[1])));tip.appendChild(row)});
+      tip.hidden=false;const cx=(x+bw/2)/W*100;tip.style.left=cx+'%';tip.classList.toggle('lf',cx>70)});
+    gd.addEventListener('pointerleave',()=>{svg.classList.remove('hot');gd.classList.remove('on');tip.hidden=true});
+    svg.appendChild(gd)});
   if(days.length){const a=svgEl('text',{x:L+(n-days.length)*bw,y:H-4});a.textContent=dayLabel(days[0].day);svg.appendChild(a);const b=svgEl('text',{x:W,y:H-4,'text-anchor':'end'});b.textContent='today';svg.appendChild(b)}
   else{const e=svgEl('text',{x:W/2,y:H/2,'text-anchor':'middle'});e.textContent='No traffic recorded yet: the panel counts from when it started.';svg.appendChild(e)}
-  const tc=el('div','tc');tc.appendChild(svg);hero.appendChild(tc);
-  const lg=el('div','chips mt14');names.forEach(nm=>{const c=el('span','chip');const i=el('i');i.style.background=colOf(nm);c.append(i,nm);lg.appendChild(c)});hero.appendChild(lg);
+  tc.append(svg,tip);hero.appendChild(tc);
+  const lg=el('div','chips mt14');names.forEach(nm=>{const c=el('span','chip');const i=el('i');i.style.background=colOf(nm);c.append(i,nm+(isGone(nm)?' (deleted)':''));lg.appendChild(c)});hero.appendChild(lg);
   g.appendChild(hero);
   // a day as a clock: one spoke per hour of the day, the last 24 hours bright over the 24 before them, so the busy
   // and quiet times of day read at a glance
