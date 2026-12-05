@@ -3887,7 +3887,10 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   {to, ports}`, CLI `wattun move-ports`). A paired target gets the missing target ports added to its exit server
   allowlist first (`tunnel.edit`, which restarts that exit unit); an unpaired one must already allow them. The
   source drops the ports before the target takes them (both cannot listen on one port) and gets them back if the
-  target's write fails. The source keeps at least one port.
+  target's write fails. The source keeps at least one port. Since 4.5.4 the exit side is `NAME-r` once the entry tunnel was switched to
+  reverse (a cached `NAME` had sent the ports to the wrong allowlist), and an exit server reports the ports of the
+  tunnel that serves the pairing itself; with an older exit server the manager takes the token's list instead of
+  reading the missing list as "every port allowed".
 - **System → Speed and access** (4.0.3): kernel speed boost and its undo (`boost --yes|--undo`), re-test every auto
   tunnel now (`auto-optimize`), and Iran-only client firewall on or off (`iran-firewall on|off`). Route:
   `POST /api/server-tool {op}` with op `boost|boost-undo|optimize|fw-on|fw-off`.
