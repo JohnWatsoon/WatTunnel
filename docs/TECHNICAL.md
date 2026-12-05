@@ -946,7 +946,9 @@ picks a random free port here, changes the exit server through the pairing (`car
 `peer-tls-rev: <this server's public IP>:<port>`), opens the port in the firewall, writes `listen-tls-rev` and the
 carrier here and restarts. A ws, wss, h2, h2c or grpc leg also writes the exit server's `path` here when this
 side has none (4.5.2: a tunnel switched to udp hop had none, so the exit server's handshakes went to `/wat` and
-missed). When the new leg is not alive within 60 s, both servers are put back as they were (the
+missed). When the exit server still carries that leg from an earlier switch, it is re-pointed at the new port
+instead of added twice (4.5.3: `...+tcp-rev+tcp-rev` made the engine refuse its carrier and the exit tunnel stopped),
+and an undo removes it. When the new leg is not alive within 60 s, both servers are put back as they were (the
 usual cause: a firewall in front of this server, or a path that blocks that direction). `wattun bond-del-rev NAME
 tls-rev`, the Bonding screen's Remove, or the panel's Remove on the leg's row takes one out on both ends. Both ends
 need 4.1.2 or newer; the command checks the exit server's version first. The carrier test board and `wattun
@@ -3692,6 +3694,8 @@ Measured 2026-10-10 on the real entry server <-> The exit server path (only ICMP
 
 A browser dashboard on the **the entry server** server: this server's tunnels with live rates, health, a 24-hour outage
 watchdog, per-tunnel history and logs, and the paired exit servers (reached through the scepter channel).
+Hovering a watchdog cell shows its hour in clock time and why it is not green: each outage's start and length,
+or "still down" (4.5.3).
 Since the second batch of 3.6.0 it also manages them: start, stop and restart, ports and per-port limits, speed
 tests, carrier re-tests, tokens, new tunnels (here only, or on the exit server and here in one go), delete, updates and
 rollback, backups and restore, traffic history, alerts, and the panel's own settings and certificate. The panel
