@@ -21,10 +21,9 @@ Usage: $SELF [command]
   pair-token [--rotate] the exit server: show this server's pairing token (made on first use: a hidden
                         link tunnel); --rotate makes a new one, the old one stops working
                         (the dashboard's t on the exit server). Both servers need wattun 3.6.1
-  add-kharej --token T [--test fast|normal|anti]
-                        Entry server: pair with one more the exit server from its pairing token (the
-                        dashboard's t on the entry server, or a in exit servers); tests the carriers
-                        and makes the hidden link, then waits for the pairing
+  add-kharej --token T  Entry server: pair with an exit server from its pairing token (the dashboard's t
+                        on the entry server, or a in exit servers); connects on the first working carrier
+                        (ICMP, then other direct carriers, then reverse) and waits for the pairing
   remove-kharej HOST    the entry server: drop the link to that exit server; its tunnels keep running
   scepter [NAME]        pairing cockpit (the entry server; also on the main menu). Setup: paste the
                         Exit token once — the token carries the pairing credential, so

@@ -909,8 +909,13 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 		Title(w, "New tunnel on the exit server and here", orStr(linkHost(n), n))
 	}
 	// auto: Kharej opens every carrier it can and this server tests them, the same plan the panel creates; a
-	// reverse pair cannot, since Kharej dials one carrier back here
-	cr := pickCarrier(Cfg(n, "reverse") != "true", head)
+	// reverse pair cannot, since Kharej dials one carrier back here (show only reverse-capable carriers).
+	var cr string
+	if Cfg(n, "reverse") == "true" {
+		cr = pickReverseCarrier(head)
+	} else {
+		cr = pickCarrier(true, head)
+	}
 	if cr == "" {
 		return
 	}
@@ -999,7 +1004,12 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 			// rebuild the params for the NEW carrier, keeping only the listen
 			// bind if the user re-confirms it — the old shape's path/sni must
 			// not ride into a carrier that reads none (round-2 finding)
-			ncr := pickCarrier(false, head)
+			var ncr string
+			if Cfg(n, "reverse") == "true" {
+				ncr = pickReverseCarrier(head)
+			} else {
+				ncr = pickCarrier(false, head)
+			}
 			if ncr == "" {
 				return
 			}

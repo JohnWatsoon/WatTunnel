@@ -148,18 +148,7 @@ the exit server keeps its tunnels running. Older pairs made with a tunnel token 
 the pairing token also works in New tunnel ("Here, from a token"): it adds the exit server first, then makes the
 tunnel on both servers. A tunnel whose ports the exit server does not allow shows **Ports refused**, not Up.
 
-**4.1.2: pairing leads to the first tunnel.** Pairing only gives the entry server a management link; it forwards no
-port. So once the token is in, the console goes straight on to the first tunnel: name, carrier (auto tests every
-carrier the exit server can open, the extended ones too, and you pick from the ranked table), then the ports. The
-panel does the same: the add job ends with **Make the first tunnel**, and a paired exit server without tunnels reads
-"paired, no tunnel yet" instead of a green "online". During any carrier test, `s` skips the carrier being tested and
-`q` stops and ranks what was measured so far.
-
-Each question is asked once: the first tunnel's carrier test is the one you picked for pairing, the ports you type
-are used on both servers (`18080:19090` stays 18080 on the entry server), and there is no second Create question. If
-the exit server still belongs to another entry server (often this one before a reinstall), the console says so and
-how to fix it: on the exit server open **Pairing** and pick **Allow a new entry server**. Reinstalling over a kept
-config starts the kept tunnels and the web panel again by itself.
+**4.5.6: connect-first pairing & clean first-open banner.** Pairing (`wattun add-kharej`, installer step 2, or **Add exit server** in the web panel) no longer asks for a carrier test preset or runs a 20-carrier speed test: it tries direct ICMP first, then other direct carriers, then reverse carriers, and pairs immediately on the first carrier that connects. Right after pairing, the installer drops straight into the `wattun` dashboard and shows the one-time installation/pairing status and web panel login (`Address`, `Username`, `Password`, `2FA`) at the bottom of the home screen. Tunnels are then made whenever you want from **New tunnel** (in the console or web panel), where the full carrier test runs and `s` skips a carrier / `q` stops and ranks what was measured so far. If the exit server still belongs to another entry server (often this one before a reinstall), the console says so and how to fix it: on the exit server open **Pairing** and pick **Allow a new entry server**. Reinstalling over a kept config starts the kept tunnels and the web panel again by itself.
 
 3.5.0 adds an optional pairing between the two servers (both ends need 3.5.0) and makes it automatic — the
 setup has no manual pairing steps: install on the exit server and let the wizard create tunnel 1 (the token it prints

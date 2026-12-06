@@ -283,9 +283,12 @@ func linkTo(host string) string {
 	return ""
 }
 
-// AddKharej makes the link to the Kharej that printed TOK and waits for the pairing; test is the carrier test
-// preset ("" = fast). A link that already reaches that host is replaced (its token was rotated).
+// AddKharej makes the hidden pairing link to the Kharej that printed TOK and waits for the pairing (4.5.6:
+// connect-first — tries ICMP, then other direct carriers, then reverse, stopping on the first carrier that
+// connects with no speed test). The test argument is kept for CLI/caller compatibility and ignored.
+// A link that already reaches that host is replaced (its token was rotated).
 func AddKharej(tok, test string) (string, error) {
+	_ = test
 	tok = strings.TrimSpace(tok)
 	t, err := ReadToken(tok)
 	if err != nil {
@@ -296,9 +299,6 @@ func AddKharej(tok, test string) (string, error) {
 	}
 	if serverSide() == "kharej" {
 		return "", fmt.Errorf("this server is the exit side; add exit servers on the entry server")
-	}
-	if test == "reverse" { // reverse needs Kharej to know this server's address, learned on a first direct contact
-		return "", fmt.Errorf("a new exit server needs a direct carrier first: use --test fast, normal or anti")
 	}
 	host, _ := SplitHP(strings.SplitN(t.Peer, ",", 2)[0])
 	old := linkTo(host) // replaced only once the new link works: a failed add keeps it
@@ -312,24 +312,16 @@ func AddKharej(tok, test string) (string, error) {
 	}
 	saved, savedNI := NonInteractive, NI
 	NonInteractive = true
-	NI = niOpts{Name: name, Map: strconv.Itoa(lp) + ":1", Bind: "127.0.0.1", Test: orStr(test, "fast"), Pick: "best"}
-	// A person watching (the installer, the console): show the carrier test, then hold back the wizard that builds
-	// the hidden link from the pick (its summary, a firewall port to open on a 127.0.0.1 link, tuning lines). Field
-	// report 2026-12-04: it read as a second tunnel being made. Shown after all when the link fails.
-	var held *holdAfter
-	if !saved && IsTTY {
-		held = &holdAfter{w: Stdout, mark: "Selected:"}
-		Stdout = held
-	}
+	NI = niOpts{Name: name, Map: strconv.Itoa(lp) + ":1", Bind: "127.0.0.1", Test: "connect", Pick: "best"}
+	// Hold back the hidden link's internal build summary, firewall hints and TUNNEL= line once a carrier connects.
+	// Shown only if building the link fails.
+	held := &holdAfter{w: Stdout, mark: "Connected via "}
+	Stdout = held
 	ok := wizardIranWith(tok, name)
-	if held != nil {
-		Stdout = held.w
-	}
+	Stdout = held.w
 	NonInteractive, NI = saved, savedNI
 	if !ok || !fileExists(filepath.Join(P.Conf, name+".yml")) {
-		if held != nil {
-			held.w.Write(held.buf.Bytes())
-		}
+		held.w.Write(held.buf.Bytes())
 		deleteQuiet(name)
 		return "", fmt.Errorf("no carrier reached %s; check that exit server is up and try again", host)
 	}
@@ -371,6 +363,10 @@ func waitPaired(n string, d time.Duration) error {
 }
 
 func addKharejCmd() bool {
+	handoff := os.Getenv("WAT_INSTALL_HANDOFF") == "1"
+	if handoff {
+		saveFirstOpen(func(f *firstOpenInfo) { f.Installed = true })
+	}
 	tok := NI.Token
 	if tok == "" {
 		if NonInteractive {
@@ -384,23 +380,8 @@ func addKharejCmd() bool {
 		}
 		tok = ReplyV
 	}
-	test := NI.Test
-	if test == "" && !NonInteractive { // the installer's first test: let the owner pick it (field report 2026-11-29)
-		sel := 0
-		items := []Item{
-			{Label: "Normal", Desc: "the standard carriers, " + atEstNormal + "; start here"},
-			{Label: "Anti-censor quick", Desc: "when Normal finds nothing: rst/synrst on 3 SNIs, " + atEstFast},
-			{Label: "Anti-censor full", Desc: "the whole anti-censor grid, " + atEstAnti},
-		}
-		i, k := Choose(func(w io.Writer) { Title(w, "Carrier test", "which test finds the link to the exit server") }, items, &sel, []string{"⏎", "pick", "esc", "cancel"}, 0)
-		if k == "esc" || k == "q" || k == "eof" || i < 0 {
-			return false
-		}
-		test = []string{"normal", "fast", "anti"}[i]
-	}
-	Hint("Testing which carriers reach the exit server and making the link (a few minutes at most) ...")
 	atKeysTTY = !NonInteractive
-	name, err := AddKharej(tok, test)
+	name, err := AddKharej(tok, NI.Test)
 	atKeysTTY = false
 	if name == "" {
 		Err(err.Error())
@@ -426,26 +407,18 @@ func addKharejCmd() bool {
 		Hint("It usually pairs within a minute; exit servers shows it when it does.")
 	} else {
 		Ok("Paired with exit server " + host + ".")
+		if handoff {
+			saveFirstOpen(func(f *firstOpenInfo) {
+				f.Installed = true
+				f.PairedHost = host
+			})
+		}
 	}
 	if NonInteractive {
 		if machineOut() {
 			Say("LINK=" + name)
 			Say("KHAREJ=" + host)
 		}
-		return true
-	}
-	// The link only lets this server manage the exit server; it forwards no ports. Owners read "paired" as
-	// "tunnel up" and stopped here with nothing working (field report 2026-12-04), so go on to the first tunnel.
-	fmt.Fprintln(Stdout)
-	Hint("Paired is not a tunnel yet: no port is forwarded until you make one.")
-	// offered even when the pairing answer is late (a slow, filtered path is where owners got stuck);
-	// scepterNewBoth says so and returns if the exit server does not answer yet
-	if Confirm("Make the first tunnel now (on the exit server and here)?", true) {
-		atPresetSticky = orStr(test, "fast") // this one tunnel reuses the pairing's test; atPresetAsk clears it
-		scepterNewBoth([]string{name})
-		atPresetSticky = ""
-	} else {
-		Hint("Later: wattun, New tunnel, On the exit server and here.")
 	}
 	return true
 }

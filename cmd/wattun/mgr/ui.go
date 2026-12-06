@@ -211,6 +211,11 @@ type Item struct {
 // the key for anything else: "esc", "q", "tick" when tick passed without a
 // key, "eof" at end of input. The caller loops.
 func Choose(head func(w io.Writer), items []Item, sel *int, keys []string, tick time.Duration) (int, string) {
+	return ChooseWithFooter(head, items, sel, keys, tick, nil)
+}
+
+// ChooseWithFooter is Choose with an optional footer drawn below the key line (used by the first-open install banner).
+func ChooseWithFooter(head func(w io.Writer), items []Item, sel *int, keys []string, tick time.Duration, foot func(w io.Writer)) (int, string) {
 	if *sel < 0 || *sel >= len(items) {
 		*sel = 0
 	}
@@ -228,6 +233,9 @@ func Choose(head func(w io.Writer), items []Item, sel *int, keys []string, tick 
 	}
 	if len(keys) > 0 {
 		Keys(&buf, keys...)
+	}
+	if foot != nil {
+		foot(&buf)
 	}
 	Frame(&buf)
 	if !IsTTY && !NonInteractive {

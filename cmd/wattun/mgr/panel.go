@@ -7,6 +7,7 @@ package mgr
 import (
 	"bufio"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math/big"
@@ -141,8 +142,88 @@ func panelEnable(domain string) bool {
 	}
 	fwOpen(strconv.Itoa(cfg.Port) + "/tcp")
 	Ok("Web panel is on.")
+	if os.Getenv("WAT_INSTALL_HANDOFF") == "1" {
+		twofa := "off · turn it on in the panel (Settings) or with `" + P.Self + " panel 2fa`"
+		if cfg.TOTP != "" {
+			twofa = "on"
+		}
+		saveFirstOpen(func(f *firstOpenInfo) {
+			f.Installed = true
+			f.PanelURL = panelURL(cfg)
+			f.PanelUser = cfg.User
+			if pass != "" {
+				f.PanelPass = pass
+			}
+			f.Panel2FA = twofa
+		})
+	}
 	panelPrint(cfg, pass)
 	return true
+}
+
+// firstOpenInfo carries the one-time post-install status + web panel login from install.sh into the first open
+// of MainMenu (4.5.6). Stored 0600 in $CONF/.first-open and deleted immediately when MainMenu reads it.
+type firstOpenInfo struct {
+	Installed  bool   `json:"installed,omitempty"`
+	PairedHost string `json:"paired_host,omitempty"`
+	PanelURL   string `json:"panel_url,omitempty"`
+	PanelUser  string `json:"panel_user,omitempty"`
+	PanelPass  string `json:"panel_pass,omitempty"`
+	Panel2FA   string `json:"panel_2fa,omitempty"`
+}
+
+func firstOpenPath() string { return filepath.Join(P.Conf, ".first-open") }
+
+func saveFirstOpen(fn func(*firstOpenInfo)) {
+	var f firstOpenInfo
+	if b, err := os.ReadFile(firstOpenPath()); err == nil {
+		_ = json.Unmarshal(b, &f)
+	}
+	fn(&f)
+	_ = os.MkdirAll(P.Conf, 0o755)
+	if b, err := json.Marshal(&f); err == nil {
+		_ = atomicWrite(firstOpenPath(), append(b, '\n'), 0o600)
+	}
+}
+
+func consumeFirstOpen() *firstOpenInfo {
+	p := firstOpenPath()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil
+	}
+	_ = os.Remove(p) // delete immediately so a one-time plaintext password never stays on disk
+	var f firstOpenInfo
+	if json.Unmarshal(b, &f) != nil {
+		return nil
+	}
+	if !f.Installed && f.PairedHost == "" && f.PanelURL == "" {
+		return nil
+	}
+	return &f
+}
+
+func renderFirstOpenFooter(w io.Writer, f *firstOpenInfo) {
+	if f == nil {
+		return
+	}
+	fmt.Fprintln(w)
+	if f.PairedHost != "" {
+		fmt.Fprintf(w, "  %s✓%s %sInstallation & pairing successful%s %s(%s)%s\n", GRN, RST, BOLD, RST, GRY, f.PairedHost, RST)
+	} else {
+		fmt.Fprintf(w, "  %s✓%s %sInstallation successful.%s\n", GRN, RST, BOLD, RST)
+	}
+	if f.PanelURL != "" {
+		fmt.Fprintln(w)
+		fmt.Fprintf(w, "  %sAddress%s   %s%s%s\n", GRY, RST, BOLD, f.PanelURL, RST)
+		fmt.Fprintf(w, "  %sUsername%s  %s\n", GRY, RST, f.PanelUser)
+		if f.PanelPass != "" {
+			fmt.Fprintf(w, "  %sPassword%s  %s%s%s   %s(shown once; `%s panel reset` makes a new one)%s\n", GRY, RST, BOLD+YEL, f.PanelPass, RST, GRY, P.Self, RST)
+		}
+		if f.Panel2FA != "" {
+			fmt.Fprintf(w, "  %s2FA%s       %s\n", GRY, RST, f.Panel2FA)
+		}
+	}
 }
 
 func panelDisable(forget bool) bool {

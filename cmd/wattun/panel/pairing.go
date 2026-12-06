@@ -1,8 +1,8 @@
 package panel
 
 // One-step pairing (3.6.1): Kharej shows its pairing token (made on first use), Iran adds a Kharej with it
-// (`wattun add-kharej`), and a Kharej added that way can be removed again. Making a link tests carriers and
-// takes a minute or more, so the writes run as manager jobs; the page follows them like any job.
+// (`wattun add-kharej`), and a Kharej added that way can be removed again. Pairing connects on the first working
+// carrier (ICMP, then direct, then reverse) with no speed test and runs as a manager job.
 
 import (
 	"net/http"
@@ -64,11 +64,8 @@ func (s *Server) apiKharejAdd(c *call) {
 		c.fail(http.StatusConflict, "This is an exit server; add exit servers on the entry server.")
 		return
 	}
-	args := []string{"add-kharej", "--token", in.Token}
-	if in.Test != "" {
-		args = append(args, "--test", in.Test)
-	}
-	id, err := s.jobs.run("pair", "Add exit server", c.sess.User, s.be.ManagerArgv(append(args, "--yes")...))
+	args := []string{"add-kharej", "--token", in.Token, "--yes"}
+	id, err := s.jobs.run("pair", "Add exit server", c.sess.User, s.be.ManagerArgv(args...))
 	s.jobReply(c, "add kharej", "", id, err)
 }
 

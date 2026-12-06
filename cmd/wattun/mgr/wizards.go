@@ -203,6 +203,44 @@ func pickCarrier(auto bool, head func(io.Writer)) string {
 	}
 }
 
+// pickReverseCarrier lists only the carriers valid for a reverse-only exit server (IsRpool),
+// so the user is never shown icmp/gre/ipip/more… only to have scepterCreateParams reject them (4.5.6).
+func pickReverseCarrier(head func(io.Writer)) string {
+	if NonInteractive {
+		c := orStr(NI.Carrier, "tcp")
+		if strings.Contains(c, "+") || !IsRpool(c) {
+			return ""
+		}
+		Say("  carrier: " + c)
+		return c
+	}
+	vals := []string{"tcp", "tls", "wss", "ws", "grpc", "h2", "h2c", "udp"}
+	items := []Item{
+		{Label: "tcp", Desc: "plain TCP, if TCP passes"},
+		{Label: "tls", Desc: "TCP that looks like a normal HTTPS site"},
+		{Label: "wss", Desc: "WebSocket over TLS; works behind Cloudflare or another CDN"},
+		{Label: "ws", Desc: "WebSocket without TLS (CDN on port 80, or a proxy that adds TLS)"},
+		{Label: "grpc", Desc: "gRPC, for CDNs that allow it"},
+		{Label: "h2", Desc: "HTTP/2"},
+		{Label: "h2c", Desc: "HTTP/2 without TLS (a CDN or proxy that ends TLS)"},
+		{Label: "udp", Desc: "datagrams, lowest latency if UDP passes"},
+	}
+	h := func(w io.Writer) {
+		head(w)
+		fmt.Fprintf(w, "  %sConnection type (reverse)%s  %sexit server dials this server%s\n\n", BOLD, RST, GRY, RST)
+	}
+	sel := 0
+	for {
+		i, k := Choose(h, items, &sel, []string{"⏎", "pick", "1-8", "quick pick", "esc", "cancel"}, 0)
+		switch {
+		case i >= 0:
+			return vals[i]
+		case k == "esc" || k == "q" || k == "eof":
+			return ""
+		}
+	}
+}
+
 // ======================================================================================
 // Kharej wizard (bash wizard_kharej 2684)
 // ======================================================================================
@@ -792,48 +830,21 @@ func dedupTargetPorts(ports string) []string {
 // the exit server's half back, so the same name can be tried again.
 func wizardIranPaired(tok string, t Token, name string) bool {
 	host, _ := SplitHP(strings.SplitN(t.Peer, ",", 2)[0])
-	Say("  This is the exit server's pairing token: adding " + host + " first, then making the tunnel on both servers.")
+	Say("  Pairing with " + host + " first, then creating the tunnel on both servers.")
 	via := linkTo(host)
-	added := false
-	reqTest := NI.Test
 	if via == "" || waitPaired(via, 6*time.Second) != nil {
-		if reqTest == "" && !NonInteractive {
-			sel := 0
-			items := []Item{
-				{Label: "Normal", Desc: "the standard carriers, " + atEstNormal + "; start here"},
-				{Label: "Anti-censor quick", Desc: "when Normal finds nothing: rst/synrst on 3 SNIs, " + atEstFast},
-				{Label: "Anti-censor full", Desc: "the whole anti-censor grid, " + atEstAnti},
-				{Label: "Extended", Desc: "Normal plus 13 shaped carriers, " + atEstExt},
-			}
-			i, k := Choose(func(w io.Writer) { Title(w, "Carrier test", "which test finds the best carrier to "+host) }, items, &sel, []string{"⏎", "pick", "esc", "cancel"}, 0)
-			if k == "esc" || k == "q" || k == "eof" || i < 0 {
-				return false
-			}
-			reqTest = []string{"normal", "fast", "anti", "extended"}[i]
-		}
-		linkTest := orStr(reqTest, "normal")
-		needFullTest := linkTest == "extended" || linkTest == "reverse"
-		if needFullTest {
-			// the pairing link has no extended shapes and needs a direct carrier first; pair on Normal, then
-			// run the requested Extended/Reverse test on the full auto tunnel created below
-			linkTest = "normal"
-		}
 		atKeysTTY = !NonInteractive
-		savedSuppress, savedSkipPick := suppressMachineOut, atSkipPickEmit
-		if needFullTest {
-			suppressMachineOut = true // keep the panel carrier board clean for the requested Extended/Reverse test
-		} else {
-			atSkipPickEmit = true // emit ATPICK once for the real tunnel (single or bond), not the hidden link
-		}
-		v, err := AddKharej(tok, linkTest)
+		savedSuppress := suppressMachineOut
+		suppressMachineOut = true // keep the panel carrier board clean for the real tunnel's test below
+		v, err := AddKharej(tok, "")
 		atKeysTTY = false
-		suppressMachineOut, atSkipPickEmit = savedSuppress, savedSkipPick
+		suppressMachineOut = savedSuppress
 		if err != nil {
 			Err(err.Error())
 			return false
 		}
-		via, added = v, true
-		Ok("Exit server " + host + " added.")
+		via = v
+		Ok("Paired with exit server " + host + ".")
 	}
 	ports := strings.TrimSpace(NI.Map)
 	if !NonInteractive || ports == "" {
@@ -858,20 +869,7 @@ func wizardIranPaired(tok string, t Token, name string) bool {
 		return false
 	}
 	wizPorts = ports // the ports were just given: no second port page (wizardIranBuild clears it)
-	savedTest := NI.Test
-	if added && NI.Use == "" && reqTest != "extended" && reqTest != "reverse" {
-		// reuse the pairing test we just ran: shows the ranked table interactively, or honours --pick bond unattended
-		atReuseFrom = via
-	} else if reqTest != "" {
-		NI.Test = reqTest
-		if !NonInteractive {
-			atPresetSticky = reqTest // interactive user already picked the preset above: don't ask again
-		}
-	}
 	ok := wizardIranBuild(ntok, nt, name)
-	atReuseFrom = ""
-	atPresetSticky = ""
-	NI.Test = savedTest
 	if ok {
 		return true
 	}
@@ -895,7 +893,11 @@ func wizardIranBuild(tok string, t Token, name string) bool {
 		if i := strings.IndexAny(peer0, ",:"); i >= 0 {
 			peer0 = peer0[:i]
 		}
-		Say("  Finding the best connection type to " + peer0 + " (ports " + orStr(t.Ports, "any") + ")")
+		if NI.Test == "connect" {
+			Say("  Connecting to " + peer0 + " ...")
+		} else {
+			Say("  Finding the best connection type to " + peer0 + " (ports " + orStr(t.Ports, "any") + ")")
+		}
 		ch, err := autoIranFront(t)
 		if err != nil {
 			Warn(err.Error()) // it returned silently before 4.1.2: the screen just stopped

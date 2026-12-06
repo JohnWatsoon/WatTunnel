@@ -768,8 +768,8 @@ func TestScepterWizardCreateReversePair(t *testing.T) {
 	writeTestYml(t, dir, "rp", "mode: client\ncarrier: tcp\npeer: 203.0.113.5:27443\nreverse: true\nlisten: \":27443\"\npairing: true\n")
 	done := ScepterResult{Code: scepterCodeOK, Params: map[string]any{"name": "tunnel", "carrier": "tcp"}}
 	cl := &scriptClient{byCmd: map[string][]scriptAns{"tunnel.create": {{r: done}}}}
-	// name default, tcp (quick pick 3), dial port 28000, ports 443, send
-	defer feed("\n328000\n443\ny")() // a quick pick takes no Enter
+	// name default, tcp (quick pick 1 in pickReverseCarrier), dial port 28000, ports 443, send
+	defer feed("\n128000\n443\ny")() // a quick pick takes no Enter
 	out := capture(t, func() { scepterWizardCreate("rp", cl, scepterDoc{StateSeq: 7}) })
 	sent := cl.cmds["tunnel.create"]
 	if len(sent) != 1 {
@@ -781,6 +781,9 @@ func TestScepterWizardCreateReversePair(t *testing.T) {
 	}
 	if strings.Contains(out, "Listen port on the exit server") {
 		t.Errorf("a reverse tunnel binds nothing on the exit server; no listen question:\n%s", out)
+	}
+	if strings.Contains(out, "ping packets") || strings.Contains(out, "more…") {
+		t.Errorf("reverse carrier picker must not offer icmp or shaped carriers:\n%s", out)
 	}
 }
 

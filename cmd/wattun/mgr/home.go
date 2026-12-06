@@ -421,6 +421,11 @@ func scepterRoute() string {
 // every tunnel, then the choices.
 func MainMenu() int {
 	autoMigrateAll(true)
+	firstOpen := consumeFirstOpen()
+	var foot func(io.Writer)
+	if firstOpen != nil {
+		foot = func(w io.Writer) { renderFirstOpenFooter(w, firstOpen) }
+	}
 	sel := 0
 	names0 := listedTunnels()
 	if len(names0) == 0 {
@@ -458,7 +463,7 @@ func MainMenu() int {
 		if serverSide() == "kharej" {
 			tkey = "pairing token"
 		}
-		i, k := Choose(head, items, &sel, []string{"↑↓", "move", "⏎", "open", "t", tkey, "1-6", "jump", "q", "quit"}, tick)
+		i, k := ChooseWithFooter(head, items, &sel, []string{"↑↓", "move", "⏎", "open", "t", tkey, "1-6", "jump", "q", "quit"}, tick, foot)
 		switch k {
 		case "eof":
 			return 0

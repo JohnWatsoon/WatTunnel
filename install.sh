@@ -965,17 +965,15 @@ if [ -t 0 ] && [ -t 1 ]; then
            if ! [ -f "$CONF/panel.conf" ]; then
              echo
              printf '  %s?%s Turn on the web panel (password + 2FA, browser dashboard for this server)? %s[Y/n]%s ' "$CYN" "$RST" "$GRY" "$RST"
-             IFS= read -rsn1 a || a=y; echo
+             IFS= read -rsn1 a || a=y
+             while IFS= read -rs -t 0.2 -n 1 _; do :; done
+             echo
              case "$a" in
                n|N) hint "Later: wattun panel on" ;;
-               *) echo; "$BIN" panel on || warn "Web panel could not start. Try later: wattun panel on"
-                  # drop keys typed ahead (the Enter after y) so they cannot skip this pause and the password with it
-                  while IFS= read -rs -t 0.2 -n 1 _; do :; done
-                  echo; printf '  %sSave the login above, it is shown once. Press Enter to continue.%s' "$GRY" "$RST"
-                  IFS= read -r _ || true; echo ;;
+               *) echo; WAT_INSTALL_HANDOFF=1 "$BIN" panel on || warn "Web panel could not start. Try later: wattun panel on" ;;
              esac
            fi
-           "$BIN" add-kharej || true
+           WAT_INSTALL_HANDOFF=1 "$BIN" add-kharej || true
            cleanup; exec "$BIN" ;;
         3|''|q|Q) break ;;
         *) warn "Please press 1, 2 or 3." ;;

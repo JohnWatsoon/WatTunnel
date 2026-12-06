@@ -193,3 +193,147 @@ func TestNIParseUDPHop(t *testing.T) {
 		t.Fatal("--udp-hop 1 (below min 2) must be rejected")
 	}
 }
+
+type noopProc struct{}
+
+func (noopProc) Kill() error { return nil }
+
+// autoConnectFirst tries ICMP first, then other direct carriers (skipping udp hop), then reverse carriers,
+// stops immediately on the very first carrier that connects, and NEVER runs a speed test (4.5.6).
+func TestAutoConnectFirstOrder(t *testing.T) {
+	oldSpawn, oldStats, oldSpeed, oldSleep, oldBusy, oldVer, oldOut := envSpawnClient, p1FetchStats, p1Speedtest, timeSleep, p2PortBusy, engineVer, Stdout
+	defer func() {
+		envSpawnClient, p1FetchStats, p1Speedtest, timeSleep, p2PortBusy, engineVer, Stdout = oldSpawn, oldStats, oldSpeed, oldSleep, oldBusy, oldVer, oldOut
+	}()
+	timeSleep = func(int) {}
+	p2PortBusy = func(int, string) bool { return false }
+	engineVer = func() string { return "4.5.6" }
+	p1Speedtest = func(int, string) (bool, float64) {
+		t.Fatal("pairing connect-first must never run a speed test")
+		return false, 0
+	}
+	tok := Token{
+		Carrier: "auto",
+		Peer:    "203.0.113.10",
+		Key:     "secretkey",
+		Path:    "/wat",
+		Auto:    "d=udp:14443,tcp:14444,tls:14445;r=tcp:24444,ws:24445",
+	}
+
+	run := func(aliveOn string) (atChoice, []string, error) {
+		var tried []string
+		var cur string
+		var buf bytes.Buffer
+		Stdout = &buf
+		envSpawnClient = func(args []string, _ string) (clientProc, error) {
+			car, rev := "", false
+			for i := 0; i < len(args); i++ {
+				if args[i] == "-carrier" && i+1 < len(args) {
+					car = args[i+1]
+				}
+				if args[i] == "-reverse" {
+					rev = true
+				}
+			}
+			cur = car
+			if rev {
+				cur += " reverse"
+			}
+			tried = append(tried, cur)
+			return noopProc{}, nil
+		}
+		p1FetchStats = func(string) string {
+			if cur == aliveOn {
+				return `{"alive":true}`
+			}
+			return `{"alive":false}`
+		}
+		ch, err := autoConnectFirst(tok)
+		return ch, tried, err
+	}
+
+	// Case 1: ICMP works immediately -> only 1 probe, stops immediately.
+	ch, tried, err := run("icmp")
+	if err != nil || ch.Carrier != "icmp" || ch.Rev != "" {
+		t.Fatalf("icmp: ch=%+v err=%v", ch, err)
+	}
+	if !slices.Equal(tried, []string{"icmp"}) {
+		t.Fatalf("icmp tried = %v, want [icmp]", tried)
+	}
+
+	// Case 2: ICMP & UDP fail, TCP succeeds -> skips udp hop, stops on tcp before tls/reverse.
+	ch, tried, err = run("tcp")
+	if err != nil || ch.Carrier != "tcp" || ch.Rev != "" {
+		t.Fatalf("tcp: ch=%+v err=%v", ch, err)
+	}
+	if !slices.Equal(tried, []string{"icmp", "udp", "tcp"}) {
+		t.Fatalf("tcp tried = %v, want [icmp udp tcp]", tried)
+	}
+
+	// Case 3: all direct carriers fail, tcp reverse succeeds -> falls through direct into reverse.
+	ch, tried, err = run("tcp reverse")
+	if err != nil || ch.Carrier != "tcp" || ch.Rev != "1" {
+		t.Fatalf("tcp reverse: ch=%+v err=%v", ch, err)
+	}
+	if !slices.Equal(tried, []string{"icmp", "udp", "tcp", "tls", "icmp reverse", "tcp reverse"}) {
+		t.Fatalf("reverse tried = %v", tried)
+	}
+}
+
+// First-open post-install handoff: saved 0600, invisible to Tunnels(), consumed & deleted on first read,
+// and rendered cleanly at the bottom of MainMenu (4.5.6).
+func TestFirstOpenHandoff(t *testing.T) {
+	dir := t.TempDir()
+	oldP := P
+	P.Conf = dir
+	P.Self = "wattun"
+	defer func() { P = oldP }()
+
+	saveFirstOpen(func(f *firstOpenInfo) {
+		f.Installed = true
+		f.PanelURL = "https://185.194.37.233:56517/abc/"
+		f.PanelUser = "ythdgsuw"
+		f.PanelPass = "4awVd8y7N2OdXeF2r9bh"
+		f.Panel2FA = "off · turn it on in the panel (Settings) or with `wattun panel 2fa`"
+	})
+	saveFirstOpen(func(f *firstOpenInfo) {
+		f.PairedHost = "95.182.93.101"
+	})
+	if len(Tunnels()) != 0 || len(ManagedTunnels()) != 0 {
+		t.Fatalf(".first-open must stay invisible to tunnel lists: %v / %v", Tunnels(), ManagedTunnels())
+	}
+
+	got := consumeFirstOpen()
+	if got == nil || got.PairedHost != "95.182.93.101" || got.PanelPass != "4awVd8y7N2OdXeF2r9bh" {
+		t.Fatalf("consumeFirstOpen = %+v", got)
+	}
+	if fileExists(firstOpenPath()) {
+		t.Fatal(".first-open must be deleted immediately on read so the password never stays on disk")
+	}
+	if second := consumeFirstOpen(); second != nil {
+		t.Fatalf("second consumeFirstOpen = %+v, want nil", second)
+	}
+
+	InitColor(false, 8)
+	var buf bytes.Buffer
+	renderFirstOpenFooter(&buf, got)
+	out := buf.String()
+	for _, want := range []string{
+		"Installation & pairing successful (95.182.93.101)",
+		"https://185.194.37.233:56517/abc/",
+		"ythdgsuw",
+		"4awVd8y7N2OdXeF2r9bh",
+		"wattun panel reset",
+		"wattun panel 2fa",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("footer missing %q:\n%s", want, out)
+		}
+	}
+
+	buf.Reset()
+	renderFirstOpenFooter(&buf, &firstOpenInfo{Installed: true})
+	if !strings.Contains(buf.String(), "Installation successful.") {
+		t.Errorf("unpaired footer missing success message:\n%s", buf.String())
+	}
+}

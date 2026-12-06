@@ -2315,14 +2315,19 @@ func AutoResults(name string) (at int64, preset string, rows []string) {
 	return at, preset, ls[1:]
 }
 
-// at_probe — one throw-away client probe via the adapters.
-func atProbe(i, waitSecs int) {
+// at_probe — one throw-away client probe via the adapters (connect + speed test).
+func atProbe(i, waitSecs int) { atProbeRun(i, waitSecs, true) }
+
+// atProbeConnect checks only whether variant i establishes a live link (no speed test; used by pairing).
+func atProbeConnect(i, waitSecs int) { atProbeRun(i, waitSecs, false) }
+
+func atProbeRun(i, waitSecs int, measure bool) {
 	ar[i] = result{}
 	if atStop {
 		ar[i].Why = "skipped"
 		return
 	}
-	if atSkip != "" && strings.Contains(" "+atSkip+" ", " "+avKey(av[i])+" ") {
+	if measure && atSkip != "" && strings.Contains(" "+atSkip+" ", " "+avKey(av[i])+" ") {
 		// a probe cannot listen where the running tunnel listens: measure the running tunnel itself (4.0.11; the
 		// row used to read failed, so a test over a connected tunnel showed its own carrier as broken)
 		if _, mp := SplitHP(Cfg(atTunnel, "metrics")); isDigits(mp) {
@@ -2380,7 +2385,92 @@ func atProbe(i, waitSecs int) {
 		ar[i].Why = fmt.Sprintf("no link in %d s", waitSecs)
 		return
 	}
+	if !measure {
+		ar[i].OK = true
+		return
+	}
 	atMeasure(i, mp)
+}
+
+// atWaitForConnect: connect-only probe timeout for pairing (faster than full screening on direct legs).
+func atWaitForConnect(v variant) int {
+	if v.Kind == "r" {
+		return 32
+	}
+	return 5
+}
+
+// autoConnectVariants builds the connect-first probe order for the hidden pairing link (4.5.6):
+// direct ICMP first, then other direct carriers, then reverse carriers, then anti-censor quick fallback.
+func autoConnectVariants(tok Token) {
+	savedPreset := atPreset
+	atPreset = "normal"
+	autoVariants(tok)
+	atPreset = savedPreset
+	// drop udp hop (redundant with plain udp for a single handshake check)
+	kept := av[:0]
+	for _, v := range av {
+		if avHop(v) != "" {
+			continue
+		}
+		kept = append(kept, v)
+	}
+	av = kept
+	// append anti-censor quick at the very end as fallback after direct and reverse
+	d, _ := planSplitShaped(planPart(tok.Auto, "d"), planPart(tok.Auto, "r"))
+	autoVariantsFast(d)
+	ar = make([]result, len(av))
+}
+
+// autoConnectFirst tries carriers in priority order (ICMP -> direct -> reverse -> anti-censor quick)
+// with zero speed tests and returns immediately on the very first carrier that connects (4.5.6).
+func autoConnectFirst(tok Token) (atChoice, error) {
+	var c atChoice
+	atDone = nil
+	atStop = false
+	atCtlHit.Store(0)
+	done := func() {}
+	if kd, err := atPrep(tok.Key); err == nil {
+		atKeyFile, atTok = kd.dir+"/key", tok
+		done = func() { atKeyFile = ""; kd.cleanup() }
+	}
+	defer done()
+	autoConnectVariants(tok)
+	if len(av) == 0 {
+		return c, fmt.Errorf("no carriers in pairing token")
+	}
+	atKeys = IsTTY && (atKeysTTY || !NonInteractive)
+	defer func() { atKeys = false }()
+	for i := 0; i < len(av); i++ {
+		if atStop {
+			break
+		}
+		if h := atCtlPoll(av[i].Label); h != 0 {
+			if h == atCtlStop {
+				atStop = true
+				break
+			}
+			continue
+		}
+		fmt.Fprintf(Stdout, "  %sTrying %s ...%s\n", GRY, av[i].Label, RST)
+		atProbeConnect(i, atWaitForConnect(av[i]))
+		if h := atCtlHit.Swap(0); h != 0 {
+			if h == atCtlStop {
+				atStop = true
+				break
+			}
+			continue
+		}
+		if ar[i].OK {
+			ch, err := atToT([]int{i})
+			if err != nil {
+				return c, err
+			}
+			Ok("Connected via " + ch.Label)
+			return ch, nil
+		}
+	}
+	return c, fmt.Errorf("no carrier connected")
 }
 
 // atWaitFor: seconds a probe waits for its link. A reverse leg waits for Kharej's companion to dial in, and its
@@ -2565,6 +2655,9 @@ func autoIranFront(tok Token) (atChoice, error) {
 		return c, fmt.Errorf("This auto token has no test plan. Make a new token on the exit server (wattun 2.1.0 or newer).")
 	}
 	atPendingRev = nil
+	if NI.Test == "connect" {
+		return autoConnectFirst(tok)
+	}
 	if NI.Use != "" {
 		return atUseTested(tok, NI.Use)
 	}

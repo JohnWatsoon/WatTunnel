@@ -2533,19 +2533,20 @@ by the Go manager never paired. 3.6.1 makes the pairing a thing of its own:
   contact). The token is printed (`TOKEN=` and `PAIRING=` in non-interactive mode); later calls print the
   same one. `--rotate` deletes the link, reopens the pairing (`pair_reopened` in the audit) and makes a new
   one: the old token stops working and the entry server has to add this exit server again.
-- **entry server, `wattun add-kharej --token wat1:... [--test fast|normal|anti]`** (the dashboard's `t`, `a` in
-  Exit servers, the panel's Add the exit server). It refuses a token without a pair field, runs the entry server auto wizard
-  non-interactively with one map `RANDOM:1` bound to 127.0.0.1, stores the token as the link's key and token
-  file, sets `latch-port: 20443` (learned later), restarts it and waits up to 45 s for the first scepter
-  answer. Adding an exit server that already has a link here replaces that link. Prints `LINK=` and `KHAREJ=`.
-  Run on a terminal without `--test` (the installer's entry server step), it asks for the test first: Normal,
-  Anti-censor quick or Anti-censor full (4.0.12; before, the installer always ran `fast` with no choice). Without a
-  terminal the default stays `fast`. On a terminal (4.1.2) the `LINK=`/`KHAREJ=` lines and the other machine lines of
-  the auto wizard (`ATPICK`, `TUNNEL=` …) are not printed, the wizard that builds the hidden link stays quiet unless
-  it fails, and after pairing it offers the first tunnel, whose carrier test reuses the test picked here instead of
-  asking again. When the exit server answers that another entry server holds its pairing (often this one before a
-  reinstall), it stops with the fix: on the exit server, Pairing, then Allow a new entry server; the kept link takes
-  over on its next contact.
+- **entry server, `wattun add-kharej --token wat1:...`** (the dashboard's `t`, `a` in Exit servers, the panel's
+  Add exit server). It refuses a token without a pair field and runs connect-first probing (4.5.6, no carrier-test
+  menu and no speed test): tries direct ICMP first, then other direct carriers, then reverse carriers, then quick
+  anti-censor fallback, stopping on the very first carrier that connects (`alive: true`). It builds the hidden link
+  with one loopback map `RANDOM:1@127.0.0.1`, stores the token as the link's key and token file, sets
+  `latch-port: 20443` (learned later), restarts it and waits up to 45 s for the first scepter answer. Adding an exit
+  server that already has a link here replaces that link only once the new one connects. Prints `LINK=` and `KHAREJ=`
+  when non-interactive. Legacy `--test` flags are still accepted silently for compatibility. On interactive finish
+  (4.5.6) it returns straight to the manager without asking to create a tunnel; during `install.sh`
+  (`WAT_INSTALL_HANDOFF=1`) it records the paired host alongside the one-time web panel credentials in
+  `$CONF/.first-open` (mode `0600`), which `MainMenu` reads, deletes immediately from disk, and prints once at the
+  bottom of the home screen. When the exit server answers that another entry server holds its pairing (often this one
+  before a reinstall), it stops with the fix: on the exit server, Pairing, then Allow a new entry server; the kept
+  link takes over on its next contact.
 - **"Connected" means data passes** (4.0.12). After a new entry tunnel reports `alive` (a recent authenticated
   packet, which keepalives alone can give), the wizard moves 1 MB down through the built-in speed test (target
   port 0, 30 s at most). Only then does it print `Connected: data passes`; otherwise it warns that the link

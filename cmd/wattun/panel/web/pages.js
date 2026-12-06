@@ -330,10 +330,8 @@ async function openJob(id){
       v.res.appendChild(el('p','note bad',last||(j.rc===127?'The command could not start on this server (code 127: not found). Reinstall with the installer, then try again.':'It ended with code '+j.rc+' and printed nothing. The server journal has more: '+(S.cli||'wattun')+' logs.')))}
     if(j.result&&j.result.TOKEN)v.res.appendChild(tokenBox(j.result.TOKEN));
     if(j.kind==='pair'&&j.state==='done'&&j.result&&j.result.LINK){const nx=el('div','kh-next');
-      nx.appendChild(el('p','note','Paired. That only lets this panel manage the exit server: no port is forwarded until you make a tunnel.'));
-      // the first tunnel starts on the fastest row this test found, no second test (the wizard can still test)
-      const top=all.map(l=>/^ATROW=ok\|([^|]*)\|([\d.]+)/.exec(l)).filter(Boolean).sort((a,b)=>b[2]-a[2])[0];
-      nx.appendChild(btn('Make the first tunnel','pri',()=>{$('#dlg').close();newTunnel({via:j.result.KHAREJ||'',use:top?[top[1]]:[]})}));v.res.appendChild(nx)}
+      nx.appendChild(el('p','note','Paired.'));
+      nx.appendChild(btn('New tunnel','pri',()=>{$('#dlg').close();newTunnel({via:j.result.KHAREJ||''})}));v.res.appendChild(nx)}
     toast(j.title+(j.state==='done'?': done':': failed'),j.state!=='done');P.loadOverview();if(S.view==='system')loadSystem();loadSpeedCard();
   };
   tick();
@@ -890,10 +888,9 @@ function renderKharejPage(still){
   v.appendChild(g);liveKharej();
 }
 function removeBtn(k){return btn('Remove','sec sm danger',()=>act('kharej/'+enc(k.host)+'/remove',{full:true,danger:true,title:'Remove exit server '+k.host,confirm:'Deletes the pairing link to '+k.host+'. Your tunnels to it keep running; they are no longer managed from here. Add it again with its pairing token.'}).then(r=>{if(r)setTimeout(()=>P.loadOverview(),1500)}))}
-// Iran: pair with one more Kharej from its pairing token (wattun add-kharej as a job; the carrier board shows the test)
+// Iran: pair with one more Kharej from its pairing token (wattun add-kharej as a job; connect-first, no speed test)
 P.addKharej=()=>addKharej();
-function addKharej(){return act('kharej-add',{title:'Add exit server',ok:'Add',fields:[{k:'token',label:'Pairing token from the exit server (wat1:...)',area:true,rows:3,hint:'On the exit server: '+(S.cli||'wattun')+', then t. Or its panel: exit servers.'},
-  {k:'test',label:'Carrier test',options:[['fast','fast (a few minutes)'],['normal','normal'],['anti','anti-censor grid']]}]})}
+function addKharej(){return act('kharej-add',{title:'Add exit server',ok:'Add',fields:[{k:'token',label:'Pairing token from the exit server (wat1:...)',area:true,rows:3,hint:'On the exit server: '+(S.cli||'wattun')+', then t. Or its panel: exit servers.'}]})}
 // Kharej: its pairing token and who is paired; made on first use, rotate makes a new one
 async function pairingCard(v){
   const c=el('section','card pairc');v.appendChild(c);
