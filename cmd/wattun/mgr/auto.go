@@ -2550,6 +2550,14 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 	return "", fmt.Errorf("cancelled")
 }
 
+// atReuseFrom: tunnel/link name whose just-finished .atres rows autoIranFront should rank and pick from instead
+// of testing the route a second time (4.5.5: pairing token in New tunnel).
+var atReuseFrom string
+
+// atSkipPickEmit suppresses ATPICK= during an internal pairing-link build so only the real tunnel's pick (single
+// or bonded) reaches the panel's job board (4.5.5).
+var atSkipPickEmit bool
+
 // auto_iran_front — token: test everything, ranked table, choose.
 func autoIranFront(tok Token) (atChoice, error) {
 	var c atChoice
@@ -2559,6 +2567,13 @@ func autoIranFront(tok Token) (atChoice, error) {
 	atPendingRev = nil
 	if NI.Use != "" {
 		return atUseTested(tok, NI.Use)
+	}
+	if from := atReuseFrom; from != "" {
+		atReuseFrom = ""
+		ch, err := atPickFromSaved(tok, from, NonInteractive, NI.Pick)
+		if err == nil || err.Error() == "Cancelled." {
+			return ch, err
+		}
 	}
 	preset, err := atPresetAsk(NonInteractive, NI.Test, &tok)
 	if err != nil {
@@ -2588,11 +2603,78 @@ func autoIranFront(tok Token) (atChoice, error) {
 		return c, err
 	}
 	Ok("Selected: " + ch.Label)
-	if machineOut() {
-		fmt.Fprintf(Stdout, "ATPICK=%s\n", ch.Label)
+	if machineOut() && !atSkipPickEmit {
+		for _, l := range atPicks {
+			fmt.Fprintf(Stdout, "ATPICK=%s\n", l)
+		}
 	}
 	tune, _, _ := atTune(sel)
 	atTuneExtra(&ch, tune)
+	return ch, nil
+}
+
+// atPickFromSaved maps the saved ATROW lines of FROM (the pairing link just tested) onto the new tunnel's TOK
+// variants, ranks them, and lets atChoose pick — interactive table for a terminal, or best / bond unattended
+// (4.5.5). Later rows for the same label (autoRefine re-measures) overwrite earlier screening rows.
+func atPickFromSaved(tok Token, from string, nonInteractive bool, niPick string) (atChoice, error) {
+	var c atChoice
+	_, savedPreset, rows := AutoResults(from)
+	if len(rows) == 0 {
+		return c, fmt.Errorf("no saved test results for %s", from)
+	}
+	byLabel := map[string]result{}
+	for _, row := range rows {
+		f := strings.Split(row, "|")
+		if len(f) < 3 {
+			continue
+		}
+		switch f[0] {
+		case "ok":
+			if len(f) < 5 {
+				continue
+			}
+			down, _ := strconv.ParseFloat(f[2], 64)
+			up, _ := strconv.ParseFloat(f[3], 64)
+			rtt, _ := strconv.ParseFloat(f[4], 64)
+			byLabel[f[1]] = result{OK: true, Down: down, Up: up, RTT: rtt}
+		case "fail":
+			byLabel[f[1]] = result{Why: strings.Join(f[2:], "|")}
+		}
+	}
+	atPreset = orStr(savedPreset, "normal")
+	autoVariants(tok)
+	ar = make([]result, len(av))
+	for i := range av {
+		if r, ok := byLabel[av[i].Label]; ok {
+			ar[i] = r
+		}
+	}
+	rank := atRank(av, ar, "")
+	if len(rank) == 0 {
+		return c, fmt.Errorf("no matching carrier in saved results for %s", from)
+	}
+	atDone = append([]string(nil), rows...)
+	if !nonInteractive {
+		atTable(Stdout, av, ar, rank, 8, 0)
+	}
+	sel, err := atChoose(rank, nonInteractive, niPick)
+	if err != nil {
+		return c, fmt.Errorf("Cancelled.")
+	}
+	atFallback = atChoice{}
+	if len(sel) > 1 {
+		atFallback, _ = atToT([]int{rank[0]})
+	}
+	ch, err := atToT(sel)
+	if err != nil {
+		return c, err
+	}
+	Ok("Selected: " + ch.Label)
+	if machineOut() {
+		for _, l := range atPicks {
+			fmt.Fprintf(Stdout, "ATPICK=%s\n", l)
+		}
+	}
 	return ch, nil
 }
 

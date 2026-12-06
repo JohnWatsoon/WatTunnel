@@ -207,6 +207,13 @@ func SetPortLimit(name, port, rate, quota, period string) error {
 // target PORTS ("18999,2000"), and returns the token for this side. CARRIER "reverse-tcp" (any rpool carrier) makes
 // Kharej dial this server instead, on a random free port here, for paths where Iran cannot reach Kharej.
 func KharejCreate(via, name, carrier, ports, domain string) (string, error) {
+	_, tok, err := kharejCreateNamed(via, name, carrier, ports, domain)
+	return tok, err
+}
+
+// kharejCreateNamed is KharejCreate plus the tunnel name Kharej actually created (needed when NAME is empty and
+// Kharej picked one, so rollback deletes the right remote tunnel).
+func kharejCreateNamed(via, name, carrier, ports, domain string) (string, string, error) {
 	var params map[string]string
 	if domain != "" && carrier == "auto" { // 4.0.3: Kharej opens wss/grpc on Cloudflare ports; an older Kharej ignores it
 		params = map[string]string{"sni": domain}
@@ -220,32 +227,36 @@ func KharejCreate(via, name, carrier, ports, domain string) (string, error) {
 	if rc, ok := strings.CutPrefix(carrier, "reverse-"); ok {
 		ip := PublicIPCached()
 		if !IsRpool(rc) || ip == "" {
-			return "", fmt.Errorf("reverse needs one of tcp, tls, ws, wss, h2, h2c, grpc, udp and this server's public IP")
+			return "", "", fmt.Errorf("reverse needs one of tcp, tls, ws, wss, h2, h2c, grpc, udp and this server's public IP")
 		}
 		port, err := randOpenPort(p2Rproto(rc), nil)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		carrier, params = rc, map[string]string{"reverse": "true", "peer": JoinHP(ip, strconv.Itoa(port))}
 	}
 	p, refused, err := KharejCall(via, "tunnel.create", scepterCreateArgs(name, carrier, ports, params, 0, ""))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if refused != "" {
-		return "", fmt.Errorf("%s", refused)
+		return "", "", fmt.Errorf("%s", refused)
+	}
+	rname, _ := p["name"].(string)
+	if rname == "" {
+		rname = name
 	}
 	tok := scepterCreatedToken(via, p, nil)
 	if tok == "" {
 		// take Kharej's half back, or it keeps the name and the next try is refused as "already used"
-		if n, _ := p["name"].(string); n != "" {
-			if _, refused, err := KharejCall(via, "tunnel.delete", map[string]any{"name": n, "confirm": n}); err == nil && refused == "" {
-				return "", fmt.Errorf("The exit server made the tunnel but its token could not be built here; it was deleted on the exit server again")
+		if rname != "" {
+			if _, refused, err := KharejCall(via, "tunnel.delete", map[string]any{"name": rname, "confirm": rname}); err == nil && refused == "" {
+				return "", "", fmt.Errorf("The exit server made the tunnel but its token could not be built here; it was deleted on the exit server again")
 			}
 		}
-		return "", fmt.Errorf("The exit server made the tunnel but its token could not be built here: read it on the exit server's console (token NAME)")
+		return "", "", fmt.Errorf("The exit server made the tunnel but its token could not be built here: read it on the exit server's console (token NAME)")
 	}
-	return tok, nil
+	return rname, tok, nil
 }
 
 // TokenOf is NAME's saved token ("" when there is none).

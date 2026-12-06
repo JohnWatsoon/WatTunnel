@@ -1,8 +1,10 @@
 package mgr
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -54,5 +56,68 @@ func TestIsLinkPairToken(t *testing.T) {
 	}
 	if isLinkPairToken(rd("1", "")) {
 		t.Error("a token without the pair field is never a pairing token")
+	}
+}
+
+// Mapping two entry ports to one exit target must send each target once to tunnel.create (4.5.5).
+func TestDedupTargetPorts(t *testing.T) {
+	got := dedupTargetPorts("8443:443, 9443:443, 443/tcp, 8053:53/udp, 53/udp, 2000-2010")
+	want := []string{"443", "53/udp", "2000-2010"}
+	if !slices.Equal(got, want) {
+		t.Errorf("dedupTargetPorts = %v, want %v", got, want)
+	}
+}
+
+// atPickFromSaved reuses the pairing test's rows on the new tunnel's token: refined rows beat screening rows,
+// --pick bond builds a bond and emits one ATPICK per leg, and interactive mode lets the user pick any row.
+func TestAtPickFromSaved(t *testing.T) {
+	dir := t.TempDir()
+	oldP, oldOut, oldNI, oldTTY, oldVer, oldPreset := P, Stdout, NonInteractive, IsTTY, engineVer, atPreset
+	defer func() {
+		P, Stdout, NonInteractive, IsTTY, engineVer, atPreset = oldP, oldOut, oldNI, oldTTY, oldVer, oldPreset
+		atDone, atPicks, atFallback = nil, nil, atChoice{}
+	}()
+	P.Conf = dir
+	engineVer = func() string { return "4.5.5" }
+	// later refined rows overwrite the earlier screening rows for the same label
+	res := "t=1700000000 preset=normal\n" +
+		"ok|udp|10.0|8.0|30\n" +
+		"ok|tcp|12.0|9.0|28\n" +
+		"ok|udp|40.0|30.0|25\n" +
+		"ok|tcp|35.0|28.0|26\n" +
+		"fail|icmp|no link\n"
+	os.WriteFile(filepath.Join(dir, "pair.atres"), []byte(res), 0o600)
+	tok := Token{Carrier: "auto", Peer: "203.0.113.10", Path: "/newpath", Auto: "d=udp:14443,tcp:14444"}
+
+	var buf bytes.Buffer
+	Stdout = &buf
+	NonInteractive, IsTTY = true, false
+	ch, err := atPickFromSaved(tok, "pair", true, "best")
+	if err != nil || ch.Carrier != "udp" || ch.Peer != "203.0.113.10:14443" {
+		t.Fatalf("best: %+v err=%v", ch, err)
+	}
+	if !strings.Contains(buf.String(), "ATPICK=udp\n") {
+		t.Errorf("best ATPICK missing in %q", buf.String())
+	}
+
+	buf.Reset()
+	ch, err = atPickFromSaved(tok, "pair", true, "bond")
+	if err != nil || ch.Carrier != "udp+tcp" || !strings.Contains(ch.Extra, "peer-udp: 203.0.113.10:14443") || !strings.Contains(ch.Extra, "peer-tcp: 203.0.113.10:14444") {
+		t.Fatalf("bond: %+v err=%v", ch, err)
+	}
+	if !strings.Contains(buf.String(), "ATPICK=udp\n") || !strings.Contains(buf.String(), "ATPICK=tcp\n") {
+		t.Errorf("bond must emit one ATPICK per leg, got %q", buf.String())
+	}
+	if len(atDone) != 5 {
+		t.Errorf("atDone rows = %d, want 5 kept for the new tunnel", len(atDone))
+	}
+
+	// interactive console user picks row 2 (tcp) by hand instead of auto-picking row 1 (udp)
+	buf.Reset()
+	NonInteractive, IsTTY = false, false
+	defer feed("2\n")()
+	ch, err = atPickFromSaved(tok, "pair", false, "")
+	if err != nil || ch.Carrier != "tcp" || ch.Peer != "203.0.113.10:14444" {
+		t.Fatalf("interactive row 2: %+v err=%v", ch, err)
 	}
 }

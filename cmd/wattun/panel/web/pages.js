@@ -541,7 +541,7 @@ async function newTunnel(pre){
     else{const r=el('div','nt-fixed');r.append(el('span','cap','Carrier from the token'),el('b',null,st.tok.carrier+(st.tok.reverse?' (the exit server dials here)':'')));v.appendChild(r)}
     const nm=el('div','nt-name');const ni=el('input');ni.placeholder='automatic';ni.value=st.name;ni.spellcheck=false;ni.autocomplete='off';ni.id='ntName';ni.oninput=()=>{st.name=ni.value.trim()};const nl=el('label','nt-lab','Name (optional)');nl.htmlFor='ntName';nm.append(nl,ni);v.appendChild(nm)}
   function tests(v){const k=st.where==='both'?vias.find(x=>x.host===st.via):null;
-    const extOK=st.where==='both'?!(k&&k.version&&newer('3.6.0',k.version)):!!(st.tok&&st.tok.ext);
+    const extOK=st.where==='both'?!(k&&k.version&&newer('3.6.0',k.version)):!!(st.tok&&(st.tok.ext||st.tok.pairing));
     const grid=el('div','nt-tests');v.appendChild(grid);
     const paint=()=>{grid.textContent='';TESTS.forEach(([id,t,dsc,tm])=>{if(id==='extended'&&!extOK||id==='reverse'&&st.where==='here'&&st.tok&&st.tok.pairing)return; // a new exit server needs a direct carrier first
       grid.appendChild(choice('tst',st.test===id,t,dsc,el('span','nt-tm n',tm),()=>{st.test=id;paint();summary()}))})};paint();

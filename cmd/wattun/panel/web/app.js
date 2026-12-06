@@ -360,8 +360,8 @@ function statusOf(t){
   if(!t.active)return t.enabled?['p-down','Down']:['p-off','Stopped'];
   if(!l)return ['p-off','Checking']; // no live numbers yet: never claim Up before the tunnel says so
   if(l&&l.metrics&&!l.alive)return ['p-down','No link'];
-  if(l&&l.loss>=5)return ['p-slow','Lossy'];
   if(blockedOf(t.name))return ['p-slow','Ports refused'];
+  if(l&&l.loss>=5)return ['p-slow','Lossy'];
   return ['p-up','Up'];
 }
 // the target ports of a tunnel the exit server does not allow (4.5.5): they connect and are cut at once
@@ -385,7 +385,8 @@ function render(){
   const go=(e,fn)=>{e.classList.add('fgo');e.tabIndex=0;e.setAttribute('role','link');e.onclick=fn;e.onkeydown=k=>{if(k.key==='Enter')fn()};return e};
   down.forEach(t=>{const b=go(el('b',null,t.name),()=>openDrawer(t.name));parts.push([b,statusOf(t)[1]==='No link'?' has no link':' is down'])});
   lossy.forEach(t=>{const m=go(el('em',null,t.name),()=>openDrawer(t.name));const bl=blockedOf(t.name);
-    parts.push([m,bl&&!(S.live[t.name].loss>=5)?': the exit server does not allow port'+(bl.includes(',')?'s ':' ')+bl:' is losing '+S.live[t.name].loss.toFixed(1)+'%'])});
+    const lossMsg=S.live[t.name]&&S.live[t.name].loss>=5?'is losing '+S.live[t.name].loss.toFixed(1)+'%':'';
+    parts.push([m,bl?': the exit server does not allow port'+(bl.includes(',')?'s ':' ')+bl+(lossMsg?' ('+lossMsg+')':''):' '+lossMsg])});
   offK.forEach(k=>{const b=go(el('b',null,k.host),()=>setView('kharej'));parts.push([b,' cannot be reached'])});
   (ov.alerts||[]).filter(a=>a.kind!=='down'&&a.kind!=='kharej').forEach(a=>parts.push([el('em',null,a.text),'']));
   if(!ov.twofa)parts.push([go(el('em',null,'Two-factor sign-in is off'),()=>setView('settings')),'']);

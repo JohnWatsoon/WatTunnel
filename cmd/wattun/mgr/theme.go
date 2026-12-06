@@ -102,10 +102,14 @@ func UIInitWidth() {
 
 // Say prints each argument on its own line (%b semantics: no escapes are
 // interpreted here, callers embed the palette vars directly).
+// suppressMachineOut silences machineOut during an internal helper step whose output must not mix with the
+// outer job's AT*/TUNNEL= stream (e.g. pairing on Normal before running the user's Extended test, 4.5.5).
+var suppressMachineOut bool
+
 // machineOut: the KEY=value lines a panel job or script parses (ATROW=, LINK=, TUNNEL=...). An unattended step
 // that runs inside an interactive flow (the installer's add-kharej) still has a person reading the terminal, and
 // those lines read as garbage there.
-func machineOut() bool { return NonInteractive && !IsTTY }
+func machineOut() bool { return NonInteractive && !IsTTY && !suppressMachineOut }
 
 func Say(args ...string) {
 	for _, a := range args {

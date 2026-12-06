@@ -351,3 +351,23 @@ func TestUsernameChange(t *testing.T) {
 		t.Fatalf("login with the new name: %d", w.Code)
 	}
 }
+
+// TestApiNewDedupTargetPorts: two entry ports pointing at one exit target must send each target once to KharejCreate.
+func TestApiNewDedupTargetPorts(t *testing.T) {
+	fakeCalls = nil
+	setFakeKharej([]Kharej{{Host: "1.2.3.4", Via: []string{"t1"}, Online: true}})
+	defer setFakeKharej(nil)
+	s, _ := newTestServer(t, "")
+	s.kh = fakeBE{}.Kharej()
+	ck := signIn(t, s, "")
+	w := do(s, "POST", api+"new", `{"where":"both","via":"1.2.3.4","carrier":"auto","map":"8443:443,9443:443,443/tcp,8053:53/udp,53/udp"}`, xr, ck)
+	if w.Code != 200 {
+		t.Fatalf("new: %d %s", w.Code, w.Body)
+	}
+	for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !slices.Contains(fakeCalls, "create 443,53/udp") {
+		t.Fatalf("KharejCreate ports not deduplicated: calls=%v", fakeCalls)
+	}
+}

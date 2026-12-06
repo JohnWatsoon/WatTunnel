@@ -2562,17 +2562,22 @@ by the Go manager never paired. 3.6.1 makes the pairing a thing of its own:
 - **The pairing token in New tunnel** (4.5.5, entry server only). Pasted in New tunnel (`wattun iran --token`, the
   console wizard, the panel's Here, from a token, the bash manager hands it to the Go manager), the pairing token
   (field 10 `pair...` and allowed ports exactly `1`) first adds that exit server like `add-kharej` (an existing link
-  to it that answers within 6 s is reused), then asks the ports (`--map` without a terminal), creates the tunnel on
-  the exit server through the pairing (`tunnel.create`, carrier `auto`, the map's target ports) and builds this side
-  from the token that returns. The carrier the link's test picked (`NAME.atuse`) is reused, so the route is tested
-  once. When this side fails, the exit side is deleted again. Before 4.5.5 the token built a tunnel against the
-  hidden link, which allows only port 1: it showed Up and the exit server cut every connection. An older tunnel token
-  that also carries field 10 builds as before. The panel hides the Reverse only test here, as `add-kharej` does.
+  to it that answers within 6 s is reused), then asks the ports (`--map` without a terminal, duplicate target ports
+  deduplicated), creates the tunnel on the exit server through the pairing (`tunnel.create`, carrier `auto`, the map's
+  target ports; if the default name is taken there, the exit server picks a free one) and builds this side from the
+  token that returns. When this run just tested the route for pairing (Normal, Anti-censor quick or full), those
+  measurements are reused on the new tunnel — showing the ranked pick table in the console (with `s`/`q` skip keys
+  during the test) and honouring `--pick bond` in the panel and CLI — so the route is tested once. Choosing Extended
+  pairs on Normal first and then runs the Extended test against the new tunnel's full auto plan (which carries the
+  13 shaped carriers); reusing an already-paired exit server runs the chosen test once on the new tunnel. When this
+  side fails, the exit side is deleted again. Before 4.5.5 the token built a tunnel against the hidden link, which
+  allows only port 1: it showed Up and the exit server cut every connection. An older tunnel token that also carries
+  field 10 builds as before. The panel hides the Reverse only test here, as `add-kharej` does.
 - **Ports the exit side does not allow** (4.5.5). The panel compares each paired entry tunnel's target ports with
   its other side's allowlist on the exit server (`/api/overview` `kharej[].blocked`, local tunnel name to the
-  refused targets, from `PortsNotAllowed`). Such a tunnel shows **Ports refused** instead of Up, and the headline
-  names the ports. The manager's exit server page prints the same warning. An exit server that sends no ports for
-  a tunnel (before 4.5.4) is not checked.
+  refused targets, from `PortsNotAllowed`). Such a tunnel shows **Ports refused** instead of Up (even when also
+  lossy), and the headline names the ports. The manager's exit server page prints the same warning. An exit server
+  that sends no ports for a tunnel (before 4.5.4) is not checked.
 - **entry server, `wattun remove-kharej HOST`** deletes the link. The tunnels to that exit server keep running.
 - **Hidden.** `NAME.link` makes `Tunnels()` skip the link (like the auto helpers), so no list, chart or panel
   card shows it. `ManagedTunnels()` (visible tunnels plus links) feeds heal, start/restart all, the heal timer

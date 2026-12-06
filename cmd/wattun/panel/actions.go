@@ -771,9 +771,12 @@ func (s *Server) apiNew(c *call) {
 			return
 		}
 		var kports []string
+		seen := map[string]bool{}
 		for _, m := range strings.Split(in.Map, ",") {
-			p := m[strings.LastIndex(m, ":")+1:]
-			if p != "" {
+			p := strings.TrimSpace(m[strings.LastIndex(m, ":")+1:])
+			k := strings.TrimSuffix(strings.ToLower(p), "/tcp")
+			if p != "" && !seen[k] {
+				seen[k] = true
 				kports = append(kports, p)
 			}
 		}

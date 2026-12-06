@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -765,6 +764,29 @@ func wizardIranWith(tok, name string) bool {
 // isLinkPairToken: the exit server's pairing token (the hidden link's: pair field, allows only port 1).
 func isLinkPairToken(t Token) bool { return strings.HasPrefix(t.Pair, "pair") && t.Ports == "1" }
 
+// dedupTargetPorts extracts the unique exit-side target ports from a comma-separated mapping string (e.g.
+// "8443:443, 9443:443, 53/udp" -> ["443", "53/udp"]), preserving order so tunnel.create never rejects duplicates.
+func dedupTargetPorts(ports string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range strings.Split(ports, ",") {
+		if m = strings.TrimSpace(m); m == "" {
+			continue
+		}
+		t := strings.TrimSpace(m[strings.LastIndex(m, ":")+1:])
+		if t == "" {
+			continue
+		}
+		k := strings.TrimSuffix(strings.ToLower(t), "/tcp")
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, t)
+	}
+	return out
+}
+
 // wizardIranPaired adds the exit server behind pairing token TOK (or reuses a working link to it), asks the
 // ports, creates the tunnel there and builds this side from the token it returns. A failed local side takes
 // the exit server's half back, so the same name can be tried again.
@@ -772,13 +794,45 @@ func wizardIranPaired(tok string, t Token, name string) bool {
 	host, _ := SplitHP(strings.SplitN(t.Peer, ",", 2)[0])
 	Say("  This is the exit server's pairing token: adding " + host + " first, then making the tunnel on both servers.")
 	via := linkTo(host)
+	added := false
+	reqTest := NI.Test
 	if via == "" || waitPaired(via, 6*time.Second) != nil {
-		v, err := AddKharej(tok, NI.Test)
+		if reqTest == "" && !NonInteractive {
+			sel := 0
+			items := []Item{
+				{Label: "Normal", Desc: "the standard carriers, " + atEstNormal + "; start here"},
+				{Label: "Anti-censor quick", Desc: "when Normal finds nothing: rst/synrst on 3 SNIs, " + atEstFast},
+				{Label: "Anti-censor full", Desc: "the whole anti-censor grid, " + atEstAnti},
+				{Label: "Extended", Desc: "Normal plus 13 shaped carriers, " + atEstExt},
+			}
+			i, k := Choose(func(w io.Writer) { Title(w, "Carrier test", "which test finds the best carrier to "+host) }, items, &sel, []string{"⏎", "pick", "esc", "cancel"}, 0)
+			if k == "esc" || k == "q" || k == "eof" || i < 0 {
+				return false
+			}
+			reqTest = []string{"normal", "fast", "anti", "extended"}[i]
+		}
+		linkTest := orStr(reqTest, "normal")
+		needFullTest := linkTest == "extended" || linkTest == "reverse"
+		if needFullTest {
+			// the pairing link has no extended shapes and needs a direct carrier first; pair on Normal, then
+			// run the requested Extended/Reverse test on the full auto tunnel created below
+			linkTest = "normal"
+		}
+		atKeysTTY = !NonInteractive
+		savedSuppress, savedSkipPick := suppressMachineOut, atSkipPickEmit
+		if needFullTest {
+			suppressMachineOut = true // keep the panel carrier board clean for the requested Extended/Reverse test
+		} else {
+			atSkipPickEmit = true // emit ATPICK once for the real tunnel (single or bond), not the hidden link
+		}
+		v, err := AddKharej(tok, linkTest)
+		atKeysTTY = false
+		suppressMachineOut, atSkipPickEmit = savedSuppress, savedSkipPick
 		if err != nil {
 			Err(err.Error())
 			return false
 		}
-		via = v
+		via, added = v, true
 		Ok("Exit server " + host + " added.")
 	}
 	ports := strings.TrimSpace(NI.Map)
@@ -788,14 +842,13 @@ func wizardIranPaired(tok string, t Token, name string) bool {
 		}
 		ports = ReplyV
 	}
-	var targets []string
-	for _, m := range strings.Split(ports, ",") {
-		if m = strings.TrimSpace(m); m != "" {
-			targets = append(targets, m[strings.LastIndex(m, ":")+1:])
-		}
-	}
+	targets := dedupTargetPorts(ports)
 	Say("  Creating the tunnel on the exit server (ports " + strings.Join(targets, ",") + ") ...")
-	ntok, err := KharejCreate(via, name, "auto", strings.Join(targets, ","), "")
+	remoteName, ntok, err := kharejCreateNamed(via, name, "auto", strings.Join(targets, ","), "")
+	if err != nil && NI.Name == "" && strings.Contains(err.Error(), "already used") {
+		// the default local suggestion ("iran") already exists on the exit server: let the exit server pick a free name
+		remoteName, ntok, err = kharejCreateNamed(via, "", "auto", strings.Join(targets, ","), "")
+	}
 	if err != nil {
 		Err(err.Error())
 		return false
@@ -805,18 +858,28 @@ func wizardIranPaired(tok string, t Token, name string) bool {
 		return false
 	}
 	wizPorts = ports // the ports were just given: no second port page (wizardIranBuild clears it)
-	// the carrier the link's test just picked (NAME.atuse): no second test of the same route
-	savedUse := NI.Use
-	if b, err := os.ReadFile(filepath.Join(P.Conf, via+".atuse")); err == nil && NI.Use == "" {
-		NI.Use = strings.Join(strings.Split(strings.TrimSpace(string(b)), "\n"), ",") // one label per line
+	savedTest := NI.Test
+	if added && NI.Use == "" && reqTest != "extended" && reqTest != "reverse" {
+		// reuse the pairing test we just ran: shows the ranked table interactively, or honours --pick bond unattended
+		atReuseFrom = via
+	} else if reqTest != "" {
+		NI.Test = reqTest
+		if !NonInteractive {
+			atPresetSticky = reqTest // interactive user already picked the preset above: don't ask again
+		}
 	}
 	ok := wizardIranBuild(ntok, nt, name)
-	NI.Use = savedUse
+	atReuseFrom = ""
+	atPresetSticky = ""
+	NI.Test = savedTest
 	if ok {
 		return true
 	}
-	if _, refused, err := KharejCall(via, "tunnel.delete", map[string]any{"name": name, "confirm": name}); err != nil || refused != "" {
-		Warn("Could not delete " + name + " on the exit server again: delete it there by hand.")
+	if remoteName == "" {
+		remoteName = name
+	}
+	if _, refused, err := KharejCall(via, "tunnel.delete", map[string]any{"name": remoteName, "confirm": remoteName}); err != nil || refused != "" {
+		Warn("Could not delete " + remoteName + " on the exit server again: delete it there by hand.")
 	}
 	return false
 }
@@ -1271,7 +1334,9 @@ func wizardIranBuild(tok string, t Token, name string) bool {
 			} else {
 				Say("LINK=down")
 			}
-			Say("TUNNEL=" + name)
+			if !IsLink(name) {
+				Say("TUNNEL=" + name)
+			}
 		}
 		return linkok
 	}
