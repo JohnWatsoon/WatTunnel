@@ -879,9 +879,12 @@ func scepterCreateParams(pair, cr, listenDef string) (map[string]string, bool) {
 		return nil, false
 	}
 	proto := p2Rproto(cr)
-	def := 27443
-	for def < 65000 && listenBlocked(proto, def) {
-		def++
+	def, err := envRandOpenPort(proto, nil)
+	if err != nil {
+		def = 27443
+		for def < 65000 && listenBlocked(proto, def) {
+			def++
+		}
 	}
 	if !AskOK("Port on this server that exit server dials", strconv.Itoa(def), vPort) {
 		return nil, false

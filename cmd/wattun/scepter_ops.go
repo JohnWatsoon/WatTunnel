@@ -83,6 +83,7 @@ type fileScepterOps struct {
 	known      func(key string) bool           // is key a config key this binary accepts (nil = accept all)
 	sshdConf   string                          // the port guard's sshd_config ("" = /etc/ssh/sshd_config; tests point it elsewhere)
 	denyExtra  string                          // -scepter-deny-ports: the owner's own guarded targets (Kharej-local)
+	fwOpen     func(...string)                 // opens ufw/firewalld for newly bound carrier ports (nil = no-op in tests)
 	logf       func(string, ...any)
 
 	probeMu     sync.Mutex               // guards probes and autoRun: timers and the auto-test goroutine run outside the command queue
@@ -163,7 +164,7 @@ const scepterLinkWait = 4 * time.Second
 // server, which owns no yml the cockpit could collide with by name).
 func newFileScepterOps(conf, self string, known func(string) bool, logf func(string, ...any)) *fileScepterOps {
 	o := &fileScepterOps{
-		conf: conf, self: self, maxTunnels: scepterMaxTunnels, known: known, logf: logf,
+		conf: conf, self: self, maxTunnels: scepterMaxTunnels, known: known, fwOpen: mgr.FWOpenQuiet, logf: logf,
 		unit: func(name, action string) error {
 			u := "wattun@" + name
 			switch action {
@@ -322,8 +323,9 @@ func (o *fileScepterOps) Create(spec wat.ScepterTunnelSpec) (map[string]any, int
 	if spec, errFill = o.fillCreateDefaults(name, spec); errFill != nil {
 		return map[string]any{"detail": errFill.Error()}, wat.CodeInternal
 	}
-	if code, p := o.checkBindCollisions(name, scepterBinds(spec.Carrier, scepterIsReverse(spec.Params),
-		func(k string) string { return spec.Params[k] }, spec.Params["metrics"])); code != wat.CodeOK {
+	binds := scepterBinds(spec.Carrier, scepterIsReverse(spec.Params),
+		func(k string) string { return spec.Params[k] }, spec.Params["metrics"])
+	if code, p := o.checkBindCollisions(name, binds); code != wat.CodeOK {
 		return p, code
 	}
 	if p := o.capFull(1); p != nil {
@@ -364,6 +366,7 @@ func (o *fileScepterOps) Create(spec wat.ScepterTunnelSpec) (map[string]any, int
 		o.removeFiles(name)
 		return map[string]any{"detail": "unit did not come up", "rolled_back": true}, wat.CodeInternal
 	}
+	o.openBindsFW(binds)
 	p := map[string]any{"name": name, "carrier": spec.Carrier, "key": spec.Key}
 	if metrics != "" {
 		p["metrics"] = metrics
@@ -1009,6 +1012,7 @@ func (o *fileScepterOps) applyEdit(name string, patch wat.ScepterPatch, linkVeri
 			return map[string]any{"detail": err.Error(), "rolled_back": true}, wat.CodeInternal
 		}
 	}
+	o.openBindsFW(binds)
 	p := map[string]any{"name": name}
 	if _, is := patch.Set["carrier"]; is { // the handler turns this into the carrier_switched event
 		p["carrier"] = carrier
@@ -1071,6 +1075,35 @@ func listenPort(binds map[int]string) int {
 	return ps[0]
 }
 
+// openBindsFW opens ufw/firewalld for every non-metrics carrier port in BINDS (4.5.5).
+func (o *fileScepterOps) openBindsFW(binds map[int]string) {
+	if o.fwOpen == nil {
+		return
+	}
+	ps := make([]int, 0, len(binds))
+	for p, what := range binds {
+		if what != "metrics" {
+			ps = append(ps, p)
+		}
+	}
+	sort.Ints(ps)
+	var specs []string
+	for _, p := range ps {
+		what := binds[p]
+		switch {
+		case what == "spray":
+			specs = append(specs, fmt.Sprintf("%d:%d/udp", p, p+999))
+		case isUDPBindName(what):
+			specs = append(specs, fmt.Sprintf("%d/udp", p))
+		default:
+			specs = append(specs, fmt.Sprintf("%d/tcp", p))
+		}
+	}
+	if len(specs) > 0 {
+		o.fwOpen(specs...)
+	}
+}
+
 // CarrierChange: carrier.change {name, carrier, params} (plan C.1) — the auto_apply discipline remotely:
 // validate the target shape, apply the patch through the edit path with a LINK check, and let applyEdit roll
 // everything back (config restored, unit restarted) when the new carrier does not come up.
@@ -1078,9 +1111,55 @@ func (o *fileScepterOps) CarrierChange(name, carrier string, params map[string]s
 	if code, p := o.checkCarrier(carrier); code != wat.CodeOK { // a shape the host cannot serve fails before any file moves
 		return p, code
 	}
-	set := make(map[string]string, len(params)+1)
+	set := make(map[string]string, len(params)+2)
 	for k, v := range params {
 		set[k] = v
+	}
+	// 4.5.5: switching from a raw carrier (no listen: key in the existing yml) to a port-binding carrier with
+	// no explicit listen must pick a random free high port instead of colliding on :4443.
+	if b, err := os.ReadFile(o.path(name, "yml")); err == nil {
+		if cfg, err := parseConfig(string(b), nil); err == nil {
+			rev, _ := cfg.get("reverse")
+			isRev := scepterIsReverse(set) || (set["reverse"] == "" && (rev == "true" || rev == "1"))
+			if !isRev {
+				curListen, _ := cfg.get("listen")
+				curPath, _ := cfg.get("path")
+				needPath := false
+				var legs []string
+				for _, leg := range strings.Split(carrier, "+") {
+					base, _ := wat.LegDirection(leg)
+					if base == "" || !validCarrier[base] {
+						continue
+					}
+					if httpCarrier[base] {
+						needPath = true
+					}
+					if !carrierNoListen[base] {
+						legs = append(legs, base)
+					}
+				}
+				extra := map[int]bool{}
+				for _, base := range legs {
+					curLeg, _ := cfg.get("listen-" + base)
+					if set["listen-"+base] != "" || set["listen"] != "" || curLeg != "" || curListen != "" {
+						continue
+					}
+					p, err := o.pickListenPort(name, base, extra)
+					if err != nil {
+						return map[string]any{"detail": err.Error()}, wat.CodeInternal
+					}
+					extra[p] = true
+					if len(legs) == 1 {
+						set["listen"] = fmt.Sprintf(":%d", p)
+					} else {
+						set["listen-"+base] = fmt.Sprintf(":%d", p)
+					}
+				}
+				if needPath && set["path"] == "" && curPath == "" {
+					set["path"] = scepterRandPath()
+				}
+			}
+		}
 	}
 	set["carrier"] = carrier
 	p, code := o.applyEdit(name, wat.ScepterPatch{Set: set}, true)
@@ -1092,10 +1171,10 @@ func (o *fileScepterOps) CarrierChange(name, carrier string, params map[string]s
 
 // checkLink verifies the new carrier's listeners actually accept: every non-metrics bind is probed on
 // loopback (TCP: connect; UDP: a bind conflict test, see dialBindPort). Retried until scepterLinkWait because
-// the fresh process binds within a moment of systemd's verdict. Raw carriers bind no port — the unit liveness
-// verify is all Kharej can see of them. This is the SERVER-side half of the link check: the pass-traffic
-// verdict comes from the cockpit restarting its own tunnel and re-checking (docs/TECHNICAL.md, the Iran-side
-// restart contract).
+// the fresh process binds within a moment of systemd's verdict. Raw and raw-hop (ptcp/spray) carriers bind no
+// kernel TCP/UDP listener — the unit liveness verify is all Kharej can see of them. This is the SERVER-side half
+// of the link check: the pass-traffic verdict comes from the cockpit restarting its own tunnel and re-checking
+// (docs/TECHNICAL.md, the Iran-side restart contract).
 func (o *fileScepterOps) checkLink(carrier string, binds map[int]string) error {
 	if o.linkCheck != nil { // test seam
 		return o.linkCheck(carrier, binds)
@@ -1104,7 +1183,7 @@ func (o *fileScepterOps) checkLink(carrier string, binds map[int]string) error {
 	for {
 		var err error
 		for p, what := range binds {
-			if what == "metrics" {
+			if what == "metrics" || hopCarrier[what] {
 				continue
 			}
 			if e := dialBindPort(p, isUDPBindName(what), 2*time.Second); e != nil {

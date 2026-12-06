@@ -110,8 +110,30 @@ func fwOpen(specs ...string) {
 			if exec.Command("ufw", "allow", p).Run() == nil {
 				Ok("ufw: allowed " + p)
 			}
-		} else if exec.Command("firewall-cmd", "-q", "--permanent", "--add-port="+p).Run() == nil {
+		} else if exec.Command("firewall-cmd", "-q", "--permanent", "--add-port="+strings.Replace(p, ":", "-", 1)).Run() == nil {
 			Ok("firewalld: allowed " + p)
+		}
+	}
+	if fw == "firewalld" {
+		_ = exec.Command("firewall-cmd", "-q", "--reload").Run()
+	}
+}
+
+// FWOpenQuiet opens firewall ports silently (used by the scepter daemon on remote tunnel.create / carrier.change
+// so random high ports are reachable when ufw or firewalld is active, without printing manager UI lines to stdout).
+func FWOpenQuiet(specs ...string) {
+	if len(specs) == 0 {
+		return
+	}
+	fw := fwKind()
+	if fw == "" {
+		return
+	}
+	for _, p := range specs {
+		if fw == "ufw" {
+			_ = exec.Command("ufw", "allow", p).Run()
+		} else {
+			_ = exec.Command("firewall-cmd", "-q", "--permanent", "--add-port="+strings.Replace(p, ":", "-", 1)).Run()
 		}
 	}
 	if fw == "firewalld" {

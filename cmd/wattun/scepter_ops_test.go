@@ -2003,3 +2003,57 @@ func TestFileScepterOpsDeleteTakesHelpers(t *testing.T) {
 		t.Fatal("another tunnel's helper was deleted")
 	}
 }
+
+// 4.5.5: Create opens the firewall for newly bound random ports (including spray's 1000-port range),
+// CarrierChange from a raw carrier (no listen:) picks a random free port instead of colliding on :4443,
+// and checkLink does not fail on raw-hop carriers (ptcp/spray) that bind no kernel TCP/UDP socket.
+func TestFileScepterOpsRandomPortFirewallAndRawSwitch(t *testing.T) {
+	o, _, conf := testOps2(t)
+	var opened []string
+	o.fwOpen = func(specs ...string) { opened = append(opened, specs...) }
+	o.linkCheck = func(string, map[int]string) error { return nil }
+
+	// Occupy :4443 with an older tunnel and create a raw icmp tunnel with no listen: key
+	os.WriteFile(filepath.Join(conf, "old.yml"), []byte("mode: server\ncarrier: udp\n"), 0o600)
+	os.WriteFile(filepath.Join(conf, "rawt.yml"), []byte("mode: server\nkey: kk\ncarrier: icmp\nports:\n  - 443\n"), 0o600)
+
+	// Create on tcp picks random port and opens <port>/tcp in the firewall
+	p, code := o.Create(wat.ScepterTunnelSpec{Name: "t-tcp", Carrier: "tcp", Ports: "443", Key: "kk"})
+	if code != wat.CodeOK {
+		t.Fatalf("tcp create: %d %v", code, p)
+	}
+	lp, _ := p["listen_port"].(int)
+	if lp < 10000 || !strings.Contains(strings.Join(opened, ","), fmt.Sprintf("%d/tcp", lp)) {
+		t.Fatalf("tcp fwOpen = %v, want %d/tcp", opened, lp)
+	}
+
+	// openBindsFW formats spray as lo:lo+999/udp and udp as port/udp
+	opened = nil
+	o.openBindsFW(map[int]string{22000: "spray", 23000: "udp", 19700: "metrics"})
+	if got := strings.Join(opened, ","); got != "22000:22999/udp,23000/udp" {
+		t.Fatalf("openBindsFW = %q, want 22000:22999/udp,23000/udp", got)
+	}
+
+	// CarrierChange from raw icmp (no listen:) to udp picks a random free port instead of colliding with old :4443
+	opened = nil
+	p, code = o.CarrierChange("rawt", "udp", nil)
+	if code != wat.CodeOK {
+		t.Fatalf("CarrierChange icmp->udp: %d %v", code, p)
+	}
+	clp, _ := p["listen"].(int)
+	if clp < 10000 || clp == 4443 {
+		t.Fatalf("CarrierChange listen = %v, want random port >= 10000", p["listen"])
+	}
+	if !strings.Contains(strings.Join(opened, ","), fmt.Sprintf("%d/udp", clp)) {
+		t.Fatalf("CarrierChange fwOpen = %v, want %d/udp", opened, clp)
+	}
+
+	// Real checkLink skips dialBindPort for ptcp and spray (they bind raw sockets, not kernel listeners)
+	o.linkCheck = nil
+	if err := o.checkLink("ptcp", map[int]string{29991: "ptcp", 19700: "metrics"}); err != nil {
+		t.Fatalf("checkLink(ptcp) should skip kernel TCP dial: %v", err)
+	}
+	if err := o.checkLink("spray", map[int]string{29992: "spray"}); err != nil {
+		t.Fatalf("checkLink(spray) should skip kernel UDP bind check: %v", err)
+	}
+}
