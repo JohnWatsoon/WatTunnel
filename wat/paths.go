@@ -134,6 +134,11 @@ type PathEndpointSignaler interface {
 // the io implements it, and only for paths it actually sent on — plain OnLoss stays for the other ios.
 type PathLossSizer interface{ OnLossSized(path, size int) }
 
+// PathSpurious is optional feedback when a packet previously declared lost on path is later acknowledged (TCP
+// delivered it late): undo its loss-EWMA and lossRun penalty so spurious stalls do not poison the path's weight
+// or falsely declare it dead.
+type PathSpurious interface{ OnSpurious(path int) }
+
 // PathClamp is the Hornet-MTU sender-side payload clamp (3.3.9, -mtu-adapt): Session.build takes
 // min(limit, PathClamp(next path)) when the chooser provides it, so a path whose big packets a filter drops
 // puts out smaller packets while its clamp holds. The value is a datagram size (header and tag incl), 0 =
@@ -234,8 +239,14 @@ func (t PathTimings) norm() PathTimings {
 	return t
 }
 
-// bulkBurst: consecutive bulk packets sent on the same path.
-const bulkBurst = 24
+// bulkBurst: consecutive bulk packets sent on the same path (scaled down by weight on slow legs).
+const (
+	bulkBurst     = 24
+	pathMinWeight = 0.005 // floor of adaptive weight (0.5 %): lets a 0.3 MB/s leg beside a 30 MB/s leg match its share
+	pathMinHalf   = 15 * time.Second
+	pathMinWin    = 30 * time.Second
+	pathMinHard   = 120 * time.Second
+)
 
 // knockGap is one Bifrost NAT-knock interval (found live 2026-11-19): the DownKnock base plus uniform jitter of up
 // to 40 % of it (default 25-35 s). Jittered on purpose — a fixed period would let a NAT (or a watcher) learn the
@@ -277,11 +288,14 @@ type pathState struct {
 
 	srtt, minRTT time.Duration
 	minAt        time.Time
+	minCand      time.Duration // lowest RTT seen in the second half of the minRTT window (30s sliding min)
+	minCandAt    time.Time
 	loss         float64 // EWMA of the loss indicator
-	w            float64 // adaptive weight (AIMD on queueing delay): capacity share, 0.05..1
+	w            float64 // adaptive weight (AIMD on queueing delay / backlog): capacity share, 0.005..1
 	credit       float64
 	icredit      float64
 	adjAt        time.Time
+	fullAdjAt    time.Time
 	revived      time.Time // when a dead path came back: its share ramps up from here
 
 	lastAck, firstUnacked, lastSend time.Time
@@ -326,6 +340,7 @@ type pathSet struct {
 	fullMask atomic.Uint64 // 3.3.8: bit i set while path i's pool send queues are full (refreshed per pump round)
 
 	burstPath, burstLeft int
+	bulkHeld             atomic.Bool // true when only tiny-weight paths remain non-full and have spent their earned credit
 
 	// adaptive mode: the leg that carries traffic, the challenger that currently scores better and since when,
 	// and the last quality switch (a failover does not start the cooldown)
@@ -501,12 +516,25 @@ func (ps *pathSet) isFull(i int) bool {
 func (ps *pathSet) allBulkBlocked(fullMask uint64, hasBacklogger bool) bool {
 	ps.fullMask.Store(fullMask)
 	if !hasBacklogger || fullMask == 0 {
+		ps.bulkHeld.Store(false)
 		return false
 	}
 	now := time.Now()
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	anyPresent := false
+	maxW := 0.0
+	for i := range ps.p {
+		p := &ps.p[i]
+		if !p.present || p.muted || p.state == pDead || !ps.canSendLocked(i) {
+			continue
+		}
+		if w := p.weight(now, ps.cfg.Ramp); w > maxW {
+			maxW = w
+		}
+	}
+	anyFree := false
+	anyReady := false
 	for i := range ps.p {
 		p := &ps.p[i]
 		if !p.present || p.muted {
@@ -518,11 +546,40 @@ func (ps *pathSet) allBulkBlocked(fullMask uint64, hasBacklogger bool) bool {
 		anyPresent = true
 		full := i < 64 && fullMask&(uint64(1)<<uint(i)) != 0
 		if !full && p.state != pDead && !p.overCap(now) {
-			return false
+			anyFree = true
+			// A healthy-weight leg (or a tiny-weight leg that still has positive earned credit) can take bulk.
+			// Do NOT spill an entire 256 KB pump batch onto a 0.5%-weight throttled leg just because the fast
+			// leg's 64 KB socket queue was transiently full for 1 ms — holding for 1 ms avoids multi-second HOL stalls.
+			if maxW == 0 || p.weight(now, ps.cfg.Ramp) >= 0.25*maxW || p.credit > 0 {
+				anyReady = true
+			}
 		}
 	}
-	return anyPresent
+	if anyFree {
+		// One or more legs are backlogged while at least one sibling leg still has room: gently decay the
+		// backlogged legs' weight so a shallow-queue throttled carrier (e.g. 1 MB/s with 64 KB backlog next to a
+		// 20 MB/s leg) gives up share instead of staying at w=1 and triggering repeated queue-full stalls.
+		for i := range ps.p {
+			if i >= 64 || fullMask&(uint64(1)<<uint(i)) == 0 {
+				continue
+			}
+			p := &ps.p[i]
+			if !p.present || p.muted || p.state == pDead || !ps.canSendLocked(i) {
+				continue
+			}
+			if now.Sub(p.fullAdjAt) >= 100*time.Millisecond {
+				p.fullAdjAt = now
+				p.w = math.Max(pathMinWeight, p.w*0.95)
+			}
+		}
+	}
+	blocked := anyPresent && !anyReady
+	ps.bulkHeld.Store(blocked)
+	return blocked
 }
+
+// isBulkHeld reports whether mid-batch spillover onto low-weight legs should pause until the next pump tick.
+func (ps *pathSet) isBulkHeld() bool { return ps.bulkHeld.Load() }
 
 // pacerMode reports whether the currently live path set should run the reliable delivery-rate pacer (3.3.8): true when
 // at least one reliable pool path is live and no uncapped datagram path (udp) is live beside it (an icmp leg is
@@ -691,26 +748,68 @@ func (ps *pathSet) onAck(i int, rtt time.Duration) {
 	} else {
 		p.srtt = (7*p.srtt + rtt) / 8
 	}
-	if p.minRTT == 0 || rtt < p.minRTT || now.Sub(p.minAt) > 10*time.Second {
+	// Sliding two-bucket minimum RTT filter: never overwrite minRTT with a single queued sample at 10 s
+	// (doing so made a congested leg's queueing delay read 0 ms, flipped qmin onto it, and crushed healthy fast
+	// legs down to the weight floor). Track the lowest sample seen after 15 s (minCand) and only promote it at
+	// 30 s while the path is not backlogged/deprioritized (with a 120 s hard expiry for permanent route shifts).
+	if p.minRTT == 0 || rtt <= p.minRTT {
 		p.minRTT, p.minAt = rtt, now
+		p.minCand, p.minCandAt = 0, time.Time{}
+	} else {
+		age := now.Sub(p.minAt)
+		if age >= pathMinHalf {
+			if p.minCand == 0 || rtt < p.minCand {
+				p.minCand, p.minCandAt = rtt, now
+			}
+		}
+		uncongested := !ps.isFull(i) && p.w >= 0.5 && p.minCand <= p.minRTT+max(25*time.Millisecond, p.minRTT/2)
+		if p.minCand > 0 && ((age >= pathMinWin && uncongested) || age >= pathMinHard) {
+			p.minRTT, p.minAt = p.minCand, p.minCandAt
+			p.minCand, p.minCandAt = 0, time.Time{}
+		}
 	}
 	// capacity share: the session paces globally, so a path that cannot take its share shows it as queueing delay
 	if now.Sub(p.adjAt) >= 100*time.Millisecond {
 		p.adjAt = now
 		// compared with the least-queued path, so a queue every path shares (the global pacer overshooting) does not
-		// punish anyone; only a path that cannot take its share stands out
+		// punish anyone; only a path that cannot take its share stands out. Ignore paths whose absolute srtt is far
+		// worse than ours so a sluggish leg whose minRTT drifted up can never set qmin=0 and crush a faster leg.
 		qmin := p.srtt - p.minRTT
 		for j := range ps.p {
-			if q := &ps.p[j]; j != i && q.present && q.state == pLive && q.srtt > 0 && q.srtt-q.minRTT < qmin {
-				qmin = q.srtt - q.minRTT
+			if q := &ps.p[j]; j != i && q.present && q.state == pLive && q.srtt > 0 {
+				if q.srtt > p.srtt+max(25*time.Millisecond, p.srtt/2) {
+					continue
+				}
+				if qd := q.srtt - q.minRTT; qd < qmin {
+					qmin = qd
+				}
 			}
 		}
 		if p.srtt-p.minRTT > qmin+max(15*time.Millisecond, p.minRTT/4) {
-			p.w = math.Max(0.05, p.w*0.9)
-		} else {
-			p.w = math.Min(1, p.w*1.05+0.01)
+			p.w = math.Max(pathMinWeight, p.w*0.9)
+		} else if !ps.isFull(i) {
+			p.w = math.Min(1, p.w*1.05+0.005)
 		}
 	}
+}
+
+func (ps *pathSet) onSpurious(i int) {
+	now := time.Now()
+	ps.mu.Lock()
+	if i >= 0 && i < len(ps.p) {
+		p := &ps.p[i]
+		if p.lossRun > 0 {
+			p.lossRun--
+		}
+		if p.loss > 0 {
+			p.loss = math.Max(0, (p.loss-0.02)/0.98)
+		}
+		p.lastAck = now
+		if p.state == pSuspect && p.lossRun == 0 {
+			p.state = pLive
+		}
+	}
+	ps.mu.Unlock()
 }
 
 func (ps *pathSet) onLoss(i int) {
@@ -883,30 +982,34 @@ func (ps *pathSet) choose(size int, interactive bool) int {
 	}
 	if interactive {
 		// the live paths whose delay is within 25 % (+5 ms) of the best share the interactive packets: acks and
-		// requests must not all ride one carrier, or its silent death would also starve every other path of acks
-		bs := time.Duration(math.MaxInt64)
-		for i := range ps.p {
-			if p := &ps.p[i]; p.present && p.state == pLive && !p.muted && p.ramped(now, ps.cfg.Ramp) && ps.fits(i, size) && ps.canSendLocked(i) {
-				if sc := p.score(); sc < bs {
-					bs = sc
+		// requests must not all ride one carrier, or its silent death would also starve every other path of acks.
+		// Prefer non-full paths (matching nextPath(true)), falling back to any live path only if all are full.
+		for ipass := 0; ipass < 2; ipass++ {
+			bs := time.Duration(math.MaxInt64)
+			for i := range ps.p {
+				if p := &ps.p[i]; p.present && p.state == pLive && !p.muted && (ipass > 0 || !ps.isFull(i)) && p.ramped(now, ps.cfg.Ramp) && ps.fits(i, size) && ps.canSendLocked(i) {
+					if sc := p.score(); sc < bs {
+						bs = sc
+					}
 				}
 			}
-		}
-		best, sum := -1, 0.0
-		for i := range ps.p {
-			p := &ps.p[i]
-			if !p.present || p.state != pLive || p.muted || !p.ramped(now, ps.cfg.Ramp) || p.score() > bs+bs/4+5*time.Millisecond || !ps.fits(i, size) || !ps.canSendLocked(i) {
-				continue
+			best, sum := -1, 0.0
+			for i := range ps.p {
+				p := &ps.p[i]
+				if !p.present || p.state != pLive || p.muted || (ipass == 0 && ps.isFull(i)) || !p.ramped(now, ps.cfg.Ramp) || p.score() > bs+bs/4+5*time.Millisecond || !ps.fits(i, size) || !ps.canSendLocked(i) {
+					continue
+				}
+				w := p.weight(now, ps.cfg.Ramp)
+				p.icredit += w
+				sum += w
+				if best < 0 || p.icredit > ps.p[best].icredit {
+					best = i
+				}
 			}
-			p.icredit += p.w
-			sum += p.w
-			if best < 0 || p.icredit > ps.p[best].icredit {
-				best = i
+			if best >= 0 {
+				ps.p[best].icredit -= sum
+				return best
 			}
-		}
-		if best >= 0 {
-			ps.p[best].icredit -= sum
-			return best
 		}
 	}
 	// Bulk goes in bursts: the receiver reports only its newest ACK ranges, and per-packet alternation between paths
@@ -923,25 +1026,41 @@ func (ps *pathSet) choose(size int, interactive bool) int {
 	// shortcut: when only capped paths are left, the second pass sends on them past the cap; the pacer is the only
 	// brake then. Upgrade to holding the packet if a bond whose other carriers all died trips the ICMP reroute.
 	for pass := 0; pass < 2; pass++ { // second pass (nothing healthy): spread over every path so one of them answers
-		bestFit, bestAny, sum := -1, -1, 0.0
+		bestFit, bestAny := -1, -1
+		bestFitCred, bestAnyCred := -1e18, -1e18
+		sum, maxW, allMaxW := 0.0, 0.0, 0.0
+		minSRTT := time.Duration(0)
 		for i := range ps.p {
 			p := &ps.p[i]
-			if !p.present || p.muted || (p.state == pDead || ps.isFull(i) || p.overCap(now)) && pass == 0 || !ps.canSendLocked(i) {
+			if !p.present || p.muted || (p.state == pDead && pass == 0) || !ps.canSendLocked(i) {
 				continue
 			}
 			w := 1.0
 			if pass == 0 {
 				w = p.weight(now, ps.cfg.Ramp)
 			}
-			// 3.3.8: every healthy path earns credit even when this packet was sized for a larger-MTU peer path, so
-			// nextPath switches to the smaller-MTU path at the next burst boundary instead of starving it forever.
-			p.credit += w
-			sum += w
-			if ps.fits(i, size) && (bestFit < 0 || p.credit > ps.p[bestFit].credit) {
-				bestFit = i
+			if w > allMaxW {
+				allMaxW = w
 			}
-			if bestAny < 0 || p.credit > ps.p[bestAny].credit {
-				bestAny = i
+			if p.srtt > 0 && (minSRTT == 0 || p.srtt < minSRTT) {
+				minSRTT = p.srtt
+			}
+			if (ps.isFull(i) || p.overCap(now)) && pass == 0 {
+				continue
+			}
+			if w > maxW {
+				maxW = w
+			}
+			sum += w
+			// Pick using p.credit + w (exact parity with nextPath(false)); packet-unit SWRR credit update runs
+			// once best and its weight-scaled burst length are known, so a low-weight/slow leg sends 1-2 packet
+			// micro-bursts instead of dumping 24x16KB=384KB HOL-blocking bursts onto a throttled path.
+			c := p.credit + w
+			if ps.fits(i, size) && (bestFit < 0 || c > bestFitCred) {
+				bestFit, bestFitCred = i, c
+			}
+			if bestAny < 0 || c > bestAnyCred {
+				bestAny, bestAnyCred = i, c
 			}
 		}
 		best := bestFit
@@ -949,14 +1068,57 @@ func (ps *pathSet) choose(size int, interactive bool) int {
 			best = bestAny
 		}
 		if best >= 0 {
-			ps.p[best].credit -= sum
+			burst := bulkBurst
+			if pass == 0 && allMaxW > 0 {
+				bw := ps.p[best].weight(now, ps.cfg.Ramp)
+				if bw < allMaxW {
+					burst = int(math.Round(float64(bulkBurst) * (bw / allMaxW)))
+					if burst < 1 {
+						burst = 1
+					}
+				}
+				// Severe latency gap (e.g. a queued/throttled leg >3x slower and >250ms): send 1 packet at a time
+				// so a single turn cannot stall a 4 MB stream window behind a multi-hundred-KB slow burst.
+				if minSRTT > 0 && ps.p[best].srtt > 3*minSRTT && ps.p[best].srtt > 250*time.Millisecond {
+					burst = 1
+				}
+			}
+			fb := float64(burst)
+			for i := range ps.p {
+				p := &ps.p[i]
+				if !p.present || p.muted || (p.state == pDead || ps.isFull(i) || p.overCap(now)) && pass == 0 || !ps.canSendLocked(i) {
+					continue
+				}
+				w := 1.0
+				if pass == 0 {
+					w = p.weight(now, ps.cfg.Ramp)
+				}
+				p.credit += w * fb
+			}
+			ps.p[best].credit -= sum * fb
+			// If every healthy-weight leg is transiently full and only tiny-weight leg(s) remain (<25% of
+			// allMaxW), charge best against allMaxW so it spends its earned credit on this single micro-burst
+			// instead of staying positive and absorbing an entire 256 KB spillover batch in one pump tick.
+			if pass == 0 && ps.fullMask.Load() != 0 && allMaxW > 4*maxW {
+				ps.p[best].credit -= allMaxW * fb
+				anyOtherReady := false
+				for i := range ps.p {
+					if p := &ps.p[i]; p.present && !p.muted && p.state != pDead && !ps.isFull(i) && !p.overCap(now) && ps.canSendLocked(i) && p.credit > 0 {
+						anyOtherReady = true
+						break
+					}
+				}
+				if !anyOtherReady {
+					ps.bulkHeld.Store(true)
+				}
+			}
 			totalW := sum
 			for i := range ps.p {
 				if p := &ps.p[i]; p.present && !p.muted && pass == 0 && (p.state == pDead || ps.isFull(i) || p.overCap(now)) {
 					totalW += p.weight(now, ps.cfg.Ramp)
 				}
 			}
-			lim := 4 * max(sum, totalW)
+			lim := 4 * float64(bulkBurst) * max(sum, totalW)
 			for i := range ps.p {
 				if ps.p[i].credit > lim {
 					ps.p[i].credit = lim
@@ -964,17 +1126,8 @@ func (ps *pathSet) choose(size int, interactive bool) int {
 					ps.p[i].credit = -lim
 				}
 			}
-			ps.burstPath, ps.burstLeft = best, bulkBurst-1
+			ps.burstPath, ps.burstLeft = best, burst-1
 			return best
-		}
-		// No healthy path could frame size (e.g. only capped/dead paths fit): undo pass-0 credit before pass 1
-		// — the same canSendLocked guard its earning counterpart has, so a direction-locked leg does not accrue
-		// unbounded negative credit (2026-11-20 review nit 5; harmless to selection, a trap to read).
-		for i := range ps.p {
-			p := &ps.p[i]
-			if p.present && !p.muted && p.state != pDead && !ps.isFull(i) && !p.overCap(now) && ps.canSendLocked(i) {
-				p.credit -= p.weight(now, ps.cfg.Ramp)
-			}
 		}
 	}
 	return 0

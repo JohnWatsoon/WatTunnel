@@ -351,13 +351,14 @@ type Session struct {
 	dbuf           []byte // scratch: datagram frames chosen for the packet being built
 
 	// multipath (nil/empty for every single-carrier PacketIO)
-	chooser  PathChooser
-	fb       PathFeedback
-	pcc      []pathCC
-	probeQ   []int
-	ackBuf   []*sentPkt
-	lostRing []lostRec // reliable single carrier: recently declared lost, for spurious-resend detection
-	smpBuf   []*sentPkt
+	chooser    PathChooser
+	fb         PathFeedback
+	bulkHolder interface{ BulkHeld() bool }
+	pcc        []pathCC
+	probeQ     []int
+	ackBuf     []*sentPkt
+	lostRing   []lostRec // reliable single carrier: recently declared lost, for spurious-resend detection
+	smpBuf     []*sentPkt
 }
 
 // pathCC is the session's own per-path delay/ordering state, used only with a PathChooser: loss detection must
@@ -366,6 +367,8 @@ type Session struct {
 type pathCC struct {
 	srtt, minRTT time.Duration
 	minAt, at    time.Time
+	minCand      time.Duration // lowest RTT seen in second half of sliding minRTT window
+	minCandAt    time.Time
 	largest      uint64
 	have         bool
 	reliable     bool
@@ -505,9 +508,11 @@ func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 			}
 		}
 		s.winSlack = uint64(maxHi - overhead)
+		s.cc.maxPathPlain = maxHi - overhead
 		s.ackMax, s.rxKeep = 64, 512 // two paths reorder and double the holes: report as many ranges as the wire allows
 		s.lateAck = !noLateAck       // 3.3.8: report older multipath holes too, even when a datagram leg is in the bond
 		s.fb, _ = pio.(PathFeedback)
+		s.bulkHolder, _ = pio.(interface{ BulkHeld() bool })
 		if pr, ok := pio.(PathProber); ok {
 			pr.SetProber(s.probePath)
 		}
@@ -1227,6 +1232,9 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 		}
 	}
 	needAck := s.ackPend > 0 && (s.ackPend >= s.ackEvery || now.Sub(s.ackSince) >= 2*time.Millisecond)
+	if !s.held && s.bulkHolder != nil && s.bulkHolder.BulkHeld() {
+		s.held = true
+	}
 	canData := s.cc.tokens > 0 && s.inflight < s.cc.cwnd() && !s.held
 	// The boot id lets a client notice a server restart; that needs the same cadence as the keepalive, not 1 Hz.
 	// At the old fixed 1 s it was over half the idle cost of an otherwise silent tunnel on a billed link
@@ -1634,8 +1642,22 @@ func (s *Session) pathSample(lane int, r time.Duration, now time.Time) {
 	} else {
 		pc.srtt = (7*pc.srtt + r) / 8
 	}
-	if pc.minRTT == 0 || r < pc.minRTT || now.Sub(pc.minAt) > 10*time.Second {
+	// Sliding two-bucket minRTT (matching paths.go): never jump pc.minRTT to a queued sample at 10 s, which
+	// inflated pathMinRTT/cwnd and skewed RTT normalization on standing-queue legs.
+	if pc.minRTT == 0 || r <= pc.minRTT {
 		pc.minRTT, pc.minAt = r, now
+		pc.minCand, pc.minCandAt = 0, time.Time{}
+	} else {
+		age := now.Sub(pc.minAt)
+		if age >= pathMinHalf {
+			if pc.minCand == 0 || r < pc.minCand {
+				pc.minCand, pc.minCandAt = r, now
+			}
+		}
+		if pc.minCand > 0 && ((age >= pathMinWin && pc.minCand <= pc.minRTT+max(25*time.Millisecond, pc.minRTT/2)) || age >= pathMinHard) {
+			pc.minRTT, pc.minAt = pc.minCand, pc.minCandAt
+			pc.minCand, pc.minCandAt = 0, time.Time{}
+		}
 	}
 	pc.at = now
 }
@@ -1916,7 +1938,7 @@ func (s *Session) lose(sp *sentPkt) {
 		if len(s.lostRing) >= lostRingMax {
 			s.lostRing = append(s.lostRing[:0], s.lostRing[len(s.lostRing)-lostRingMax/2:]...)
 		}
-		s.lostRing = append(s.lostRing, lostRec{sp.pn, sp.at})
+		s.lostRing = append(s.lostRing, lostRec{sp.pn, sp.at, sp.lane})
 	}
 	s.inflight -= sp.size
 	if s.fb != nil {
@@ -2416,6 +2438,9 @@ func (s *Session) ackOne(sp *sentPkt, largest uint64, delay time.Duration, now t
 			sp.lost = false // declared lost too early (a slow path): the ack still tells the path is alive and how slow
 			s.pathSample(sp.lane, now.Sub(sp.at), now)
 			if s.fb != nil {
+				if ps, ok := s.fb.(PathSpurious); ok {
+					ps.OnSpurious(sp.lane)
+				}
 				s.fb.OnAck(sp.lane, now.Sub(sp.at), 0)
 			}
 			return
@@ -2508,10 +2533,11 @@ func (s *Session) afterAck(largest uint64, delay time.Duration, newly int, rtt t
 	s.compact()
 }
 
-// lostRec is a packet a reliable single-carrier session declared lost, kept so a late ack can prove it spurious.
+// lostRec is a packet a reliable session declared lost, kept so a late ack can prove it spurious.
 type lostRec struct {
-	pn uint64
-	at time.Time
+	pn   uint64
+	at   time.Time
+	lane int
 }
 
 const (
@@ -2531,6 +2557,11 @@ func (s *Session) matchLost(rs rangeSet, largest uint64, now time.Time) {
 		if r.pn <= largest && rs.contains(r.pn) {
 			s.cc.spuriousN++
 			s.cc.diag.Spurious++
+			if s.fb != nil {
+				if ps, ok := s.fb.(PathSpurious); ok {
+					ps.OnSpurious(r.lane)
+				}
+			}
 			continue
 		}
 		keep = append(keep, r)

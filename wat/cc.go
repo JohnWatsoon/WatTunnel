@@ -27,15 +27,16 @@ type cc struct {
 	rttvar   time.Duration
 	latest   time.Duration
 
-	tickAt   time.Time
-	rttSum   time.Duration
-	rttN     int
-	limited  bool
-	maxPlain int           // plaintext bytes per datagram (cwnd floor is 40 of them)
-	burstCap float64       // Config.BurstCap: token-bucket ceiling in bytes (0 = the dynamic ceiling below)
-	backoff  int           // consecutive inflated intervals (for stats)
-	rateTune bool          // Config.RateTune: gentler cut, only while the queue is still growing (3.4.3)
-	lastAvg  time.Duration // RateTune: the previous judged tick's avg RTT, the hysteresis baseline
+	tickAt       time.Time
+	rttSum       time.Duration
+	rttN         int
+	limited      bool
+	maxPlain     int           // plaintext bytes per datagram (cwnd floor is 40 of them)
+	maxPathPlain int           // bond: largest path's plaintext MTU, so drainFloor never sits below one packet
+	burstCap     float64       // Config.BurstCap: token-bucket ceiling in bytes (0 = the dynamic ceiling below)
+	backoff      int           // consecutive inflated intervals (for stats)
+	rateTune     bool          // Config.RateTune: gentler cut, only while the queue is still growing (3.4.3)
+	lastAvg      time.Duration // RateTune: the previous judged tick's avg RTT, the hysteresis baseline
 
 	// reliable: the carrier is TCP based (Profile.Reliable). It never loses a datagram by itself, but a lost TCP
 	// segment stalls one connection for 1-2 RTT (head-of-line), so a few samples per interval are late while the
@@ -93,11 +94,12 @@ type cc struct {
 	// PROBE_RTT (reliable): a single deeply-queued connection never delivers a drained RTT sample, so minRTT would
 	// climb with its own queue and the BDP window with it (field 2026-10-13: minRTT rose to 550 ms from a real 108,
 	// inflight ran away). Every probeRTTEvery the pacer briefly caps inflight low to drain the queue and re-measure.
-	probeAt    time.Time // when to next enter PROBE_RTT
-	draining   bool      // currently draining inflight to re-measure the base RTT
-	probeStart time.Time // when the current drain began (bounds its length)
-	probeLowAt time.Time // when inflight first reached the drain floor; zero until the queue has emptied
-	inflight   int       // bytes in flight, mirrored from the session so the drain knows when the queue is empty
+	probeAt           time.Time // when to next enter PROBE_RTT
+	draining          bool      // currently draining inflight to re-measure the base RTT
+	probeStart        time.Time // when the current drain began (bounds its length)
+	probeLowAt        time.Time // when inflight first reached the drain floor; zero until the queue has emptied
+	probeRecoverUntil time.Time // after PROBE_RTT exits, ignore low delivery samples while inflight refills
+	inflight          int       // bytes in flight, mirrored from the session so the drain knows when the queue is empty
 }
 
 const bwWin = 10 // delivery-rate window, samples of >= 1 RTT each (~1 s): its max is the capacity estimate
@@ -395,10 +397,17 @@ func (c *cc) reliableLossV2(sent, lost int) bool {
 	if c.lowTicks > 0 {
 		c.lowTicks--
 	}
-	if lost > 0 { // steer the loss timer by how many of this tick's "losses" TCP actually delivered late
-		if float64(spur) >= relSpurHigh*float64(lost) {
+	if lost > 0 || spur > 0 { // steer the loss timer by how many declared losses TCP actually delivered late
+		if spur > 0 && (lost == 0 || float64(spur) >= relSpurHigh*float64(lost)) {
 			c.relLossMul = min(c.relLossMul*1.25, relLossMulMax)
-		} else {
+			if lost == 0 && c.ceiling > 0 {
+				// Late ACKs arrived a tick after a premature timeout cut: unwind the spurious ceiling faster.
+				c.ceiling *= 1.15
+				if c.ceiling >= c.maxRate {
+					c.ceiling = 0
+				}
+			}
+		} else if lost > 0 {
 			c.relLossMul = max(c.relLossMul*0.97, 1)
 		}
 	}
@@ -600,7 +609,11 @@ func (c *cc) tick(now time.Time) {
 // delay never cuts here, because TCP's retransmit jitter is not our queue (field 2026-10-13: a single CDN stream sat
 // at 1 MB/s with 641 delay cuts to 1 loss cut while TCP below it was idle).
 func (c *cc) tickReliable(now time.Time, cut, busy bool) {
-	c.updateBW(now, busy)
+	// Never let a self-throttled PROBE_RTT drain (or its immediate refill) push near-zero samples into bwRing:
+	// while draining, cwnd is intentionally clamped to drainFloor, which sets cwndLim=true and used to wipe maxBW
+	// down to 0.2 MB/s on bonded NoDirect carriers.
+	bwBusy := busy && !c.draining && !now.Before(c.probeRecoverUntil)
+	c.updateBW(now, bwBusy)
 	c.probeRTT(now)
 	if c.maxBW <= 0 {
 		if c.bwSeen { // the estimate fell to zero over busy windows: nothing is delivered. Hold; ramping to the maximum on a dead path (3.0.1)
@@ -666,6 +679,8 @@ func (c *cc) probeRTT(now time.Time) {
 		if drained || now.Sub(c.probeStart) >= probeRTTMax {
 			c.draining, c.probeLowAt = false, time.Time{}
 			c.probeAt = now.Add(probeRTTEvery)
+			c.probeRecoverUntil = now.Add(max(2*c.minRTT, 200*time.Millisecond))
+			c.bwBusy = false
 		}
 		return
 	}
@@ -693,8 +708,14 @@ func (c *cc) probeRTT(now time.Time) {
 	}
 }
 
-func (c *cc) probing() bool   { return c.draining }
-func (c *cc) drainFloor() int { return 4 * c.maxPlain }
+func (c *cc) probing() bool { return c.draining }
+func (c *cc) drainFloor() int {
+	p := c.maxPlain
+	if c.maxPathPlain > p {
+		p = c.maxPathPlain
+	}
+	return 4 * (p + overhead + ipIcmpHdr)
+}
 
 func (c *cc) cwnd() int {
 	if c.reliable && relV2 && c.maxBW > 0 && c.minRTT > 0 {
