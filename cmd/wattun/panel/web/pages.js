@@ -473,10 +473,10 @@ async function newTunnel(pre){
     const r=el('span','nt-r');r.appendChild(P.ico('check'));b.appendChild(r);if(dis){b.disabled=true;b.title=dis}else b.onclick=fn;return b};
   const city=h=>{const q=(ov.geo||{})[h];return q&&q.city?q.city:''};
   // a step is done when the next can use it
-  const ok=i=>i===0?(st.where==='both'?!!st.via:!!st.tok&&!st.tok.pairing):i===1?st.ports.length>0:true;
-  const why=i=>i===0?(st.where==='both'?'Pick an exit server.':!st.token?'Paste the token from the exit server.':!st.tok?'That is not a wat1: token.':'This is a pairing token: add the exit server instead.'):i===1?'Add at least one port.':'';
+  const ok=i=>i===0?(st.where==='both'?!!st.via:!!st.tok):i===1?st.ports.length>0:true;
+  const why=i=>i===0?(st.where==='both'?'Pick an exit server.':!st.token?'Paste the token from the exit server.':'That is not a wat1: token.'):i===1?'Add at least one port.':'';
   const summary=()=>{const auto=st.where==='both'?st.how==='test':st.tok&&st.tok.auto;
-    const vals=[st.where==='both'?(st.via?city(st.via)||st.via:''):st.tok&&!st.tok.pairing?st.tok.peer:'',
+    const vals=[st.where==='both'?(st.via?city(st.via)||st.via:''):st.tok?st.tok.peer:'',
       st.ports.map(p=>p.replace(':','→')).join(', '),
       at===2?(st.where==='both'&&st.how==='use'?'tested: '+st.use.join(' + '):auto?((TESTS.find(t=>t[0]===st.test)||[])[1]||'')+' test'+(st.bond?' + bond':''):st.where==='both'?st.carrier.replace('reverse-','reverse '):st.tok?st.tok.carrier:''):''];
     rs.forEach((b,i)=>{const sp=b.querySelector('.nt-st span');sp.textContent=vals[i]||'';sp.title=vals[i]||''});
@@ -502,7 +502,7 @@ async function newTunnel(pre){
       else{sub.appendChild(el('div','nt-lab','Token'));const ta=el('textarea','nt-tok');ta.rows=3;ta.spellcheck=false;ta.placeholder='wat1:…';ta.value=st.token;ta.setAttribute('aria-label','Token from the exit server');
         const info=el('div','nt-ti');const read=()=>{st.token=ta.value.trim();st.tok=decodeTok(st.token);info.textContent='';
           if(!st.token){summary();return}if(!st.tok){info.append(el('span','cap bad','Not a wat1: token. Copy the whole line the exit server printed.'));summary();return}
-          if(st.tok.pairing){info.append(el('span','cap','This is a pairing token: it adds the exit server to this panel. Tunnels are made after that.'),btn('Add '+st.tok.peer+' as exit server','pri',()=>{d.close();act('kharej-add',{body:{token:st.token,test:'normal'}})}));summary();return}
+          if(st.tok.pairing){info.append(el('span','cap','Pairing token of the exit server: '+st.tok.peer+' is added first, then the tunnel is made on both servers.'));summary();return}
           [['Exit server',st.tok.peer],['Carrier',st.tok.auto?'tested here':st.tok.carrier],st.tok.reverse?['Direction','exit server dials here']:null,st.tok.ports?['Exit ports',st.tok.ports]:null].filter(Boolean).forEach(([a,b])=>{const r=el('span','nt-kv');r.append(el('span','cap',a),el('b',null,b));info.appendChild(r)});summary()};
         ta.oninput=read;sub.append(ta,info);read();setTimeout(()=>ta.focus(),60)}};
     v.append(sub);paint()}
@@ -543,7 +543,7 @@ async function newTunnel(pre){
   function tests(v){const k=st.where==='both'?vias.find(x=>x.host===st.via):null;
     const extOK=st.where==='both'?!(k&&k.version&&newer('3.6.0',k.version)):!!(st.tok&&st.tok.ext);
     const grid=el('div','nt-tests');v.appendChild(grid);
-    const paint=()=>{grid.textContent='';TESTS.forEach(([id,t,dsc,tm])=>{if(id==='extended'&&!extOK)return;
+    const paint=()=>{grid.textContent='';TESTS.forEach(([id,t,dsc,tm])=>{if(id==='extended'&&!extOK||id==='reverse'&&st.where==='here'&&st.tok&&st.tok.pairing)return; // a new exit server needs a direct carrier first
       grid.appendChild(choice('tst',st.test===id,t,dsc,el('span','nt-tm n',tm),()=>{st.test=id;paint();summary()}))})};paint();
     if(!extOK&&st.where==='both')v.appendChild(el('span','cap','Extended needs the exit server on 3.6.0 or newer.'));
     const bw=el('div','orow inl nt-bond'),sw=el('button','tgl'+(st.bond?' on':''));sw.type='button';sw.setAttribute('role','switch');sw.setAttribute('aria-checked',st.bond);sw.setAttribute('aria-label','Bond the best ones');sw.appendChild(el('i'));

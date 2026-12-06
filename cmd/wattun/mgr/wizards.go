@@ -12,11 +12,13 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func init() {
@@ -750,6 +752,76 @@ func wizardIranWith(tok, name string) bool {
 	if err != nil {
 		return false
 	}
+	// 4.5.5: the exit server's pairing token pasted in New tunnel pairs first and then makes the tunnel on both
+	// servers. Before, it built a tunnel against the hidden link (allows only port 1): Up, every port refused.
+	// AddKharej builds that link itself through here, with NAME.link already written. Only the link token allows
+	// just port 1 (PairingToken); an older tunnel token that also carries the pair field still builds as before.
+	if isLinkPairToken(t) && !fileExists(filepath.Join(P.Conf, name+".link")) {
+		return wizardIranPaired(tok, t, name)
+	}
+	return wizardIranBuild(tok, t, name)
+}
+
+// isLinkPairToken: the exit server's pairing token (the hidden link's: pair field, allows only port 1).
+func isLinkPairToken(t Token) bool { return strings.HasPrefix(t.Pair, "pair") && t.Ports == "1" }
+
+// wizardIranPaired adds the exit server behind pairing token TOK (or reuses a working link to it), asks the
+// ports, creates the tunnel there and builds this side from the token it returns. A failed local side takes
+// the exit server's half back, so the same name can be tried again.
+func wizardIranPaired(tok string, t Token, name string) bool {
+	host, _ := SplitHP(strings.SplitN(t.Peer, ",", 2)[0])
+	Say("  This is the exit server's pairing token: adding " + host + " first, then making the tunnel on both servers.")
+	via := linkTo(host)
+	if via == "" || waitPaired(via, 6*time.Second) != nil {
+		v, err := AddKharej(tok, NI.Test)
+		if err != nil {
+			Err(err.Error())
+			return false
+		}
+		via = v
+		Ok("Exit server " + host + " added.")
+	}
+	ports := strings.TrimSpace(NI.Map)
+	if !NonInteractive || ports == "" {
+		if !AskOK("Forwarded ports (e.g. 443, 8443:443/udp, 2000-2010)", ports, vScepterPorts) {
+			return false
+		}
+		ports = ReplyV
+	}
+	var targets []string
+	for _, m := range strings.Split(ports, ",") {
+		if m = strings.TrimSpace(m); m != "" {
+			targets = append(targets, m[strings.LastIndex(m, ":")+1:])
+		}
+	}
+	Say("  Creating the tunnel on the exit server (ports " + strings.Join(targets, ",") + ") ...")
+	ntok, err := KharejCreate(via, name, "auto", strings.Join(targets, ","), "")
+	if err != nil {
+		Err(err.Error())
+		return false
+	}
+	nt, err := ReadToken(ntok)
+	if err != nil {
+		return false
+	}
+	wizPorts = ports // the ports were just given: no second port page (wizardIranBuild clears it)
+	// the carrier the link's test just picked (NAME.atuse): no second test of the same route
+	savedUse := NI.Use
+	if b, err := os.ReadFile(filepath.Join(P.Conf, via+".atuse")); err == nil && NI.Use == "" {
+		NI.Use = strings.Join(strings.Split(strings.TrimSpace(string(b)), "\n"), ",") // one label per line
+	}
+	ok := wizardIranBuild(ntok, nt, name)
+	NI.Use = savedUse
+	if ok {
+		return true
+	}
+	if _, refused, err := KharejCall(via, "tunnel.delete", map[string]any{"name": name, "confirm": name}); err != nil || refused != "" {
+		Warn("Could not delete " + name + " on the exit server again: delete it there by hand.")
+	}
+	return false
+}
+
+func wizardIranBuild(tok string, t Token, name string) bool {
 	// autoExtra carries the auto choice's AT_EXTRA lines (peer-*, disguise, tune,
 	// listen-<car> for a reverse bond) into the config; autoTok is the token kept
 	// in NAME.auto so auto-test / auto-heal can re-test later (bash AUTO_TOKEN).

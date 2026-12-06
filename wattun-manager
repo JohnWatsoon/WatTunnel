@@ -3813,6 +3813,11 @@ wizard_iran() {
   echo
   ask_ok "Token from the exit server (wat1:...)" "$NI_TOKEN" v_token || return 1
   tok=$REPLY_V; read_token "$tok"
+  if [ -n "$T_PAIR" ] && [ "$T_PORTS" = 1 ]; then # 4.5.5: the exit server's pairing token: pair, then make the tunnel on both (Go manager only)
+    local a=(iran --token "$tok"); [ "$NONINTERACTIVE" = 1 ] && a+=(--yes)
+    [ -n "$NI_NAME" ] && a+=(--name "$NI_NAME"); [ -n "$NI_MAP" ] && a+=(--map "$NI_MAP"); [ -n "$NI_TEST" ] && a+=(--test "$NI_TEST")
+    env -u WAT_BASH_MGR "$BIN" "${a[@]}"; return $?
+  fi
   # Owner directive (2026-11-22): pasting the token is the only step. A field-10
   # pair rides it — the engine derives the pairing from the token, so this wizard
   # never asks for a watp1: line and writes no pairing: key (the Go cockpit keeps

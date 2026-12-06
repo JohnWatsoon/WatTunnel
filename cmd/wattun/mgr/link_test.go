@@ -36,3 +36,23 @@ func TestPairingLinkHidden(t *testing.T) {
 		t.Errorf("pskOf(plain) = %q", k)
 	}
 }
+
+// Only the exit server's link token (pair field, allows just port 1) takes New tunnel's pair-then-create path.
+func TestIsLinkPairToken(t *testing.T) {
+	rd := func(ports, pair string) Token {
+		tk, err := ReadToken(MakeToken("auto", "203.0.113.7", "k", "", "", "", ports, "", "", pair))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tk
+	}
+	if !isLinkPairToken(rd(MapsAllowStr([]string{"1"}), "pair=full")) {
+		t.Error("the pairing token (ports 1, pair) must take the pair-then-create path")
+	}
+	if isLinkPairToken(rd("443,80", "pair=full")) {
+		t.Error("a tunnel token that carries the pair field builds as before")
+	}
+	if isLinkPairToken(rd("1", "")) {
+		t.Error("a token without the pair field is never a pairing token")
+	}
+}
