@@ -100,7 +100,7 @@ func TestWriteLoopCountsBytes(t *testing.T) {
 	defer cl.Close()
 	pc := newPoolConn(cl)
 	var wg sync.WaitGroup
-	go pc.serve(&wg, func([]byte) bool { return true })
+	go pc.serve(&wg, func(_ []byte, slab *rxSlab) bool { slab.put(); return true })
 	defer func() { // LIFO: the conns close before the wait
 		pc.fail()
 		wg.Wait()

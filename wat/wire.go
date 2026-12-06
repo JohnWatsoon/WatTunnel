@@ -43,7 +43,13 @@ const (
 	// frRepairCap, for the same reason: a 3.3.9-3.4.2 peer stops at the ask and would miss the endpoint.
 	// Only sent when the peer's frRepairCap has been seen, so a mixed pair never exchanges one.
 	frRepairAsk = 0x11
+	// frCipher (4.5.7): 1-byte cipher id negotiated alongside frKex (1 = AES-128-GCM when both ends have hardware AES).
+	// Placed right after frKex and never before frEndpoint; an older peer stops at the unknown type byte and both sides
+	// stay on ChaCha20-Poly1305. Same 12-byte nonce, 16-byte tag and 8-byte AAD (zero wire-overhead change).
+	frCipher = 0x12
 )
+
+const cipherAES128GCM byte = 1
 
 var errBadFrame = errors.New("wat: malformed frame")
 

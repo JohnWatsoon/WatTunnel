@@ -185,12 +185,12 @@ func TestSendBatchUsedAndLossless(t *testing.T) {
 // A carrier that does not declare Copier (it may queue the slice) never gets its buffers recycled; one that does, does.
 func TestBufferOwnership(t *testing.T) {
 	cli, srv := memPair(t, Config{})
-	if !cli.copier || cli.outFree == nil {
+	if !cli.copier {
 		t.Fatal("copying carrier should recycle buffers")
 	}
 	transfer(t, cli, srv, 4<<20)
 	plain, _, _, _ := newPair(t, 0, time.Millisecond, 1e7, Config{})
-	if plain.copier || plain.outFree != nil || plain.batcher != nil {
+	if plain.copier || plain.batcher != nil {
 		t.Fatal("a carrier without Copier must keep fresh buffers and single sends")
 	}
 }

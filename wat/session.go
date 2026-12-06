@@ -3,6 +3,7 @@ package wat
 
 import (
 	"bytes"
+	"crypto/aes"
 	"crypto/cipher"
 	crand "crypto/rand"
 	"crypto/sha256"
@@ -18,7 +19,13 @@ import (
 
 	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/curve25519"
+	"golang.org/x/sys/cpu"
 )
+
+// hwAES reports whether this CPU has hardware AES + carryless multiply instructions (AES-NI+PCLMULQDQ on x86_64,
+// AES+PMULL on ARM64). When both ends have it, frKex negotiates AES-128-GCM via frCipher for 3-5x faster AEAD;
+// otherwise both stay on ChaCha20-Poly1305. Var so tests can exercise mixed hardware combinations.
+var hwAES = (cpu.X86.HasAES && cpu.X86.HasPCLMULQDQ) || (cpu.ARM64.HasAES && cpu.ARM64.HasPMULL)
 
 const (
 	MaxPayload    = 640 // default datagram size: ICMP echo payload cap, stays under the 680 route MTU after IP+ICMP headers
@@ -224,6 +231,9 @@ type Session struct {
 	kexPub       []byte      // the matching public key, sent as the frKex frame
 	kexAead      cipher.AEAD // server: the fresh key, tried first on receive until the client proves it switched
 	kexPeerPub   []byte      // server: the client's ephemeral public key
+	kexServerPub []byte      // client: the server's ephemeral public key (for frCipher upgrade)
+	kexShared    []byte      // ephemeral X25519 shared secret while frCipher may still upgrade AEAD
+	kexCipher    byte        // negotiated cipher id (0 = ChaCha20-Poly1305, cipherAES128GCM = AES-128-GCM)
 	kexOfferAt   time.Time   // server: last offer received (kexAead expires kexGrace after the offers stop)
 	kexReplyPend bool        // server: answer the offer with our own key in the next packet
 	kexSentAt    time.Time   // client: last offer sent (re-offered a second later if the reply is lost)
@@ -289,20 +299,20 @@ type Session struct {
 	peerMaskOK    atomic.Bool   // the peer's padding carried the "I read masked headers" byte (hdrmask.go): a client that guessed plain then switches to masked for good
 	stats         Stats
 	openBuf       []byte
-	noWinTune     bool     // tests: behave like a peer that never advertises more than the implicit window
-	winCap        uint64   // per-stream window ceiling this end advertises: cfg.WinMax, or auto-tuned from host profile (stream.go)
-	maxSessionWin uint64   // total window growth beyond base windows per session: auto-tuned from host profile (stream.go)
-	winExtra      uint64   // sum over streams of (win - streamWindow): the auto-tuned growth in use
-	winSlack      uint64   // bytes a peer's largest datagram may overshoot the advertised stream window
-	maxPlain      int      // plaintext bytes per datagram: cfg.MaxPayload - header - tag
-	explicitMTU   bool     // caller provided Config.MaxPayload > 0
-	plainBuf      []byte   // reused packet assembly buffer for non-copier carriers (build runs under s.mu)
-	nextOut       []byte   // staged out buffer for zero-copy build on copier carriers (reused when build emits nothing)
-	txNonce       [12]byte // seal runs under s.mu; kept here because an array passed to the AEAD interface escapes to the heap
-	loopNonce     [12]byte // sealOut's nonce: used only by the send loop, outside s.mu
-	rxNonce       [12]byte // handle runs on the receive goroutine only
-	copier        bool     // the carrier copies a datagram inside Send, so the buffer may be reused as soon as Send returns
-	outFree       chan []byte
+	noWinTune     bool          // tests: behave like a peer that never advertises more than the implicit window
+	winCap        uint64        // per-stream window ceiling this end advertises: cfg.WinMax, or auto-tuned from host profile (stream.go)
+	maxSessionWin uint64        // total window growth beyond base windows per session: auto-tuned from host profile (stream.go)
+	winExtra      uint64        // sum over streams of (win - streamWindow): the auto-tuned growth in use
+	winSlack      uint64        // bytes a peer's largest datagram may overshoot the advertised stream window
+	maxPlain      int           // plaintext bytes per datagram: cfg.MaxPayload - header - tag
+	explicitMTU   bool          // caller provided Config.MaxPayload > 0
+	plainBuf      []byte        // reused packet assembly buffer for non-copier carriers (build runs under s.mu)
+	nextOut       []byte        // staged out buffer for zero-copy build on copier carriers (reused when build emits nothing)
+	txNonce       [12]byte      // seal runs under s.mu; kept here because an array passed to the AEAD interface escapes to the heap
+	loopNonce     [12]byte      // sealOut's nonce: used only by the send loop, outside s.mu
+	rxNonce       [12]byte      // handle runs on the receive goroutine only
+	copier        bool          // the carrier copies a datagram inside Send, so the buffer may be reused as soon as Send returns
+	pumpSlow      bool          // pump is sleeping on the 100 ms idle tick (guarded by s.mu); used to avoid waking pump on every pkt
 	outStack      [][]byte      // fast L1-cached buffer recycler for pump goroutine
 	batcher       BatchSender   // nil: send one datagram at a time
 	backlog       Backlogger    // nil: the carrier has no send queues of its own to report
@@ -477,7 +487,6 @@ func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 	}
 	if copies(pio) {
 		s.copier = true
-		s.outFree = make(chan []byte, 512)
 	}
 	s.plainBuf = make([]byte, 0, s.maxPlain)
 	s.dgIn = make(chan Datagram, dgramRxCap)
@@ -584,6 +593,25 @@ func sessionAEADEx(key []byte, sid uint64, shared, clientPub, serverPub []byte) 
 	return chacha20poly1305.New(h.Sum(nil))
 }
 
+// sessionAESEx derives the fresh AES-128-GCM AEAD when both ends advertise hardware AES support via frCipher.
+// Domain-separated from ChaCha20-Poly1305; uses the identical 12-byte nonce, 16-byte tag, and 8-byte AAD.
+func sessionAESEx(key []byte, sid uint64, shared, clientPub, serverPub []byte) (cipher.AEAD, error) {
+	h := sha256.New()
+	h.Write([]byte("github.com/JohnWatsoon/WatTunnel/v2:aes128gcm:"))
+	h.Write(key)
+	var b [8]byte
+	binary.BigEndian.PutUint64(b[:], sid)
+	h.Write(b[:])
+	h.Write(clientPub)
+	h.Write(serverPub)
+	h.Write(shared)
+	blk, err := aes.NewCipher(h.Sum(nil)[:16])
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(blk)
+}
+
 func allZero(b []byte) bool {
 	for _, x := range b {
 		if x != 0 {
@@ -631,6 +659,9 @@ func (s *Session) onKex(pub []byte, now time.Time) {
 			return
 		}
 		s.oldAead, s.aead, s.kexAt, s.kexDone = s.aead, fresh, now, true
+		s.kexShared = shared
+		s.kexServerPub = append(s.kexServerPub[:0], pub...)
+		s.kexCipher = 0
 		s.probeUntil = time.Time{}
 		s.pubRxKeys()
 		return
@@ -649,6 +680,8 @@ func (s *Session) onKex(pub []byte, now time.Time) {
 		return
 	}
 	s.kexPeerPub = append([]byte(nil), pub...)
+	s.kexShared = shared
+	s.kexCipher = 0
 	s.kexOfferAt = now
 	fresh, err := sessionAEADEx(s.cfg.Key, s.sid, shared, pub, s.kexPub) // the client's public key first, as on the client side
 	if err != nil {
@@ -659,6 +692,33 @@ func (s *Session) onKex(pub []byte, now time.Time) {
 	s.kexReplyPend = true
 }
 
+// onCipher upgrades the freshly-negotiated kex AEAD to hardware AES-128-GCM when both ends support it (s.mu held).
+func (s *Session) onCipher(id byte) {
+	if id != cipherAES128GCM || !hwAES || s.kexCipher != 0 || len(s.kexShared) != 32 || len(s.kexPub) != 32 {
+		return
+	}
+	if s.cfg.Server {
+		if s.kexDone || len(s.kexPeerPub) != 32 {
+			return
+		}
+		if a, err := sessionAESEx(s.cfg.Key, s.sid, s.kexShared, s.kexPeerPub, s.kexPub); err == nil {
+			s.kexAead = a
+			s.kexCipher = cipherAES128GCM
+		}
+		return
+	}
+	if !s.kexDone || len(s.kexServerPub) != 32 {
+		return
+	}
+	if a, err := sessionAESEx(s.cfg.Key, s.sid, s.kexShared, s.kexPub, s.kexServerPub); err == nil {
+		s.aead = a
+		s.kexCipher = cipherAES128GCM
+		s.pubRxKeys()
+		clear(s.kexShared)
+		s.kexShared, s.kexServerPub = nil, nil
+	}
+}
+
 // kexPending: this side has a frKex frame to send (the guards in build let such a packet out even when it is empty).
 func (s *Session) kexPending() bool {
 	if s.cfg.Server {
@@ -667,22 +727,30 @@ func (s *Session) kexPending() bool {
 	return s.kexPriv != nil && !s.kexDone
 }
 
-// appendKex adds this side's frKex frame as the LAST frame of the packet (an older peer stops parsing there, which
-// is why nothing may follow it). The client offers when the first packet goes out and again a second later; the
-// server answers every offer it receives.
-func (s *Session) appendKex(p []byte, now time.Time) []byte {
-	if !s.kexPending() || len(p)+1+len(s.kexPub) > s.maxPlain {
-		return p
+// appendKex adds this side's frKex frame (and frCipher when advertising/confirming hardware AES-128-GCM) as the LAST
+// frames of the packet. cipherAdded reports whether frCipher was appended so build defers frEndpoint to the next packet.
+func (s *Session) appendKex(p []byte, now time.Time) ([]byte, bool) {
+	wantCipher := (!s.cfg.Server && hwAES) || (s.cfg.Server && s.kexCipher == cipherAES128GCM)
+	need := 1 + len(s.kexPub)
+	if wantCipher {
+		need += 2
+	}
+	if !s.kexPending() || len(p)+need > s.maxPlain {
+		return p, false
 	}
 	if !s.cfg.Server {
 		if !s.kexSentAt.IsZero() && now.Sub(s.kexSentAt) < time.Second {
-			return p
+			return p, false
 		}
 		s.kexSentAt = now
 	} else {
 		s.kexReplyPend = false
 	}
-	return append(append(p, frKex), s.kexPub...)
+	p = append(append(p, frKex), s.kexPub...)
+	if wantCipher {
+		p = append(p, frCipher, cipherAES128GCM)
+	}
+	return p, wantCipher
 }
 
 // endpointEvery is the frEndpoint re-announce cadence (Bifrost, 3.3.9). The announced port never changes within
@@ -964,12 +1032,18 @@ func (s *Session) pump() {
 		s.cc.refill(dt)
 		s.timers(now)
 		batch = batch[:0]
-		for len(batch) < 160 {
+		batchBytes := 0
+		batchFull := false
+		for len(batch) < 160 && batchBytes < 256<<10 {
 			o, ok := s.build(now)
 			if !ok {
 				break
 			}
+			batchBytes += len(o.p)
 			batch = append(batch, o)
+		}
+		if len(batch) >= 160 || batchBytes >= 256<<10 {
+			batchFull = true
 		}
 		if s.fec != nil {
 			if o, ok := s.fecDue(now); ok {
@@ -987,8 +1061,10 @@ func (s *Session) pump() {
 			}
 		}
 		next := 100 * time.Millisecond
+		s.pumpSlow = true
 		if s.busy() || len(batch) > 0 {
 			next = time.Millisecond
+			s.pumpSlow = false
 		}
 		if s.noise != nil { // M14: follow the filler deadline, not the fixed 100 ms idle tick (which capped the rate)
 			if d := s.noiseWake(now); d > 0 && d < next {
@@ -1008,6 +1084,10 @@ func (s *Session) pump() {
 			s.sendBatch(batch)
 		} else {
 			s.sendEach(batch)
+		}
+		if batchFull {
+			// Batch hit the L2-cache byte/count cap while more work may be ready: drain without waiting for the 1 ms timer.
+			s.kick()
 		}
 		timer.Reset(next)
 	}
@@ -1317,14 +1397,13 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 	if s.pin && pinned && !sp.rtx && !prioSeen { // interactive data takes the least queued connection, not a bulk one's
 		lane = PinLaneBase + pinSlot
 	}
-	p = s.appendKex(p, now)
-	capped := false
+	p, capped := s.appendKex(p, now)
 	if len(p) > 0 && s.repair != nil {
 		n := len(p)
 		p = s.repairCapDue(p, now)
 		// a 3.3.9-3.4.2 peer stops parsing at frRepairCap and a new one stops after frEndpoint, so the two never
 		// share a packet: the endpoint waits for the next packet (it is not marked sent)
-		capped = len(p) > n
+		capped = capped || len(p) > n
 		// frRepairAsk follows the SAME slot rule (review 999ef51): it is the last frame an old peer could
 		// stop at, so when an ask rides this packet the endpoint waits too. The ask may follow the cap in
 		// the same packet — an old peer has already stopped at the cap, a new peer reads through it — which
@@ -1462,7 +1541,11 @@ func (s *Session) buildKexProbe(now time.Time) (outPkt, bool) {
 		}
 	}
 	s.kexSentAt = now // not lastSend: fresh-key pings must keep eliciting a live peer's answer
-	out, _ := s.sealWith(s.pskAead, append(append(s.plainBuf[:0], frKex), s.kexPub...))
+	kp := append(append(s.plainBuf[:0], frKex), s.kexPub...)
+	if hwAES {
+		kp = append(kp, frCipher, cipherAES128GCM)
+	}
+	out, _ := s.sealWith(s.pskAead, kp)
 	s.stats.PktsOut++
 	s.stats.BytesOut += uint64(len(out))
 	return outPkt{p: out, lane: lane, dupLane: -1}, true
@@ -1765,6 +1848,8 @@ func (s *Session) timers(now time.Time) {
 			return
 		}
 		s.kexPriv, s.kexPub, s.kexStart = priv, pub, now
+		clear(s.kexShared)
+		s.kexShared, s.kexServerPub, s.kexCipher = nil, nil, 0
 	}
 	if !s.probeUntil.IsZero() && now.After(s.probeUntil) {
 		s.probeUntil = time.Time{} // no restarted peer answered: back to the fresh key alone (re-probes if still silent)
@@ -1789,6 +1874,8 @@ func (s *Session) timers(now time.Time) {
 		// the client never switched: stop paying one failed fresh-key open per packet for the rest of
 		// the session. A live client offers until its reply lands, refreshing kexOfferAt (audit 2026-10-21).
 		s.kexAead, s.kexPeerPub = nil, nil
+		clear(s.kexShared)
+		s.kexShared, s.kexCipher = nil, 0
 	}
 }
 
@@ -1929,10 +2016,11 @@ func (s *Session) handle(raw []byte, lane int, src net.Addr) {
 	if (pn&dirServerBit != 0) == s.cfg.Server { // our own direction: reflected or foreign
 		return
 	}
-	dup := s.rxDup(pn) // fast path: rxRing and rxLargest are owned by recvLoop; checked with 0 locks
-	now := time.Now()
+	dup := s.rxDup(pn) // fast path: rxBits and rxLargest are owned by recvLoop; checked with 0 locks
+	var dupNow time.Time
 	if dup {
-		if s.cfg.Server || s.peerBoot == 0 || now.Sub(s.dupCheckAt) < 50*time.Millisecond {
+		dupNow = time.Now()
+		if s.cfg.Server || s.peerBoot == 0 || dupNow.Sub(s.dupCheckAt) < 50*time.Millisecond {
 			return // not counted: unauthenticated junk with a known sid/pn must not pollute the loss stats
 		}
 	}
@@ -1960,25 +2048,27 @@ func (s *Session) handle(raw []byte, lane int, src net.Addr) {
 	}
 	if err != nil {
 		if dup {
-			s.dupCheckAt = now
+			s.dupCheckAt = dupNow
 		}
 		return // not ours: stay silent
 	}
 	bootReset := dup && hasNewBoot(plain, s.peerBoot)
 	if dup && !bootReset {
-		s.dupCheckAt = now
+		s.dupCheckAt = dupNow
 		return
 	}
 	if s.hk != nil && s.masked.Load() != peerMasked && (s.cfg.Server || !s.peerMaskOK.Load()) { // answer in the header form the peer spoke
 		s.masked.Store(peerMasked)
 	}
 	s.openBuf = plain[:0]
-	now = time.Now()
+	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.now = now
 	if freshRx != nil { // a packet only the fresh key opens: the peer has switched, so we seal our own packets with it too
 		s.oldAead, s.aead, s.kexAead, s.kexAt, s.kexDone = fall, first, nil, now, true
+		clear(s.kexShared)
+		s.kexShared = nil
 		s.pubRxKeys()
 	}
 	if !bootReset && s.rxDup(pn) { // re-check under the lock: only authenticated duplicates count (audit 2026-10-22)
@@ -2024,7 +2114,12 @@ func (s *Session) handle(raw []byte, lane int, src net.Addr) {
 			s.ackSince = now
 		}
 		s.ackPend++
-		s.kick()
+		// Only wake pump when an ACK is immediately due (ackEvery reached) or when pump is on the 100 ms idle
+		// tick (so it switches to the 1 ms timer for the 2 ms delayed-ACK deadline). Waking pump on every packet
+		// 1..ackEvery-1 caused pointless lock contention and timer resets with nothing to emit.
+		if s.ackPend >= s.ackEvery || (s.ackPend == 1 && s.pumpSlow) || now.Sub(s.ackSince) >= 2*time.Millisecond {
+			s.kick()
+		}
 	}
 }
 
@@ -2106,7 +2201,7 @@ func (s *Session) parse(b []byte, now time.Time, src net.Addr) (eliciting bool) 
 			eliciting = true
 			if st := s.streams[sid]; st != nil && max > st.peerMax {
 				st.peerMax = max
-				st.wc.Broadcast() // Write may buffer more now
+				st.wakeWriters() // Write may buffer more now
 				s.activate(st)
 			}
 		case frRst:
@@ -2208,6 +2303,12 @@ func (s *Session) parse(b []byte, now time.Time, src net.Addr) (eliciting bool) 
 			}
 			eliciting = true
 			s.onKex(pub, now)
+		case frCipher:
+			id := r.byte()
+			if r.err != nil {
+				return
+			}
+			s.onCipher(id)
 		case frEndpoint: // Bifrost (3.3.9): leg_idx uvarint, port 2B BE — a ":down" leg's receive endpoint. Always
 			// the LAST frame of an uplink packet (an older peer stops at the unknown type byte), so parsing stops
 			// here like it does at frPad2. Security invariant: the frame carries NO IP — the announced port is

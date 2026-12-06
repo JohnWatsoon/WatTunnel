@@ -676,7 +676,8 @@ type grpcConn struct {
 }
 
 func newGRPCConn(c net.Conn) *grpcConn {
-	return &grpcConn{Conn: c, br: bufio.NewReaderSize(c, poolBufSize)}
+	// 4 KB reader: small enough that poolConn.fill's >= 16 KB reads bypass bufio copying and save 60 KB/conn.
+	return &grpcConn{Conn: c, br: bufio.NewReaderSize(c, 4<<10)}
 }
 
 func (g *grpcConn) Write(p []byte) (int, error) {

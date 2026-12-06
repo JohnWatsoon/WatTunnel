@@ -25,7 +25,12 @@ import (
 const (
 	wsGUID     = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 	wsMaxFrame = 4 << 20
+	// wsFrameBuf fits a full poolBufSize (64 KB) flush plus the 14-byte RFC 6455 header/mask so full-batch flushes
+	// never miss the pool by 8 bytes.
+	wsFrameBuf = poolBufSize + 16
 )
+
+var wsBufPool = sync.Pool{New: func() any { return new([wsFrameBuf]byte) }}
 
 type wsConn struct {
 	net.Conn
@@ -114,10 +119,10 @@ func (w *wsConn) writeFrameLocked(op byte, p []byte) error {
 	if w.client {
 		need += 4
 	}
-	var pooled *[rdChunk]byte
+	var pooled *[wsFrameBuf]byte
 	var buf []byte
-	if need <= rdChunk {
-		pooled = rdPool.Get().(*[rdChunk]byte)
+	if need <= wsFrameBuf {
+		pooled = wsBufPool.Get().(*[wsFrameBuf]byte)
 		buf = pooled[:need]
 	} else {
 		buf = make([]byte, need)
@@ -139,7 +144,7 @@ func (w *wsConn) writeFrameLocked(op byte, p []byte) error {
 	}
 	_, err := w.Conn.Write(buf)
 	if pooled != nil {
-		rdPool.Put(pooled)
+		wsBufPool.Put(pooled)
 	}
 	return err
 }
@@ -319,7 +324,9 @@ func wsClientHandshake(ctx context.Context, c net.Conn, host, path string, secur
 	if _, err := io.WriteString(c, sb.String()); err != nil {
 		return nil, err
 	}
-	br := bufio.NewReaderSize(c, poolBufSize)
+	// 4 KB reader (matching wsServerUpgrade's net/http reader): poolConn.fill always passes >= 16 KB slices to Read,
+	// so bufio.Reader bypasses its internal buffer and reads payload straight into the slab while saving 60 KB/conn.
+	br := bufio.NewReaderSize(c, 4<<10)
 	resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
 	if err != nil {
 		return nil, err

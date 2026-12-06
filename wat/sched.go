@@ -161,15 +161,6 @@ func (s *Session) getOut(n int) []byte {
 				return b[:hdrLen]
 			}
 		}
-		if s.outFree != nil {
-			select {
-			case b := <-s.outFree:
-				if cap(b) >= n {
-					return b[:hdrLen]
-				}
-			default:
-			}
-		}
 		return make([]byte, hdrLen, max(n, s.maxPlain+overhead, directMTU+overhead))
 	}
 	return make([]byte, hdrLen, n)
@@ -184,17 +175,8 @@ func (s *Session) takeNextOut() []byte {
 }
 
 func (s *Session) putOut(b []byte) {
-	if s.copier {
-		if len(s.outStack) < 256 {
-			s.outStack = append(s.outStack, b)
-			return
-		}
-		if s.outFree != nil {
-			select {
-			case s.outFree <- b:
-			default:
-			}
-		}
+	if s.copier && len(s.outStack) < 256 {
+		s.outStack = append(s.outStack, b)
 	}
 }
 

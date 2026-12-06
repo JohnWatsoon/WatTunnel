@@ -188,6 +188,60 @@ func TestStreamWriteTo(t *testing.T) {
 	}
 }
 
+func TestCipherNegotiation(t *testing.T) {
+	// 1. Both ends with hwAES enabled negotiate AES-128-GCM during frKex.
+	orig := hwAES
+	t.Cleanup(func() { hwAES = orig })
+	hwAES = true
+	cli, srv := memPair(t, Config{})
+	transfer(t, cli, srv, 1<<20)
+	transfer(t, cli, srv, 1<<20)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		srv.mu.Lock()
+		done := srv.kexDone
+		srv.mu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cli.mu.Lock()
+	cc, cd := cli.kexCipher, cli.kexDone
+	cli.mu.Unlock()
+	srv.mu.Lock()
+	sc, sd := srv.kexCipher, srv.kexDone
+	srv.mu.Unlock()
+	if !cd || !sd || cc != cipherAES128GCM || sc != cipherAES128GCM {
+		t.Fatalf("expected AES-128-GCM negotiated on both ends: cli=(done=%v cipher=%d) srv=(done=%v cipher=%d)", cd, cc, sd, sc)
+	}
+
+	// 2. Without hwAES (simulating no-AES CPU / pre-4.5.7 peer), both stay on ChaCha20-Poly1305.
+	hwAES = false
+	cli2, srv2 := memPair(t, Config{})
+	transfer(t, cli2, srv2, 512<<10)
+	transfer(t, cli2, srv2, 512<<10)
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		srv2.mu.Lock()
+		done := srv2.kexDone
+		srv2.mu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cli2.mu.Lock()
+	cc2, cd2 := cli2.kexCipher, cli2.kexDone
+	cli2.mu.Unlock()
+	srv2.mu.Lock()
+	sc2, sd2 := srv2.kexCipher, srv2.kexDone
+	srv2.mu.Unlock()
+	if !cd2 || !sd2 || cc2 != 0 || sc2 != 0 {
+		t.Fatalf("expected ChaCha20 fallback without hwAES: cli=(done=%v cipher=%d) srv=(done=%v cipher=%d)", cd2, cc2, sd2, sc2)
+	}
+}
+
 func BenchmarkHdrMask(b *testing.B) {
 	key := hdrMaskKey([]byte("bench-psk-key-0123456789"))
 	pkt := make([]byte, 1400)

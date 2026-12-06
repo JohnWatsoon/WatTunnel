@@ -69,4 +69,6 @@ func (r *ReverseListenIO) Profile() Profile   { p := r.ps.Profile(); p.NoDirect 
 func (r *ReverseDialRaw) Profile() Profile    { p := r.c.Profile(); p.NoDirect = false; return p }
 func (r *ReverseListenIO) CopiesOnSend() bool { return true }
 func (r *ReverseDialRaw) CopiesOnSend() bool  { return true }
-func (r *ReverseDialRaw) OwnsRecv() bool      { return true }
+func (r *ReverseDialRaw) recvSlab() ([]byte, *rxSlab, int, net.Addr, error) {
+	return r.c.recvSlab()
+}

@@ -28,52 +28,66 @@ type seg struct {
 }
 
 // Stream is one reliable, ordered byte stream (one TCP connection) inside a Session.
+// Fields are ordered to minimize struct padding across hundreds of concurrent streams.
 type Stream struct {
-	s   *Session
-	id  uint64
-	pin int // direct pool: the stream's connection slot, handed out round-robin (Session.pinNext)
+	s         *Session
+	fg        *fairGroup
+	err       error
+	id        uint64
+	sbase     uint64
+	snext     uint64 // next never-sent offset
+	peerMax   uint64
+	finOff    uint64
+	sentTotal uint64
+	heat      float64 // recent bytes sent, halving every prioHalfLife (bulky)
+	rnext     uint64
+	slowWin   uint64 // >0: the smaller window advertised while the local reader lags (tuneSlow)
+	slowC     uint64
+	consumed  uint64
+	advMax    uint64
+	win       uint64 // window this end advertises beyond consumed: streamWindow, auto-tuned upward (see tuneWindow)
+	tuneRx    uint64 // rnext at the start of the current measuring epoch
+	rhigh     uint64 // highest stream offset received so far, in order or not (tuneWindow: did the sender hit our edge?)
+	peerFinO  uint64
+
+	heatAt time.Time // when heat was last decayed
+	slowAt time.Time
+	tuneAt time.Time
 
 	rc, wc sync.Cond // readers / writers wait on these (both guarded by s.mu)
 
-	// send side
-	snd       sndQueue // unacknowledged data; its first byte is stream offset sbase
-	sbase     uint64
-	snext     uint64 // next never-sent offset
-	retx      []frameRef
-	acked     rangeSet
-	peerMax   uint64
+	snd   sndQueue // unacknowledged data; its first byte is stream offset sbase
+	ready rdQueue  // in-order bytes Read has not taken yet
+	retx  []frameRef
+	acked rangeSet
+	segs  []seg
+
+	pin    int    // direct pool: the stream's connection slot, handed out round-robin (Session.pinNext)
+	group  uint32 // fair-queue group (SetGroup): the public port the stream belongs to
+	rcWait int32  // goroutines currently blocked in rc.Wait (guarded by s.mu)
+	wcWait int32  // goroutines currently blocked in wc.Wait (guarded by s.mu)
+
 	finQueued bool
 	finSent   bool
 	finAcked  bool
-	finOff    uint64
-	sentTotal uint64
-	heat      float64   // recent bytes sent, halving every prioHalfLife (bulky)
-	heatAt    time.Time // when heat was last decayed
 	inActive  bool
-	group     uint32 // fair-queue group (SetGroup): the public port the stream belongs to
-	fg        *fairGroup
+	tuneEdge  bool // rhigh reached the advertised edge during the current measuring epoch
+	peerFin   bool
+	eof       bool
+	rdClosed  bool // the local reader is gone: drop buffered data and let the stream finish without it
+	dead      bool
+}
 
-	// receive side
-	rnext    uint64
-	segs     []seg
-	ready    rdQueue // in-order bytes Read has not taken yet
-	slowWin  uint64  // >0: the smaller window advertised while the local reader lags (tuneSlow)
-	slowAt   time.Time
-	slowC    uint64
-	consumed uint64
-	advMax   uint64
-	win      uint64 // window this end advertises beyond consumed: streamWindow, auto-tuned upward (see tuneWindow)
-	tuneAt   time.Time
-	tuneRx   uint64 // rnext at the start of the current measuring epoch
-	rhigh    uint64 // highest stream offset received so far, in order or not (tuneWindow: did the sender hit our edge?)
-	tuneEdge bool   // rhigh reached the advertised edge during the current measuring epoch
-	peerFin  bool
-	peerFinO uint64
-	eof      bool
-	rdClosed bool // the local reader is gone: drop buffered data and let the stream finish without it
+func (st *Stream) wakeReaders() {
+	if st.rcWait > 0 {
+		st.rc.Broadcast()
+	}
+}
 
-	err  error
-	dead bool
+func (st *Stream) wakeWriters() {
+	if st.wcWait > 0 {
+		st.wc.Broadcast()
+	}
 }
 
 func (s *Session) newStream(id uint64) *Stream {
@@ -112,7 +126,9 @@ func (st *Stream) Write(b []byte) (int, error) {
 			if n = st.writeCap() - st.snd.n; n > 0 {
 				break
 			}
+			st.wcWait++
 			st.wc.Wait()
+			st.wcWait--
 		}
 		if st.err != nil {
 			return total, st.err
@@ -255,7 +271,9 @@ func (st *Stream) Read(b []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for st.ready.n == 0 && !st.eof && st.err == nil {
+		st.rcWait++
 		st.rc.Wait()
+		st.rcWait--
 	}
 	if st.ready.n == 0 {
 		if st.err != nil {
@@ -295,7 +313,9 @@ func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 	for {
 		s.mu.Lock()
 		for st.ready.n == 0 && !st.eof && st.err == nil {
+			st.rcWait++
 			st.rc.Wait()
+			st.rcWait--
 		}
 		if st.ready.n == 0 {
 			err := st.err
@@ -382,8 +402,8 @@ func (s *Session) killStream(st *Stream, err error) {
 	delete(s.streams, st.id)
 	s.tomb[st.id] = s.now
 	st.dropRxBuffers()
-	st.rc.Broadcast()
-	st.wc.Broadcast()
+	st.wakeReaders()
+	st.wakeWriters()
 }
 
 // CloseRead abandons the receive side. The bridge calls it once the local connection is gone: any buffered-but-unread
@@ -431,8 +451,8 @@ func (st *Stream) maybeFinish() {
 	}
 	st.snd.reset()
 	st.dropRxBuffers()
-	st.rc.Broadcast()
-	st.wc.Broadcast()
+	st.wakeReaders()
+	st.wakeWriters()
 }
 
 func (st *Stream) onAcked(f frameRef) {
@@ -448,7 +468,7 @@ func (st *Stream) onAcked(f frameRef) {
 			if st.acked[0].hi <= st.sbase {
 				st.acked = append(st.acked[:0], st.acked[1:]...)
 			}
-			st.wc.Broadcast()
+			st.wakeWriters()
 		}
 	}
 	if f.fin {
@@ -629,7 +649,7 @@ func (st *Stream) insert(off uint64, data []byte) {
 	if st.peerFin && st.rnext == st.peerFinO {
 		st.eof = true
 	}
-	st.rc.Broadcast()
+	st.wakeReaders()
 	st.maybeFinish()
 }
 

@@ -20,8 +20,15 @@ type RawIO interface {
 
 type rxPkt struct {
 	p    []byte
+	slab *rxSlab // non-nil when p borrows a refcounted pool slab; released on next subIO.Recv
 	lane int
 	src  net.Addr
+}
+
+// slabReceiver is the internal fast path implemented by pool RawIOs (TCPPoolServer, ReverseDialRaw) so Server.run
+// transfers refcounted slab ownership straight into the session inbox with zero copy and zero heap allocation.
+type slabReceiver interface {
+	recvSlab() (p []byte, slab *rxSlab, lane int, src net.Addr, err error)
 }
 
 // Server demultiplexes one raw socket into independent client Sessions, keyed by the session id each client
@@ -96,13 +103,14 @@ type denyEntry struct {
 }
 
 type subIO struct {
-	srv   *Server
-	prev  []byte // the datagram the last Recv returned: handed back to the server pool on the next call
-	sid   uint64
-	inbox chan rxPkt
-	peer  atomic.Value // net.Addr
-	done  chan struct{}
-	once  sync.Once
+	srv      *Server
+	prev     []byte  // pooled datagram from the last Recv: returned via putPkt on the next call
+	prevSlab *rxSlab // refcounted slab from the last Recv: released on the next call
+	sid      uint64
+	inbox    chan rxPkt
+	peer     atomic.Value // net.Addr
+	done     chan struct{}
+	once     sync.Once
 }
 
 func (b *subIO) Send(p []byte, lane int) error {
@@ -124,13 +132,18 @@ func (b *subIO) Backlogged() bool {
 }
 
 func (b *subIO) Recv() ([]byte, int, net.Addr, error) {
-	if b.prev != nil {
+	if b.prevSlab != nil {
+		b.prevSlab.put()
+		b.prevSlab = nil
+	} else if b.prev != nil {
 		putPkt(b.prev)
 		b.prev = nil
 	}
 	select {
 	case r := <-b.inbox:
-		if !b.srv.ownsRecv {
+		if r.slab != nil {
+			b.prevSlab = r.slab
+		} else if !b.srv.ownsRecv {
 			b.prev = r.p
 		}
 		return r.p, r.lane, r.src, nil
@@ -168,6 +181,18 @@ func (b *subIO) Close() error {
 		b.srv.mu.Unlock()
 		if owned { // keep Server.LastRecv monotonic: the session no longer feeds it once it leaves the map
 			b.srv.noteRecv(ss.s.LastRecv())
+		}
+		for {
+			select {
+			case r := <-b.inbox:
+				if r.slab != nil {
+					r.slab.put()
+				} else if !b.srv.ownsRecv {
+					putPkt(r.p)
+				}
+			default:
+				return
+			}
 		}
 	})
 	return nil
@@ -500,6 +525,7 @@ func (srv *Server) run() {
 	var cacheSID uint64
 	var cacheSS *srvSess
 	var cacheGen uint64
+	slabRx, _ := srv.raw.(slabReceiver)
 	find := func(sid uint64) *srvSess {
 		if cacheSS != nil && sid == cacheSID && srv.gen.Load() == cacheGen {
 			return cacheSS
@@ -511,7 +537,16 @@ func (srv *Server) run() {
 		return ss
 	}
 	for {
-		p, lane, src, err := srv.raw.Recv()
+		var p []byte
+		var slab *rxSlab
+		var lane int
+		var src net.Addr
+		var err error
+		if slabRx != nil {
+			p, slab, lane, src, err = slabRx.recvSlab()
+		} else {
+			p, lane, src, err = srv.raw.Recv()
+		}
 		if err != nil {
 			select {
 			case <-srv.stop:
@@ -523,6 +558,7 @@ func (srv *Server) run() {
 		}
 		bo.ok()
 		if len(p) < hdrLen+tagLen+1 { // also shorter than any knock (36 bytes and up)
+			slab.put()
 			continue
 		}
 		// The header is plain (an older peer) or masked (hdrmask.go): a known plain session id decides, else the masked
@@ -540,10 +576,12 @@ func (srv *Server) run() {
 				// Our own packet coming back: in reverse ICMP the client host's kernel answers every request with a copy.
 				// It carries a live session id, so counting it as traffic would keep a dead client's session from ever
 				// going idle. The session would drop it anyway (own direction).
+				slab.put()
 				continue
 			}
 		} else {
 			if srv.draining.Load() {
+				slab.put()
 				continue
 			}
 			// W10: the client allowlist is checked before admit, on the unauthenticated packet: a valid packet from a
@@ -551,19 +589,29 @@ func (srv *Server) run() {
 			// (a NAT/roaming client keeps working; only admission is gated).
 			if !srv.sourceAllowed(src) {
 				srv.noteDenied(src)
+				slab.put()
 				continue
 			}
 			if ss = srv.admit(hdr, p, src); ss == nil && srv.hk != nil {
 				ss = srv.admit(unmaskedHdr(srv.hk, p), p, src)
 			}
 			if ss == nil {
+				slab.put()
 				continue
 			}
 			cacheSID, cacheSS, cacheGen = ss.io.sid, ss, srv.gen.Load()
 		}
+		if slab != nil {
+			select {
+			case ss.io.inbox <- rxPkt{p: p, slab: slab, lane: lane, src: src}:
+			default: // overloaded: a dropped datagram is just loss
+				slab.put()
+			}
+			continue
+		}
 		if srv.ownsRecv {
 			select {
-			case ss.io.inbox <- rxPkt{p, lane, src}:
+			case ss.io.inbox <- rxPkt{p: p, lane: lane, src: src}:
 			default: // overloaded: a dropped datagram is just loss
 			}
 			continue
@@ -571,7 +619,7 @@ func (srv *Server) run() {
 		buf := getPkt(len(p))
 		copy(buf, p)
 		select {
-		case ss.io.inbox <- rxPkt{buf, lane, src}:
+		case ss.io.inbox <- rxPkt{p: buf, lane: lane, src: src}:
 		default: // overloaded: a dropped datagram is just loss
 			putPkt(buf)
 		}
