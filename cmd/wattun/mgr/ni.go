@@ -21,7 +21,7 @@ type niOpts struct {
 	Token, Map, Pick, Policy                                 string
 	Use                                                      string // --use LABELS: take these tested rows, no new test (4.5.1)
 	Bind                                                     string // no flag: the pairing link binds its dummy map to 127.0.0.1
-	Sessions, Conns, MTU                                     int
+	Sessions, Conns, MTU, UDPHop                             int
 	UDPDNS, Extended                                         bool
 }
 
@@ -199,6 +199,11 @@ func niParse(args []string) error {
 				return fmt.Errorf("bad --src-ip %q", v)
 			}
 			NI.SrcIP = v
+		case "--udp-hop":
+			if !vUDPHop(v) {
+				return fmt.Errorf("bad --udp-hop %q", v)
+			}
+			NI.UDPHop = atoi(v)
 		default:
 			return fmt.Errorf("unhandled flag %s", f)
 		}

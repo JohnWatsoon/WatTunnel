@@ -183,3 +183,13 @@ func TestKharejCreateRandomPortAndRetry(t *testing.T) {
 		t.Fatalf("token mismatch: %+v err=%v want port=%s path=%s", tk, err, seenPorts[1], seenPath)
 	}
 }
+
+func TestNIParseUDPHop(t *testing.T) {
+	defer niReset()
+	if err := niParse([]string{"--udp-hop", "12"}); err != nil || NI.UDPHop != 12 {
+		t.Fatalf("valid --udp-hop 12: err=%v got=%d", err, NI.UDPHop)
+	}
+	if err := niParse([]string{"--udp-hop", "1"}); err == nil {
+		t.Fatal("--udp-hop 1 (below min 2) must be rejected")
+	}
+}

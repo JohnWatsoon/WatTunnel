@@ -452,9 +452,18 @@ const TESTS=[['normal','Normal','Direct, CDN and reverse carriers','1-3 min'],
   ['anti','Anti-censor full','Every fake-SNI, desync and fingerprint mix','15-40 min'],
   ['reverse','Reverse only','The exit server dials here, for when its ports are blocked','1-2 min'],
   ['extended','Extended','Normal plus 13 shaped carriers','4-7 min']];
-const CARS=[['Direct','this server dials the exit server',[['tcp','plain, fastest'],['tls','tcp inside TLS'],['udp','datagrams'],['icmp','ping packets'],['wss','TLS websocket, CDN-ready'],['ws','websocket'],['grpc','gRPC, CDN-ready'],['h2','HTTP/2'],['h2c','HTTP/2 clear']]],
-  ['Raw','need root on both ends',[['ptcp','fake TCP, raw socket'],['spray','hops ports'],['gre','GRE'],['ipip','IP in IP']]],
-  ];CARS.push(['Reverse','the exit server dials here, for when its ports are blocked from here',['tcp','tls','wss','ws','grpc','h2','h2c','udp'].map(c=>['reverse-'+c,CARS[0][2].find(x=>x[0]===c)[1]])]);
+// carrier picker groups: [groupLabel, cols, [[id, label, badge?], ...]]
+const CARS_DIR=[
+  ['Core',4,[['tcp','tcp'],['tls','tls'],['udp','udp'],['udp-hop','udp hop','hop']]],
+  ['HTTP',5,[['wss','wss','CDN'],['grpc','grpc','CDN'],['h2','h2'],['ws','ws'],['h2c','h2c']]],
+  ['Raw',5,[['icmp','icmp'],['ptcp','ptcp'],['spray','spray'],['gre','gre'],['ipip','ipip']]]
+];
+const CARS_REV=[
+  ['Core',3,[['reverse-tcp','tcp'],['reverse-tls','tls'],['reverse-udp','udp']]],
+  ['HTTP',5,[['reverse-wss','wss','CDN'],['reverse-grpc','grpc','CDN'],['reverse-h2','h2'],['reverse-ws','ws'],['reverse-h2c','h2c']]]
+];
+const REV_OK=new Set(['tcp','tls','udp','wss','grpc','h2','ws','h2c']);
+const carLabel=c=>c==='udp-hop'?'udp hop':c.startsWith('reverse-')?c.slice(8)+' · reverse':c;
 async function newTunnel(pre){
   const ov=S.ov||{tunnels:[],kharej:[]},vias=(ov.kharej||[]).filter(k=>k.online),here=(ov.host&&ov.host.ip)||'this server';
   const st={where:vias.length?'both':'here',via:(pre&&pre.via)||(vias[0]&&vias[0].host)||'',token:'',tok:null,ports:[],how:pre&&pre.use&&pre.use.length?'use':'test',use:(pre&&pre.use)||[],test:'normal',bond:false,carrier:'tcp',domain:'',name:''};
@@ -478,7 +487,7 @@ async function newTunnel(pre){
   const summary=()=>{const auto=st.where==='both'?st.how==='test':st.tok&&st.tok.auto;
     const vals=[st.where==='both'?(st.via?city(st.via)||st.via:''):st.tok?st.tok.peer:'',
       st.ports.map(p=>p.replace(':','→')).join(', '),
-      at===2?(st.where==='both'&&st.how==='use'?'tested: '+st.use.join(' + '):auto?((TESTS.find(t=>t[0]===st.test)||[])[1]||'')+' test'+(st.bond?' + bond':''):st.where==='both'?st.carrier.replace('reverse-','reverse '):st.tok?st.tok.carrier:''):''];
+      at===2?(st.where==='both'&&st.how==='use'?'tested: '+st.use.join(' + '):auto?((TESTS.find(t=>t[0]===st.test)||[])[1]||'')+' test'+(st.bond?' + bond':''):st.where==='both'?carLabel(st.carrier):st.tok?st.tok.carrier:''):''];
     rs.forEach((b,i)=>{const sp=b.querySelector('.nt-st span');sp.textContent=vals[i]||'';sp.title=vals[i]||''});
     lines.forEach((ln,i)=>ln.classList.toggle('on',i<at||i===at&&ok(at)));if(ok(at))E.textContent=''}; // a fixed step drops its old error line
   const foot=()=>{A.textContent='';const back=el('button','btn sec',at?'Back':'Cancel');back.type='button';back.onclick=()=>at?go(at-1):close();
@@ -554,9 +563,34 @@ async function newTunnel(pre){
   // the rows the exit server's pairing test measured: the tunnel is made on them without testing again (4.5.1)
   function usedRows(v){const w=el('div','nt-fixed');w.append(el('span','cap',st.use.length>1?'Bond of the tested carriers':'The tested carrier'),el('b',null,st.use.join(' + ')));v.appendChild(w);
     v.appendChild(el('div','cap mt4','Measured when this exit server was added, so no new test runs.'+(st.use.some(l=>/ reverse$/.test(l))&&st.use.some(l=>!/ reverse$/.test(l))?' The reverse ones join as legs the exit server dials in on.':'')))}
-  function cars(v){CARS.forEach(([g,h,list])=>{const w=el('div','nt-cg');w.append(el('div','nt-lab',g+' · '+h));const row=el('div','nt-cars');
-      list.forEach(([c,dsc])=>{const b=el('button','nt-car'+(st.carrier===c?' on':''));b.type='button';b.append(el('b',null,c.replace('reverse-','')),el('span',null,dsc));b.onclick=()=>{st.carrier=c;v.querySelectorAll('.nt-car').forEach(x=>x.classList.remove('on'));b.classList.add('on');summary()};row.appendChild(b)});
-      w.appendChild(row);v.appendChild(w)})}
+  function cars(v){
+    let rev=st.carrier.startsWith('reverse-');
+    const dir=el('div','nt-seg nt-dir');dir.setAttribute('role','tablist');
+    const wrap=el('div','nt-cwrap');
+    v.append(dir,wrap);
+    const flip=r=>{if(rev===r)return;rev=r;const base=st.carrier.replace(/^reverse-/,'');
+      st.carrier=rev?(REV_OK.has(base)?'reverse-'+base:'reverse-tcp'):(REV_OK.has(base)?base:'tcp');paint();summary()};
+    const paint=()=>{
+      dir.textContent='';
+      [['Direct',false],['Reverse',true]].forEach(([t,r])=>{const b=el('button',rev===r?'on':'',t);b.type='button';b.setAttribute('role','tab');b.setAttribute('aria-selected',rev===r);b.onclick=()=>flip(r);dir.appendChild(b)});
+      wrap.textContent='';
+      (rev?CARS_REV:CARS_DIR).forEach(([g,cols,list])=>{
+        const cg=el('div','nt-cg');cg.appendChild(el('div','nt-lab',g));
+        const row=el('div','nt-cars c'+cols);
+        list.forEach(([c,lab,tag])=>{
+          const on=st.carrier===c;
+          const b=el('button','nt-car'+(on?' on':''));b.type='button';b.setAttribute('aria-pressed',on);
+          b.appendChild(el('b',null,lab));
+          if(tag)b.appendChild(el('span','nt-tag',tag));
+          const ck=el('span','nt-ck');ck.appendChild(P.ico('check'));b.appendChild(ck);
+          b.onclick=()=>{st.carrier=c;paint();summary()};
+          row.appendChild(b);
+        });
+        cg.appendChild(row);wrap.appendChild(cg);
+      });
+    };
+    paint();
+  }
   async function create(b){const used=st.where==='both'&&st.how==='use';const auto=st.where==='both'?st.how==='test'||used:st.tok&&st.tok.auto;
     if(st.name&&!/^[A-Za-z0-9_-]{1,32}$/.test(st.name)){E.textContent='Name: letters, digits, - and _, up to 32.';return}
     if(st.domain&&!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(st.domain)){E.textContent='Cloudflare domain: a name like cdn.example.com.';return}

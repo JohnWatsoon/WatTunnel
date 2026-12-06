@@ -367,7 +367,30 @@ func TestApiNewDedupTargetPorts(t *testing.T) {
 	for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if !slices.Contains(fakeCalls, "create 443,53/udp") {
+	if !slices.Contains(fakeCalls, "create auto 443,53/udp") {
 		t.Fatalf("KharejCreate ports not deduplicated: calls=%v", fakeCalls)
+	}
+}
+
+// TestApiNewUDPHop: picking udp-hop creates plain udp on the exit server and passes --udp-hop 12 on this side.
+func TestApiNewUDPHop(t *testing.T) {
+	fakeCalls = nil
+	setFakeKharej([]Kharej{{Host: "1.2.3.4", Via: []string{"t1"}, Online: true}})
+	defer setFakeKharej(nil)
+	s, _ := newTestServer(t, "")
+	s.kh = fakeBE{}.Kharej()
+	ck := signIn(t, s, "")
+	w := do(s, "POST", api+"new", `{"where":"both","via":"1.2.3.4","carrier":"udp-hop","map":"443"}`, xr, ck)
+	if w.Code != 200 {
+		t.Fatalf("new udp-hop: %d %s", w.Code, w.Body)
+	}
+	for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !slices.Contains(fakeCalls, "create udp 443") {
+		t.Fatalf("udp-hop must create udp on exit server: calls=%v", fakeCalls)
+	}
+	if !slices.ContainsFunc(fakeCalls, func(c string) bool { return strings.Contains(c, "--udp-hop 12") }) {
+		t.Fatalf("udp-hop must pass --udp-hop 12 to iran manager: calls=%v", fakeCalls)
 	}
 }

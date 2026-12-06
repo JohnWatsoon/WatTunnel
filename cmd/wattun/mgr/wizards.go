@@ -1262,6 +1262,9 @@ func wizardIranBuild(tok string, t Token, name string) bool {
 	if cdnTuned {
 		p.Extra = append(p.Extra, cdnExtra(name, cdnV, &p.ECH)...)
 	}
+	if NI.UDPHop > 0 && t.Rev != "1" && strings.Contains("+"+t.Carrier+"+", "+udp+") && !extraHas(autoExtra, "udp-hop") {
+		p.Extra = append(p.Extra, "udp-hop: "+strconv.Itoa(NI.UDPHop))
+	}
 	p.Extra = append(p.Extra, autoExtra...)
 	atomicWrite(filepath.Join(P.Conf, name+".key"), []byte(t.Key+"\n"), 0o600)
 	atomicWrite(filepath.Join(P.Conf, name+".yml"), []byte(iranYML(p)), 0o600)

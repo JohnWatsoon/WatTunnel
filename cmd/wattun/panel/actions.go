@@ -690,7 +690,7 @@ func (s *Server) apiDelete(c *call) {
 // ---- new tunnel ----
 
 var kharejCarriers = map[string]bool{"auto": true, "wss": true, "grpc": true, "tcp": true, "tls": true, "ws": true,
-	"h2": true, "h2c": true, "udp": true, "icmp": true, "ptcp": true, "spray": true, "gre": true, "ipip": true,
+	"h2": true, "h2c": true, "udp": true, "udp-hop": true, "icmp": true, "ptcp": true, "spray": true, "gre": true, "ipip": true,
 	"reverse-tcp": true, "reverse-tls": true, "reverse-wss": true, "reverse-ws": true, "reverse-grpc": true,
 	"reverse-h2": true, "reverse-h2c": true, "reverse-udp": true}
 
@@ -745,6 +745,9 @@ func (s *Server) apiNew(c *call) {
 		if in.Pick != "" {
 			a = append(a, "--pick", in.Pick)
 		}
+		if in.Carrier == "udp-hop" {
+			a = append(a, "--udp-hop", "12")
+		}
 		return append(a, "--yes")
 	}
 	switch in.Where {
@@ -781,8 +784,12 @@ func (s *Server) apiNew(c *call) {
 			}
 		}
 		id, err := s.jobs.doID("create", "New tunnel on the exit server and here", c.sess.User, func(id string, say func(string, ...any)) error {
+			kcar := in.Carrier
+			if kcar == "udp-hop" {
+				kcar = "udp" // udp-hop is a client-side flag on top of the udp server carrier
+			}
 			say("Creating the tunnel on the exit server (%s, ports %s) ...", in.Carrier, strings.Join(kports, ","))
-			tok, err := s.be.KharejCreate(viaName, in.Name, in.Carrier, strings.Join(kports, ","), in.Domain)
+			tok, err := s.be.KharejCreate(viaName, in.Name, kcar, strings.Join(kports, ","), in.Domain)
 			if err != nil && strings.Contains(err.Error(), "already used on the exit server") {
 				// usually the Kharej half of a tunnel deleted here only
 				return fmt.Errorf("%v. Pick another name, or delete %s on the exit server first (Servers, the exit card, Delete on that row)", err, in.Name)

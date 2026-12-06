@@ -96,7 +96,7 @@ func (fakeBE) KharejCall(via, cmd string, args map[string]any) (map[string]any, 
 	return map[string]any{}, "", nil
 }
 func (fakeBE) KharejCreate(via, n, c, p, d string) (string, error) {
-	fakeCalls = append(fakeCalls, "create "+p)
+	fakeCalls = append(fakeCalls, "create "+c+" "+p)
 	return "wat1:new", nil
 }
 func (fakeBE) KharejKeyRotate(via, n string) (string, string, error) {

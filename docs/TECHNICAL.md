@@ -3875,9 +3875,10 @@ the exit code, or `lost` when it ended without one). `KEY=VALUE` lines in a job'
 results; the page never prints a `TOKEN=` line, it offers a Show button.
 
 - **New tunnel.** "Here only, from a token" runs `wattun iran --token T --map M [--name N] [--test PRESET]
-  [--pick best|bond] --yes`. "On the exit server and here" creates the tunnel on the exit server through a paired tunnel's scepter
+  [--pick best|bond] [--udp-hop N] --yes`. "On the exit server and here" creates the tunnel on the exit server through a paired tunnel's scepter
   channel, then runs the same command with the token exit server returned. The carrier list has auto, every direct
-  carrier (ptcp, spray, gre and ipip included), and "reverse" variants of tcp, tls, wss, ws, grpc, h2, h2c and udp:
+  carrier (`udp-hop`, `ptcp`, `spray`, `gre` and `ipip` included; `udp-hop` creates `udp` on the exit server and
+  sets `udp-hop: 12` on the entry server), and "reverse" variants of tcp, tls, wss, ws, grpc, h2, h2c and udp:
   The exit server then dials this server on a random free port, for paths where the entry server cannot reach the exit server. The panel no longer
   asks fastest-or-bond: the carrier test board lets you switch to any tested carrier or bond the ones you tick
   (`--pick` stays on the CLI). The manager's "New tunnel on the exit server and here" offers auto too (not on a reverse pair).
