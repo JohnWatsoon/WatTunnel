@@ -14,6 +14,7 @@ type Backend interface {
 	// Actions (phase 2). Each is the console's own function; the panel only asks and shows.
 	Unit(name, action string) error // start | stop | restart a tunnel here
 	SetPorts(name string, specs []string) error
+	AllowPorts(name string) error
 	// MovePorts moves mappings from one Iran tunnel to another, opening them on the target's Kharej first (4.0.3).
 	MovePorts(from, to string, specs []string) error
 	SetLimit(name, port, rate, quota, period string) error

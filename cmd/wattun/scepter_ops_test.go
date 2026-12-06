@@ -430,9 +430,21 @@ func TestFileScepterOpsEdit(t *testing.T) {
 	if _, code = o.Edit("e1", wat.ScepterPatch{Set: map[string]string{"no-such-flag": "1"}}); code != wat.CodeBadRequest {
 		t.Fatalf("unknown key edit: %d", code)
 	}
-	// self is refused: the cockpit channel rides this unit
+	// self is refused for restart-requiring edits: the cockpit channel rides this unit
 	if p, code = o.Edit("self", wat.ScepterPatch{Set: map[string]string{"ping-every": "9"}}); code != wat.CodeBadRequest || p["self"] != "self" {
 		t.Fatalf("self edit: %d %v", code, p)
+	}
+	// ports-only edit hot-reloads with zero restart, so it is allowed even on self (4.5.7)
+	os.WriteFile(filepath.Join(o.conf, "self.yml"), []byte("mode: server\ncarrier: tcp\nlisten: \":20111\"\nports:\n  - 443\n"), 0o600)
+	selfRestarts := fu.count("self:restart")
+	if p, code = o.Edit("self", wat.ScepterPatch{Ports: "443,8088,8089"}); code != wat.CodeOK {
+		t.Fatalf("self ports-only edit: %d %v", code, p)
+	}
+	if fu.count("self:restart") != selfRestarts {
+		t.Fatalf("ports-only edit must not restart the unit: got %d restarts", fu.count("self:restart")-selfRestarts)
+	}
+	if got := mustReadExisting(t, filepath.Join(o.conf, "self.yml")); !strings.Contains(got, "8088") || !strings.Contains(got, "8089") {
+		t.Fatalf("self.yml missing new ports:\n%s", got)
 	}
 	// rollback drill: the unit refuses the new config, the old file is restored and brought back up
 	fu.dead["e1"] = true

@@ -444,7 +444,15 @@ func (mgrBackend) Unit(name, action string) error {
 
 func (mgrBackend) SetPorts(name string, specs []string) error {
 	defer dropTunnels()
+	kharejMu.Lock()
+	defer kharejMu.Unlock()
 	return mgr.SetPorts(name, specs)
+}
+
+func (mgrBackend) AllowPorts(name string) error {
+	kharejMu.Lock()
+	defer kharejMu.Unlock()
+	return mgr.AllowMissingOnKharej(name)
 }
 
 func (mgrBackend) SetLimit(name, port, rate, quota, period string) error {

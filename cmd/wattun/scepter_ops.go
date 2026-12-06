@@ -950,9 +950,14 @@ func (o *fileScepterOps) Edit(name string, patch wat.ScepterPatch) (map[string]a
 // applyEdit is the edit flow (validate → backup → apply → restart → verify → rollback). linkVerify upgrades
 // the liveness verify into a link check: every port the patched config would bind is dialed (phase C — a
 // carrier.switch that binds nothing serves nobody), and a failure restores the .bak.
+// A ports-only edit hot-reloads in 3 s with no restart (4.5.7): it never drops the cockpit channel or active
+// user connections, so it is also allowed on the unit that carries the pairing itself (o.self).
 func (o *fileScepterOps) applyEdit(name string, patch wat.ScepterPatch, linkVerify bool) (map[string]any, int) {
-	if p, code := o.refuseSelf(name); code != wat.CodeOK {
-		return p, code
+	portsOnly := len(patch.Set) == 0 && len(patch.Drop) == 0 && patch.Ports != "" && !linkVerify
+	if !portsOnly {
+		if p, code := o.refuseSelf(name); code != wat.CodeOK {
+			return p, code
+		}
 	}
 	if patch.Set == nil && patch.Drop == nil && patch.Ports == "" {
 		return map[string]any{"why": "empty patch"}, wat.CodeBadRequest // the handler checks too; the ops never trust their caller
@@ -998,21 +1003,23 @@ func (o *fileScepterOps) applyEdit(name string, patch wat.ScepterPatch, linkVeri
 	if err := o.writeAtomic(f, newText); err != nil {
 		return map[string]any{"detail": err.Error()}, wat.CodeInternal
 	}
-	if err := o.unit(name, "restart"); err != nil {
-		o.rollback(f, string(old))
-		return map[string]any{"detail": err.Error(), "rolled_back": true}, wat.CodeInternal
-	}
-	if !o.waitActive(name, true) {
-		o.rollback(f, string(old))
-		return map[string]any{"detail": "unit did not come up with the new config", "rolled_back": true}, wat.CodeInternal
-	}
-	if linkVerify {
-		if err := o.checkLink(carrier, binds); err != nil {
+	if !portsOnly {
+		if err := o.unit(name, "restart"); err != nil {
 			o.rollback(f, string(old))
 			return map[string]any{"detail": err.Error(), "rolled_back": true}, wat.CodeInternal
 		}
+		if !o.waitActive(name, true) {
+			o.rollback(f, string(old))
+			return map[string]any{"detail": "unit did not come up with the new config", "rolled_back": true}, wat.CodeInternal
+		}
+		if linkVerify {
+			if err := o.checkLink(carrier, binds); err != nil {
+				o.rollback(f, string(old))
+				return map[string]any{"detail": err.Error(), "rolled_back": true}, wat.CodeInternal
+			}
+		}
+		o.openBindsFW(binds)
 	}
-	o.openBindsFW(binds)
 	p := map[string]any{"name": name}
 	if _, is := patch.Set["carrier"]; is { // the handler turns this into the carrier_switched event
 		p["carrier"] = carrier

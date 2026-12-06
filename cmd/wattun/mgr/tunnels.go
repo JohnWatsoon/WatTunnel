@@ -775,7 +775,15 @@ func editPorts(n string) {
 	if r == "Kharej" {
 		_ = RefreshToken(n) // keep NAME.token in step with the allow list
 	}
-	Ok("Saved · " + p2PortsSummary(n, 60) + " (applies in 3 s, no drop)")
+	synced := ""
+	if r == "Iran" && IsPaired(n) {
+		if err := allowOnKharej(n, pe.Maps); err != nil {
+			Warn("Saved here, but could not update the exit server's allowlist: " + err.Error())
+		} else {
+			synced = " · exit server allowlist synced"
+		}
+	}
+	Ok("Saved · " + p2PortsSummary(n, 60) + synced + " (applies in 3 s, no drop)")
 	if r == "Iran" {
 		var pub []string
 		for _, it := range pe.Maps {

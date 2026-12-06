@@ -377,7 +377,7 @@ function held(v,still,redo){if(!still||!v.matches(':hover'))return false;
   if(!v._pend){v._pend=true;v.addEventListener('mouseleave',()=>{v._pend=false;redo()},{once:true})}return true}
 function renderTunnels(still){
   const v=$('#vTunnels');if(!S.ov)return;
-  const sig=JSON.stringify([S.ov.tunnels.map(t=>[t.name,P.statusOf(t),t.carrier,t.reverse,t.peer,t.ports]),
+  const sig=JSON.stringify([S.ov.tunnels.map(t=>[t.name,P.statusOf(t),P.blockedOf(t.name),t.carrier,t.reverse,t.peer,t.ports]),
     S.ov.tunnels.map(t=>quotaOf(t.name).map(q=>[q.port,Math.round(q.quota_used*100/q.quota_limit),q.exceeded])),(S.ov.watchdog||[]).map(w=>w.hours)]);
   if(still&&v.dataset.sig===sig)return; // nothing on the cards changed; the live numbers update in place
   if(held(v,still,()=>renderTunnels(true)))return;
@@ -402,6 +402,7 @@ function renderTunnels(still){
   ts.forEach((t,i)=>g.appendChild(tile(t,i)));
   v.appendChild(g);if(ts.length)v.appendChild(wd);else $('#parked').appendChild(wd);liveTunnels();loadPorts();
 }
+function chipTarget(p){let s=String(p).trim(),pr='';if(s.endsWith('/udp')){pr='/udp';s=s.slice(0,-4)}else if(s.endsWith('/tcp'))s=s.slice(0,-4);const m=s.split(/→|->|:/);return m[m.length-1].trim()+pr}
 function tile(t,i){
   const [cls,word]=P.statusOf(t);const a=el('article','tile '+cls);a.dataset.name=t.name;a.tabIndex=0;a.style.animationDelay=(0.05+i*0.05)+'s';
   a.setAttribute('aria-label',t.name+', '+word);
@@ -413,7 +414,9 @@ function tile(t,i){
   sv.appendChild(svgEl('path',{'data-k':'area',fill:'url(#'+gid+')'}));sv.appendChild(svgEl('path',{'data-k':'line',fill:'none',stroke:colOf(t.name),'stroke-width':1.6,'vector-effect':'non-scaling-stroke'}));a.appendChild(sv);
   const m=el('div','t-meta');[['latency','rtt'],['loss','loss'],['users','conns']].forEach(([l,k])=>{const d=el('div');d.append(el('span','lab',l),el('span','n',''));d.lastChild.dataset.k=k;m.appendChild(d)});a.appendChild(m);
   const w=el('div','t-wd');w.append(el('span','lab','24 h'),P.sparkCells(t.name));a.appendChild(w);
-  const pr=el('div','t-ports');(t.ports||[]).slice(0,6).forEach(p=>pr.appendChild(el('span','pchip',p)));if((t.ports||[]).length>6)pr.appendChild(el('span','pchip','+'+(t.ports.length-6)));a.appendChild(pr);
+  const blSet=new Set((P.blockedOf(t.name)||'').split(',').filter(Boolean));
+  const ps=t.ports||[];const ord=blSet.size?[...ps.filter(p=>blSet.has(chipTarget(p))),...ps.filter(p=>!blSet.has(chipTarget(p)))]:ps;
+  const pr=el('div','t-ports');ord.slice(0,6).forEach(p=>{const bad=blSet.has(chipTarget(p));const c=el('span','pchip'+(bad?' bad':''),p);if(bad)c.title='Not allowed on the exit server';pr.appendChild(c)});if(ord.length>6)pr.appendChild(el('span','pchip','+'+(ord.length-6)));a.appendChild(pr);
   quotaOf(t.name).slice(0,2).forEach(q=>a.appendChild(quotaBar(q)));
   a.addEventListener('click',()=>P.openDrawer(t.name));a.addEventListener('keydown',e=>{if(e.key==='Enter')P.openDrawer(t.name)});
   return a;
@@ -654,7 +657,9 @@ P.onDrawer=async(name,t)=>{
     ir&&!au&&row('Test carriers','The exit server opens every carrier for a test; the best replaces '+(t.carrier||'this one'),()=>retest(name)),
     ir&&!t.reverse&&t.paired&&row('Add a reverse leg','The exit server also dials in here, so the tunnel keeps going when one direction is blocked',()=>addRevLeg(name,t))]);
   if(/\+/.test(t.carrier||''))bondBlock(a,name);
-  grp('Ports',[row('Ports','Public ports here and their targets on the exit server',()=>editPorts(name,t)),
+  const bl=P.blockedOf(name);
+  grp('Ports',[bl&&row('Allow on exit server','Exit server blocks '+bl+' · allow with no restart',()=>act('tunnels/'+enc(name)+'/allow-ports').then(r=>{if(r){toast(r.note||'Allowed on exit server');P.loadOverview()}}),'bad'),
+    row('Ports','Public ports here and their targets on the exit server',()=>editPorts(name,t)),
     ir&&row('Move ports','Hand ports over to another entry tunnel',()=>movePorts(name,t))]);
   grp('Tunnel',[row('Rename','Give it another name on this server',()=>act('tunnels/'+enc(name)+'/rename',{title:'Rename '+name,fields:[{k:'name',label:'New name',value:name}],confirm:'The tunnel restarts under the new name; open connections drop for a few seconds. Its exit side keeps its own name.',ok:'Rename'}).then(r=>{if(r)P.closeDrawer()})),
     row('Show token','The token exit server made for this tunnel',()=>showToken(name)),

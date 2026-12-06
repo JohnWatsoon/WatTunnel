@@ -294,3 +294,18 @@ func TestGeoRefreshTracksExitServersAndNotifies(t *testing.T) {
 		t.Fatal("geoRefresh must bump ovSeq when a location resolves")
 	}
 }
+
+func TestApiAllowPorts(t *testing.T) {
+	fakeCalls = nil
+	s, _ := newTestServer(t, "")
+	ck := signIn(t, s, "")
+	if w := do(s, "POST", api+"tunnels/t1/allow-ports", `{}`, xr, ck); w.Code != 200 {
+		t.Fatalf("allow-ports: %d %s", w.Code, w.Body)
+	}
+	if !slices.Contains(fakeCalls, "allow-ports t1") {
+		t.Fatalf("fakeCalls = %v, want allow-ports t1", fakeCalls)
+	}
+	if w := do(s, "POST", api+"tunnels/missing/allow-ports", `{}`, xr, ck); w.Code != 404 {
+		t.Fatalf("missing tunnel: %d %s", w.Code, w.Body)
+	}
+}

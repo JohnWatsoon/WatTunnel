@@ -65,6 +65,7 @@ var routes = []route{
 	{"POST", "tunnels/*/restart", tierManage, 0, (*Server).apiUnit},
 	{"POST", "bulk", tierManage, 0, (*Server).apiBulk},
 	{"PUT", "tunnels/*/ports", tierManage, 0, (*Server).apiPorts},
+	{"POST", "tunnels/*/allow-ports", tierManage, 0, (*Server).apiAllowPorts},
 	{"PUT", "tunnels/*/limit", tierManage, 0, (*Server).apiLimit},
 	{"POST", "tunnels/*/speedtest", tierManage, 0, (*Server).apiSpeedTest},
 	{"POST", "tunnels/*/retest", tierManage, 0, (*Server).apiRetest},

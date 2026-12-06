@@ -169,7 +169,23 @@ func (s *Server) apiPorts(c *call) {
 		c.fail(http.StatusBadRequest, err.Error())
 		return
 	}
-	c.ok(map[string]any{"ok": true, "note": "Saved. The tunnel picks the new ports up within a few seconds, no restart."})
+	s.refreshKharej()
+	c.ok(map[string]any{"ok": true, "note": "Saved. Both servers pick the new ports up within a few seconds, no restart."})
+}
+
+func (s *Server) apiAllowPorts(c *call) {
+	if _, ok := s.tunnel(c.arg[0]); !ok {
+		c.fail(http.StatusNotFound, "no such tunnel")
+		return
+	}
+	err := s.be.AllowPorts(c.arg[0])
+	s.audit(c, "allow ports", c.arg[0], errText(err))
+	if err != nil {
+		c.fail(http.StatusBadRequest, err.Error())
+		return
+	}
+	s.refreshKharej()
+	c.ok(map[string]any{"ok": true, "note": "Allowed on the exit server. Applies in a few seconds, no restart."})
 }
 
 func (s *Server) apiLimit(c *call) {

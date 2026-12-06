@@ -65,6 +65,14 @@ func MovePorts(from, to string, specs []string) error {
 	return nil
 }
 
+// AllowMissingOnKharej adds any target ports of paired entry tunnel N that its exit side does not yet allow (4.5.7).
+func AllowMissingOnKharej(n string) error {
+	if !cfgFileExists(n) || Role(n) != "Iran" {
+		return fmt.Errorf("only entry tunnels have ports to allow on an exit server")
+	}
+	return allowOnKharej(n, YmlMaps(n))
+}
+
 // allowOnKharej makes sure Kharej's side of tunnel N allows the target ports of MAPS.
 func allowOnKharej(n string, maps []string) error {
 	cur, paired, twin := "", IsPaired(n), n
@@ -112,7 +120,11 @@ func allowOnKharej(n string, maps []string) error {
 	if !paired {
 		return fmt.Errorf("The exit server's side of %s does not allow port %s; add it there first (the exit console: the tunnel's ports)", n, strings.Join(add, ", "))
 	}
-	_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin, "ports": strings.Join(append([]string{cur}, add...), ",")})
+	next := strings.Join(add, ",")
+	if c := strings.Trim(cur, ", "); c != "" {
+		next = c + "," + next
+	}
+	_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin, "ports": next})
 	if err != nil {
 		return err
 	}

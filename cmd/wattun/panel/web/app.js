@@ -408,7 +408,7 @@ function render(){
 function heads(down,lossy){
   const h=$('#hAct');if(!h)return;const P=window.PANEL;const enc=encodeURIComponent;const w=[];
   const d=down.find(t=>t.enabled||t.active),l=lossy[0];
-  if(l)w.push(['sec',statusOf(l)[1]==='Ports refused'?'Open '+l.name:'Why is '+l.name+' slow?',()=>openDrawer(l.name)]);
+  if(l)w.push(['sec',statusOf(l)[1]==='Ports refused'?'Allow '+l.name+' ports':'Why is '+l.name+' slow?',statusOf(l)[1]==='Ports refused'?()=>P.act('tunnels/'+enc(l.name)+'/allow-ports').then(r=>{if(r){P.toast(r.note||'Allowed on exit server');loadOverview()}}):()=>openDrawer(l.name)]);
   if(d)w.push(['pri',(d.active?'Restart ':'Start ')+d.name,()=>P.act('tunnels/'+enc(d.name)+'/'+(d.active?'restart':'start')).then(r=>{if(r){P.toast(d.name+': done');loadOverview()}})]);
   if(!w.length){const st=$('#stBtn');if(st&&st.dataset.name)w.push(['sec','Speed test',()=>st.click()])}
   if(w.length<2&&P.newTunnel)w.push([w.some(x=>x[0]==='pri')?'sec':'pri','New tunnel',()=>P.newTunnel()]);
@@ -899,7 +899,7 @@ function dust(n){
       x.globalAlpha=a*.85;x.fillRect(p.x+p.vx*k/16,p.y+p.vy*k/16-k*k/90000,p.s,p.s)}
     if(t>220&&n.isConnected)n.remove();
     if(live&&t<1600)requestAnimationFrame(f);else cv.remove()})(t0)}
-window.PANEL={kReconn,dust,api,el,$,S,busy,ico,dm,dd,DM_KINDS,newer,placeInd,flaps,render,loadOverview,fmtBytes,fmtDur,fmtRate,mb,portRuns,openDrawer,closeDrawer,VIEWS,setView,statusOf,sparkCells,gaugeArc:null};
+window.PANEL={kReconn,blockedOf,dust,api,el,$,S,busy,ico,dm,dd,DM_KINDS,newer,placeInd,flaps,render,loadOverview,fmtBytes,fmtDur,fmtRate,mb,portRuns,openDrawer,closeDrawer,VIEWS,setView,statusOf,sparkCells,gaugeArc:null};
 
 /* ---------- boot ---------- */
 markDots();

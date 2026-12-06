@@ -79,6 +79,10 @@ func (fakeBE) SetPorts(n string, p []string) error {
 	fakeCalls = append(fakeCalls, "ports "+n)
 	return nil
 }
+func (fakeBE) AllowPorts(n string) error {
+	fakeCalls = append(fakeCalls, "allow-ports "+n)
+	return nil
+}
 func (fakeBE) SetLimit(n, p, r, q, pd string) error {
 	fakeCalls = append(fakeCalls, "limit "+n)
 	return nil
