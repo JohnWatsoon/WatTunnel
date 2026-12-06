@@ -257,10 +257,7 @@ func (s *Session) onFec(r *reader, now time.Time, src net.Addr) bool {
 	}
 	rec = rec[:lens[miss]]
 	pn := pns[miss]
-	if !s.rxAny || pn > s.rxLargest {
-		s.rxLargest, s.rxAny, s.rxAt = pn, true, now
-	}
-	s.rxRing[pn%s.replayWin] = pn + 1
+	s.rxMark(pn, now)
 	s.rxRanges.add(pn, pn+1)
 	s.rxRanges.trim(s.rxKeep)
 	s.fecKeep(pn, rec, now)

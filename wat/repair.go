@@ -638,10 +638,7 @@ func (s *Session) repairSolve(now time.Time, src net.Addr) bool {
 	for c := 0; c < e; c++ {
 		rec := append([]byte(nil), rows[piv[c]].b[:hlen[c]]...)
 		pn := holes[c]
-		if !s.rxAny || pn > s.rxLargest {
-			s.rxLargest, s.rxAny, s.rxAt = pn, true, now
-		}
-		s.rxRing[pn%s.replayWin] = pn + 1
+		s.rxMark(pn, now)
 		s.rxRanges.add(pn, pn+1)
 		s.rxRanges.trim(s.rxKeep)
 		s.repairKeep(pn, rec)

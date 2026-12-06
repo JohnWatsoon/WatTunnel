@@ -317,10 +317,7 @@ func BenchmarkRepairCodec(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		pn := uint64(i)
 		tx.repairNoteSent(pn, p)
-		rx.rxRing[pn%rx.replayWin] = pn + 1
-		if !rx.rxAny || pn > rx.rxLargest {
-			rx.rxLargest, rx.rxAny, rx.rxAt = pn, true, time.Now()
-		}
+		rx.rxMark(pn, time.Now())
 		rx.rxRanges.add(pn, pn+1)
 		rx.repairKeep(pn, p)
 		if i%16 == 15 {

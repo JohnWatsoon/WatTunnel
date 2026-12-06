@@ -233,8 +233,8 @@ func TestServerIgnoresReflections(t *testing.T) {
 // blocking send then wedges the server's only receive loop for good (field: every speed test after the first failed,
 // audit 2026-10-27).
 func TestGetBufNeverBlocks(t *testing.T) {
-	srv := &Server{free: make(chan []byte, 1)}
-	srv.free <- make([]byte, 16)
+	srv := &Server{}
+	srv.putBuf(make([]byte, 16))
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ { // readers take the tiny buffer and find it too small

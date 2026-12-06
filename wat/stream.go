@@ -33,7 +33,7 @@ type Stream struct {
 	id  uint64
 	pin int // direct pool: the stream's connection slot, handed out round-robin (Session.pinNext)
 
-	rc, wc *sync.Cond // readers / writers wait on these (both guarded by s.mu)
+	rc, wc sync.Cond // readers / writers wait on these (both guarded by s.mu)
 
 	// send side
 	snd       sndQueue // unacknowledged data; its first byte is stream offset sbase
@@ -78,8 +78,8 @@ type Stream struct {
 
 func (s *Session) newStream(id uint64) *Stream {
 	st := &Stream{s: s, id: id, peerMax: streamWindow, advMax: streamWindow, win: streamWindow}
-	st.rc = sync.NewCond(&s.mu)
-	st.wc = sync.NewCond(&s.mu)
+	st.rc.L = &s.mu
+	st.wc.L = &s.mu
 	st.pin = s.pinNext
 	s.pinNext = (s.pinNext + 1) % (1 << 20)
 	s.streams[id] = st
@@ -285,6 +285,65 @@ func (st *Stream) Read(b []byte) (int, error) {
 	}
 	st.maybeFinish()
 	return n, nil
+}
+
+// WriteTo implements io.WriterTo: writes received stream bytes directly from rdQueue's pooled chunks
+// without holding a copy buffer while blocked or copying through an intermediate slice.
+func (st *Stream) WriteTo(w io.Writer) (int64, error) {
+	s := st.s
+	var total int64
+	for {
+		s.mu.Lock()
+		for st.ready.n == 0 && !st.eof && st.err == nil {
+			st.rc.Wait()
+		}
+		if st.ready.n == 0 {
+			err := st.err
+			if err == nil {
+				st.maybeFinish()
+			}
+			s.mu.Unlock()
+			return total, err
+		}
+		chunk, start, end := st.ready.popChunk()
+		s.mu.Unlock()
+
+		data := chunk[start:end]
+		wn, werr := w.Write(data)
+		putChunk(chunk)
+		total += int64(wn)
+
+		s.mu.Lock()
+		// Release the entire detached chunk from rxHeld (dropRxBuffers only counts what remains in st.ready).
+		st.releaseRx(len(data))
+		if werr != nil {
+			s.mu.Unlock()
+			return total, werr
+		}
+		if wn < len(data) {
+			s.mu.Unlock()
+			return total, io.ErrShortWrite
+		}
+		st.consumed += uint64(wn)
+		now := time.Now()
+		st.tuneWindow(now)
+		st.tuneSlow(now)
+		lim := st.win
+		if st.slowWin > 0 {
+			lim = st.slowWin
+		}
+		if !st.dead && st.consumed+lim > st.advMax && st.consumed+lim-st.advMax >= lim/4 {
+			st.advMax = st.consumed + lim
+			f := make([]byte, 0, 24)
+			f = append(f, frWindow)
+			f = appendUv(f, st.id)
+			f = appendUv(f, st.advMax)
+			s.ctrl = append(s.ctrl, f)
+			s.kick()
+		}
+		st.maybeFinish()
+		s.mu.Unlock()
+	}
 }
 
 // Reset aborts the stream in both directions.
@@ -542,7 +601,8 @@ func (st *Stream) insert(off uint64, data []byte) {
 		if i < len(st.segs) && st.segs[i].off < off+limit {
 			limit = st.segs[i].off - off
 		}
-		cp := append([]byte(nil), data[:limit]...)
+		cp := getPkt(int(limit))
+		copy(cp, data[:limit])
 		st.holdRx(len(cp))
 		// Fast append: arrivals behind a hole usually ascend (retransmit stream order), so appending
 		// skips the O(n) shift-insert that dominated the out-of-order path at a 4 MB window (audit
@@ -559,6 +619,7 @@ func (st *Stream) insert(off uint64, data []byte) {
 	for len(st.segs) > 0 && st.segs[0].off == st.rnext {
 		st.appendReady(st.segs[0].data)
 		st.rnext += uint64(len(st.segs[0].data))
+		putPkt(st.segs[0].data)
 		st.segs[0].data = nil
 		st.segs = st.segs[1:]
 	}
@@ -596,35 +657,57 @@ func (st *Stream) dropRxBuffers() {
 	n := st.ready.n
 	for _, sg := range st.segs {
 		n += len(sg.data)
+		putPkt(sg.data)
 	}
 	rxHeld.Add(-int64(n))
 	st.ready.reset()
 	st.segs = nil
 }
 
-// rdQueue holds received in-order bytes as a queue of pooled 64 KB chunks (2.5.1). It was one contiguous slice that
-// was dropped after each drain and re-grown by doubling, with the unread bytes moved to the front whenever the end
-// was reached: on the Iran end of a download those copies, the zeroing of the new arrays and the GC behind them were
-// ~25 % of the tunnel's CPU (field profile 2026-10-16, 16 streams). Now each byte is copied once in and once out, no
-// array grows, and a drained or idle stream holds no memory.
+// rdQueue holds received in-order bytes as a queue of pooled chunks (2.5.1). A stream starting with a small burst
+// (<= rdSmallChunk) takes a 4 KB chunk so hundreds of interactive streams do not pin 64 KB each; any larger write
+// or subsequent chunk uses 64 KB. Drained or idle streams hold no memory.
 type rdQueue struct {
-	ch []*[rdChunk]byte
+	ch [][]byte
 	r  int // read offset in ch[0]
 	w  int // write offset in the last chunk
 	n  int // unread bytes
 }
 
-const rdChunk = 64 << 10
+const (
+	rdSmallChunk = 4 << 10
+	rdChunk      = 64 << 10
+)
 
-var rdPool = sync.Pool{New: func() any { return new([rdChunk]byte) }}
+var (
+	rdSmallPool = sync.Pool{New: func() any { return new([rdSmallChunk]byte) }}
+	rdPool      = sync.Pool{New: func() any { return new([rdChunk]byte) }}
+)
+
+func getChunk(small bool) []byte {
+	if small {
+		return rdSmallPool.Get().(*[rdSmallChunk]byte)[:]
+	}
+	return rdPool.Get().(*[rdChunk]byte)[:]
+}
+
+func putChunk(c []byte) {
+	switch cap(c) {
+	case rdSmallChunk:
+		rdSmallPool.Put((*[rdSmallChunk]byte)(c[:rdSmallChunk]))
+	case rdChunk:
+		rdPool.Put((*[rdChunk]byte)(c[:rdChunk]))
+	}
+}
 
 func (q *rdQueue) write(p []byte) {
 	for len(p) > 0 {
-		if len(q.ch) == 0 || q.w == rdChunk {
-			q.ch = append(q.ch, rdPool.Get().(*[rdChunk]byte))
+		if len(q.ch) == 0 || q.w == len(q.ch[len(q.ch)-1]) {
+			q.ch = append(q.ch, getChunk(len(q.ch) == 0 && len(p) <= rdSmallChunk))
 			q.w = 0
 		}
-		c := copy(q.ch[len(q.ch)-1][q.w:], p)
+		last := q.ch[len(q.ch)-1]
+		c := copy(last[q.w:], p)
 		q.w += c
 		q.n += c
 		p = p[c:]
@@ -634,7 +717,7 @@ func (q *rdQueue) write(p []byte) {
 func (q *rdQueue) read(b []byte) int {
 	t := 0
 	for t < len(b) && q.n > 0 {
-		end := rdChunk
+		end := len(q.ch[0])
 		if len(q.ch) == 1 {
 			end = q.w
 		}
@@ -647,7 +730,7 @@ func (q *rdQueue) read(b []byte) int {
 				q.reset()
 				break
 			}
-			rdPool.Put(q.ch[0])
+			putChunk(q.ch[0])
 			q.ch[0] = nil
 			q.ch = q.ch[1:]
 			q.r = 0
@@ -656,10 +739,29 @@ func (q *rdQueue) read(b []byte) int {
 	return t
 }
 
+// popChunk detaches the front chunk and returns it with its unread byte range [start, end). Caller must putChunk(chunk).
+func (q *rdQueue) popChunk() (chunk []byte, start, end int) {
+	chunk = q.ch[0]
+	start = q.r
+	end = len(chunk)
+	if len(q.ch) == 1 {
+		end = q.w
+		q.ch[0] = nil
+		q.ch = q.ch[:0]
+		q.r, q.w, q.n = 0, 0, 0
+		return chunk, start, end
+	}
+	q.ch[0] = nil
+	q.ch = q.ch[1:]
+	q.r = 0
+	q.n -= end - start
+	return chunk, start, end
+}
+
 func (q *rdQueue) reset() {
 	for _, c := range q.ch {
 		if c != nil {
-			rdPool.Put(c)
+			putChunk(c)
 		}
 	}
 	clear(q.ch)
@@ -686,25 +788,26 @@ func (st *Stream) cool(now time.Time) float64 {
 // bulky: the stream sent prioBytes or more recently (it goes to the fair-queued bulk class, not the interactive one).
 func (st *Stream) bulky(now time.Time) bool { return st.cool(now) >= prioBytes }
 
-// sndQueue holds a stream's unacknowledged bytes as pooled 64 KB chunks (3.2.0), like rdQueue on the receive side.
-// It was one contiguous slice grown by doubling to twice the send cap and moved to the front as acks freed it: 28 %
-// of the sending end's CPU in memmove and 7 % zeroing new arrays (2 Gbit/s field profile 2026-11-03), and 2x the
-// window per stream held in memory plus the garbage of every array it outgrew.
+// sndQueue holds a stream's unacknowledged bytes as pooled chunks (3.2.0): a 4 KB first chunk for small bursts so
+// hundreds of interactive streams do not pin 64 KB each, and 64 KB chunks for bulk transfers. Only ch[0] may be
+// rdSmallChunk; every subsequent chunk is rdChunk, keeping appendRange O(1).
 type sndQueue struct {
-	ch []*[rdChunk]byte
+	ch [][]byte
 	r  int // offset of the first held byte in ch[0]
+	w  int // write offset in the last chunk
 	n  int // bytes held
 }
 
 func (q *sndQueue) write(p []byte) {
 	sndHeld.Add(int64(len(p)))
 	for len(p) > 0 {
-		e := q.r + q.n
-		i, o := e/rdChunk, e%rdChunk
-		if i == len(q.ch) {
-			q.ch = append(q.ch, rdPool.Get().(*[rdChunk]byte))
+		if len(q.ch) == 0 || q.w == len(q.ch[len(q.ch)-1]) {
+			q.ch = append(q.ch, getChunk(len(q.ch) == 0 && len(p) <= rdSmallChunk))
+			q.w = 0
 		}
-		c := copy(q.ch[i][o:], p)
+		last := q.ch[len(q.ch)-1]
+		c := copy(last[q.w:], p)
+		q.w += c
 		q.n += c
 		p = p[c:]
 	}
@@ -719,21 +822,29 @@ func (q *sndQueue) drop(k int) {
 		q.release()
 		return
 	}
-	for q.r >= rdChunk {
-		rdPool.Put(q.ch[0])
+	for q.r >= len(q.ch[0]) {
+		q.r -= len(q.ch[0])
+		putChunk(q.ch[0])
 		q.ch[0] = nil
 		q.ch = q.ch[1:]
-		q.r -= rdChunk
 	}
 }
 
 // appendRange appends k held bytes starting off bytes after the first one.
 func (q *sndQueue) appendRange(p []byte, off, k int) []byte {
 	pos := q.r + off
+	c0 := len(q.ch[0])
 	for k > 0 {
-		i, o := pos/rdChunk, pos%rdChunk
-		c := min(k, rdChunk-o)
-		p = append(p, q.ch[i][o:o+c]...)
+		var chunk []byte
+		var o int
+		if pos < c0 {
+			chunk, o = q.ch[0], pos
+		} else {
+			rem := pos - c0
+			chunk, o = q.ch[1+rem/rdChunk], rem%rdChunk
+		}
+		c := min(k, len(chunk)-o)
+		p = append(p, chunk[o:o+c]...)
 		pos += c
 		k -= c
 	}
@@ -748,7 +859,7 @@ func (q *sndQueue) reset() {
 func (q *sndQueue) release() {
 	for _, c := range q.ch {
 		if c != nil {
-			rdPool.Put(c)
+			putChunk(c)
 		}
 	}
 	clear(q.ch)

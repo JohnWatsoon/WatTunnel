@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"strings"
@@ -36,11 +37,17 @@ type wsConn struct {
 	key    [4]byte
 	kpos   int
 	once   sync.Once
-	wbuf   []byte // frame assembly buffer, reused under wmu (one alloc per connection, not per frame)
+	rng    *mrand.ChaCha8 // client masking key CSPRNG, seeded once from crypto/rand (guarded by wmu)
 }
 
 func newWSConn(c net.Conn, br *bufio.Reader, client bool) *wsConn {
-	return &wsConn{Conn: c, br: br, client: client}
+	w := &wsConn{Conn: c, br: br, client: client}
+	if client {
+		var seed [32]byte
+		_, _ = crand.Read(seed[:])
+		w.rng = mrand.NewChaCha8(seed)
+	}
+	return w
 }
 
 // wsMask XORs b with the masking key, starting at key position pos (RFC 6455 5.3), eight bytes at a time.
@@ -56,6 +63,22 @@ func wsMask(b []byte, key [4]byte, pos int) {
 	}
 	for ; i < len(b); i++ {
 		b[i] ^= k8[i&7]
+	}
+}
+
+// wsMaskCopy copies src into dst while XORing with the 4-byte masking key in a single 8-byte-wide pass,
+// cutting memory traffic in half compared to copy() followed by wsMask().
+func wsMaskCopy(dst, src []byte, key [4]byte) {
+	var k8 [8]byte
+	copy(k8[:4], key[:])
+	copy(k8[4:], key[:])
+	kw := binary.LittleEndian.Uint64(k8[:])
+	i := 0
+	for ; i+8 <= len(src); i += 8 {
+		binary.LittleEndian.PutUint64(dst[i:], binary.LittleEndian.Uint64(src[i:])^kw)
+	}
+	for ; i < len(src); i++ {
+		dst[i] = src[i] ^ key[i&3]
 	}
 }
 
@@ -81,29 +104,51 @@ func (w *wsConn) writeFrameLocked(op byte, p []byte) error {
 		binary.BigEndian.PutUint64(hdr[2:], uint64(l))
 		n = 10
 	}
-	need := n + 4 + len(p)
-	if cap(w.wbuf) < need {
-		w.wbuf = make([]byte, need)
+	// Unmasked server frame over plain TCP: writev directly without copying the payload or touching a staging buffer.
+	if !w.client {
+		if tc, isTCP := w.Conn.(*net.TCPConn); isTCP {
+			return writeWSTCP(tc, hdr[:n], p)
+		}
 	}
-	buf := w.wbuf[:need]
+	need := n + len(p)
+	if w.client {
+		need += 4
+	}
+	var pooled *[rdChunk]byte
+	var buf []byte
+	if need <= rdChunk {
+		pooled = rdPool.Get().(*[rdChunk]byte)
+		buf = pooled[:need]
+	} else {
+		buf = make([]byte, need)
+	}
 	copy(buf, hdr[:n])
 	body := buf[n:]
 	if w.client {
 		buf[1] |= 0x80
 		var k [4]byte
-		crand.Read(k[:])
+		if w.rng != nil {
+			binary.LittleEndian.PutUint32(k[:], uint32(w.rng.Uint64()))
+		} else {
+			_, _ = crand.Read(k[:])
+		}
 		copy(body, k[:])
-		body = body[4:]
-		copy(body, p)
-		wsMask(body[:len(p)], k, 0)
+		wsMaskCopy(body[4:4+len(p)], p, k)
 	} else {
 		copy(body, p)
-		buf = buf[:n+len(p)]
 	}
 	_, err := w.Conn.Write(buf)
-	if cap(w.wbuf) > 256<<10 { // an unusually large frame: do not keep its buffer
-		w.wbuf = nil
+	if pooled != nil {
+		rdPool.Put(pooled)
 	}
+	return err
+}
+
+func writeWSTCP(tc *net.TCPConn, hdr, p []byte) error {
+	var h [14]byte
+	n := copy(h[:], hdr)
+	bufs := net.Buffers{h[:n], p}
+	_, err := bufs.WriteTo(tc)
 	return err
 }
 

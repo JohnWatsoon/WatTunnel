@@ -48,6 +48,7 @@ type BondIO struct {
 	once   sync.Once
 	prober atomic.Value // func(int)
 	prev   []byte
+	copier bool // true when every child PacketIO copies on Send
 
 	// Bifrost NAT knock (found live 2026-11-19): the ":down" legs this client must knock for, when the next
 	// knock is due on each (tickLoop-owned) and how many knocks went out. Knocked unconditionally at the
@@ -64,8 +65,11 @@ func NewBondIO(kids []PacketIO, opt BondOptions) (*BondIO, error) {
 	names := make([]string, len(kids))
 	lanes := make([]int, len(kids))
 	b := &BondIO{kids: kids, lanes: lanes, laneRR: make([]atomic.Uint32, len(kids)),
-		in: make(chan bondPkt, bondRecvQueue), done: make(chan struct{})}
+		in: make(chan bondPkt, bondRecvQueue), done: make(chan struct{}), copier: true}
 	for i, k := range kids {
+		if !copies(k) {
+			b.copier = false
+		}
 		names[i] = "carrier" + string(rune('0'+i%10))
 		if i < len(opt.Names) && opt.Names[i] != "" {
 			names[i] = opt.Names[i]
@@ -244,6 +248,7 @@ func (b *BondIO) Close() error {
 	return nil
 }
 
+func (b *BondIO) CopiesOnSend() bool                       { return b.copier }
 func (b *BondIO) Profile() Profile                         { return b.prof }
 func (b *BondIO) NumPaths() int                            { return len(b.kids) }
 func (b *BondIO) PathProfile(i int) Profile                { return b.profs[i] }
@@ -347,16 +352,24 @@ type multiPkt struct {
 // MultiRaw is the server RawIO over several RawIOs (one per carrier). The Server detects it and gives every
 // client session a path scheduler over the carriers that client has been heard on.
 type MultiRaw struct {
-	raws  []RawIO
-	names []string
-	in    chan multiPkt
-	done  chan struct{}
-	once  sync.Once
-	prev  []byte
+	raws   []RawIO
+	names  []string
+	in     chan multiPkt
+	done   chan struct{}
+	once   sync.Once
+	prev   []byte
+	copier bool // true when every child RawIO copies on SendTo
 }
 
 func NewMultiRaw(names []string, raws []RawIO) *MultiRaw {
-	m := &MultiRaw{raws: raws, names: names, in: make(chan multiPkt, bondRecvQueue), done: make(chan struct{})}
+	copier := len(raws) > 0
+	for _, r := range raws {
+		if !copies(r) {
+			copier = false
+			break
+		}
+	}
+	m := &MultiRaw{raws: raws, names: names, in: make(chan multiPkt, bondRecvQueue), done: make(chan struct{}), copier: copier}
 	for len(m.names) < len(raws) {
 		m.names = append(m.names, "carrier")
 	}
@@ -431,6 +444,8 @@ func (m *MultiRaw) Close() error {
 	})
 	return nil
 }
+
+func (m *MultiRaw) CopiesOnSend() bool { return m.copier }
 
 func (m *MultiRaw) Profile() Profile {
 	ps := make([]Profile, len(m.raws))

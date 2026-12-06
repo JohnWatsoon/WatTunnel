@@ -307,6 +307,9 @@ func newHTTPPoolServer(addr string, o HTTPServerOptions, mk func(*httpListener) 
 	if err != nil {
 		return nil, err
 	}
+	// Tune every accepted TCP socket before http.Server / TLS wraps it: h2/h2c/grpc hide the underlying TCPConn from
+	// rawTCP(c), so without this they ran kernel CUBIC with no TCP_NOTSENT_LOWAT or TCP_USER_TIMEOUT.
+	ln = tunedListener{ln}
 	l := &httpListener{ch: make(chan net.Conn, 64), done: make(chan struct{}), addr: ln.Addr(), decoy: decoy}
 	var protos http.Protocols
 	protos.SetHTTP1(true)
@@ -315,7 +318,7 @@ func newHTTPPoolServer(addr string, o HTTPServerOptions, mk func(*httpListener) 
 	l.srv = &http.Server{Handler: mk(l), ReadHeaderTimeout: 10 * time.Second, Protocols: &protos,
 		// Go's default 1 MB receive window per stream caps one h2 pool conn at ~11 MB/s on a 90 ms path (field 2026-10-27:
 		// forward h2/grpc upload 19-24 MB/s, reverse download 32, against 37-49 for tcp/tls/ws).
-		HTTP2:    &http.HTTP2Config{MaxReceiveBufferPerStream: 8 << 20, MaxReceiveBufferPerConnection: 32 << 20},
+		HTTP2:    &http.HTTP2Config{MaxReadFrameSize: 1 << 20, MaxReceiveBufferPerStream: 8 << 20, MaxReceiveBufferPerConnection: 32 << 20},
 		ErrorLog: log.New(io.Discard, "", 0)}
 	var serve func() error
 	if o.Secure {
@@ -338,6 +341,17 @@ func newHTTPPoolServer(addr string, o HTTPServerOptions, mk func(*httpListener) 
 	ps := newPoolServer(l)
 	ps.noDirect = true
 	return ps, nil
+}
+
+// tunedListener applies tunePoolSocket to every accepted TCP connection before HTTP/TLS wrapping.
+type tunedListener struct{ net.Listener }
+
+func (l tunedListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil {
+		tunePoolSocket(c)
+	}
+	return c, err
 }
 
 // ---------------------------------------------------------------- h2 / grpc stream
@@ -457,13 +471,17 @@ func newH2Client(peer string, conns int, o HTTPClientOptions, grpc bool) (*TCPPo
 		if eng != nil && eng.useUTLS() {
 			// utls connections are not *tls.Conn, which net/http needs to see to speak h2 over them; the x/net
 			// HTTP/2 transport has no such limit. The engine has already insisted on ALPN h2.
-			tr := &http2.Transport{DialTLSContext: func(ctx context.Context, _, a string, _ *tls.Config) (net.Conn, error) {
-				c, err := eng.dial(ctx, a)
-				if err == nil {
-					tcpConn.Store(&c)
-				}
-				return c, err
-			}}
+			tr := &http2.Transport{
+				MaxReadFrameSize: 1 << 20,
+				DialTLSContext: func(ctx context.Context, _, a string, _ *tls.Config) (net.Conn, error) {
+					c, err := eng.dial(ctx, a)
+					if err == nil {
+						tunePoolSocket(c)
+						tcpConn.Store(&c)
+					}
+					return c, err
+				},
+			}
 			rt, closeTr = tr, func() {
 				tr.CloseIdleConnections()
 				if cp := tcpConn.Load(); cp != nil {
@@ -476,11 +494,13 @@ func newH2Client(peer string, conns int, o HTTPClientOptions, grpc bool) (*TCPPo
 			protos.SetUnencryptedHTTP2(!o.Secure)
 			dialer := &net.Dialer{Timeout: 5 * time.Second, LocalAddr: o.TLS.LocalAddr}
 			tr := &http.Transport{Protocols: &protos, DisableKeepAlives: true, ForceAttemptHTTP2: true,
+				HTTP2: &http.HTTP2Config{MaxReadFrameSize: 1 << 20, MaxReceiveBufferPerStream: 8 << 20, MaxReceiveBufferPerConnection: 32 << 20},
 				DialContext: func(ctx context.Context, netw, a string) (net.Conn, error) {
 					c, err := dialer.DialContext(ctx, netw, a)
 					if err != nil {
 						return nil, err
 					}
+					tunePoolSocket(c)
 					if o.DialHook != nil {
 						c, err = o.DialHook(c)
 					}
@@ -493,6 +513,7 @@ func newH2Client(peer string, conns int, o HTTPClientOptions, grpc bool) (*TCPPo
 				tr.DialTLSContext = func(ctx context.Context, _, a string) (net.Conn, error) {
 					c, err := eng.dial(ctx, a)
 					if err == nil {
+						tunePoolSocket(c)
 						tcpConn.Store(&c)
 					}
 					return c, err
@@ -644,14 +665,14 @@ var grpcWriteMsg = func() int {
 }()
 
 // grpcConn wraps a net.Conn so Write emits gRPC messages (flag 0, uint32 length, protobuf field 1 = the bytes, as
-// Xray's gun Hunk) and Read unwraps them.
+// Xray's gun Hunk) and Read unwraps them. Staging buffers are borrowed from rdPool so idle connections retain zero
+// scratch memory.
 type grpcConn struct {
 	net.Conn
 	br   *bufio.Reader
 	rem  []byte
+	rchk *[rdChunk]byte // pooled backing array of rem when rem came from rdPool; returned as soon as rem drains
 	mu   sync.Mutex
-	wbuf []byte // message assembly, reused under mu
-	rbuf []byte // message receive buffer, reused once rem is consumed (Read is never called concurrently)
 }
 
 func newGRPCConn(c net.Conn) *grpcConn {
@@ -665,16 +686,26 @@ func (g *grpcConn) Write(p []byte) (int, error) {
 		var vb [binary.MaxVarintLen32]byte
 		vl := binary.PutUvarint(vb[:], uint64(n))
 		pb := 1 + vl + n
-		g.mu.Lock()
-		buf := g.wbuf[:0]
+		need := 5 + pb
+		var pooled *[rdChunk]byte
+		var buf []byte
+		if need <= rdChunk {
+			pooled = rdPool.Get().(*[rdChunk]byte)
+			buf = pooled[:0]
+		} else {
+			buf = make([]byte, 0, need)
+		}
 		buf = append(buf, 0)
 		buf = binary.BigEndian.AppendUint32(buf, uint32(pb))
 		buf = append(buf, 0x0a)
 		buf = append(buf, vb[:vl]...)
 		buf = append(buf, p[:n]...)
-		g.wbuf = buf[:0]
+		g.mu.Lock()
 		_, err := g.Conn.Write(buf)
 		g.mu.Unlock()
+		if pooled != nil {
+			rdPool.Put(pooled)
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -685,6 +716,10 @@ func (g *grpcConn) Write(p []byte) (int, error) {
 
 func (g *grpcConn) Read(p []byte) (int, error) {
 	for len(g.rem) == 0 {
+		if g.rchk != nil {
+			rdPool.Put(g.rchk)
+			g.rchk = nil
+		}
 		var h [5]byte
 		if _, err := io.ReadFull(g.br, h[:]); err != nil {
 			return 0, err
@@ -720,20 +755,26 @@ func (g *grpcConn) Read(p []byte) (int, error) {
 			return int(l), nil
 		}
 		var msg []byte
-		if l <= 64<<10 { // our own messages are <= 32 KiB; a larger one is not worth keeping a buffer for
-			if uint32(cap(g.rbuf)) < uint32(l) {
-				g.rbuf = make([]byte, 64<<10)
-			}
-			msg = g.rbuf[:l]
+		if l <= rdChunk {
+			g.rchk = rdPool.Get().(*[rdChunk]byte)
+			msg = g.rchk[:l]
 		} else {
 			msg = make([]byte, l)
 		}
 		if _, err := io.ReadFull(g.br, msg); err != nil {
+			if g.rchk != nil {
+				rdPool.Put(g.rchk)
+				g.rchk = nil
+			}
 			return 0, err
 		}
 		g.rem = msg
 	}
 	n := copy(p, g.rem)
 	g.rem = g.rem[n:]
+	if len(g.rem) == 0 && g.rchk != nil {
+		rdPool.Put(g.rchk)
+		g.rchk = nil
+	}
 	return n, nil
 }

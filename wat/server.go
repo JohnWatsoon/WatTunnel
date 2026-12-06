@@ -37,7 +37,8 @@ type Server struct {
 	draining atomic.Bool
 	stop     chan struct{}
 	closed   bool
-	free     chan []byte // receive buffers for the sessions' inboxes
+	ownsRecv bool          // raw.Recv returns fresh buffers that need no copy into the session inbox
+	gen      atomic.Uint64 // bumped on session removal so run()'s single-goroutine cache invalidates lock-free
 
 	MaxSessions int
 	IdleTimeout time.Duration
@@ -124,12 +125,14 @@ func (b *subIO) Backlogged() bool {
 
 func (b *subIO) Recv() ([]byte, int, net.Addr, error) {
 	if b.prev != nil {
-		b.srv.putBuf(b.prev)
+		putPkt(b.prev)
 		b.prev = nil
 	}
 	select {
 	case r := <-b.inbox:
-		b.prev = r.p
+		if !b.srv.ownsRecv {
+			b.prev = r.p
+		}
 		return r.p, r.lane, r.src, nil
 	case <-b.done:
 		return nil, 0, nil, errors.New("wat: session closed")
@@ -159,6 +162,7 @@ func (b *subIO) Close() error {
 		owned := ss != nil && ss.io == b
 		if owned {
 			delete(b.srv.sessions, b.sid)
+			b.srv.gen.Add(1)
 			b.srv.retireLocked(b.sid, max(ss.pn, ss.s.LastPN()))
 		}
 		b.srv.mu.Unlock()
@@ -192,6 +196,7 @@ func (srv *Server) evictStaleLocked() bool {
 	}
 	sid := victim.io.sid
 	delete(srv.sessions, sid)
+	srv.gen.Add(1)
 	srv.retireLocked(sid, max(victim.pn, victim.s.LastPN()))
 	if srv.cfg.Logf != nil {
 		srv.cfg.Logf("server full: client session %016x silent for %s, closing it for a new one", sid, time.Since(vlast).Round(time.Second))
@@ -228,7 +233,7 @@ func NewServer(cfg Config, raw RawIO) *Server {
 		cfg.Boot = binary.BigEndian.Uint64(b[:]) | 1
 	}
 	srv := &Server{cfg: cfg, raw: raw, sessions: map[uint64]*srvSess{}, New: make(chan *Session, 64),
-		stop: make(chan struct{}), free: make(chan []byte, 1024), MaxSessions: 128, retiredPN: map[uint64]uint64{},
+		stop: make(chan struct{}), ownsRecv: ownsRecvOf(raw), MaxSessions: 128, retiredPN: map[uint64]uint64{},
 		// a raised -ping-every means longer silences between authenticated packets (see Alive)
 		IdleTimeout: max(45*time.Second, 3*cfg.PingEvery)}
 	if len(cfg.AllowClients) > 0 {
@@ -492,6 +497,19 @@ func (srv *Server) Close() {
 
 func (srv *Server) run() {
 	var bo recvBackoff
+	var cacheSID uint64
+	var cacheSS *srvSess
+	var cacheGen uint64
+	find := func(sid uint64) *srvSess {
+		if cacheSS != nil && sid == cacheSID && srv.gen.Load() == cacheGen {
+			return cacheSS
+		}
+		ss := srv.lookup(sid)
+		if ss != nil {
+			cacheSID, cacheSS, cacheGen = sid, ss, srv.gen.Load()
+		}
+		return ss
+	}
 	for {
 		p, lane, src, err := srv.raw.Recv()
 		if err != nil {
@@ -510,10 +528,10 @@ func (srv *Server) run() {
 		// The header is plain (an older peer) or masked (hdrmask.go): a known plain session id decides, else the masked
 		// reading is tried. The packet goes on as received; the session unmasks it itself.
 		hdr := [hdrLen]byte(p)
-		ss := srv.lookup(binary.BigEndian.Uint64(hdr[:]))
+		ss := find(binary.BigEndian.Uint64(hdr[:]))
 		if ss == nil && srv.hk != nil {
 			mh := unmaskedHdr(srv.hk, p)
-			if m := srv.lookup(binary.BigEndian.Uint64(mh[:])); m != nil {
+			if m := find(binary.BigEndian.Uint64(mh[:])); m != nil {
 				hdr, ss = mh, m
 			}
 		}
@@ -541,14 +559,21 @@ func (srv *Server) run() {
 			if ss == nil {
 				continue
 			}
+			cacheSID, cacheSS, cacheGen = ss.io.sid, ss, srv.gen.Load()
 		}
-		// 2026-11-20 review nit 7: the pooled buffer is taken only once the slot is won — allocating before
-		// the select lost one buffer to GC for every packet dropped under inbox overload
-		buf := srv.getBuf(p)
+		if srv.ownsRecv {
+			select {
+			case ss.io.inbox <- rxPkt{p, lane, src}:
+			default: // overloaded: a dropped datagram is just loss
+			}
+			continue
+		}
+		buf := getPkt(len(p))
+		copy(buf, p)
 		select {
 		case ss.io.inbox <- rxPkt{buf, lane, src}:
 		default: // overloaded: a dropped datagram is just loss
-			srv.putBuf(buf)
+			putPkt(buf)
 		}
 	}
 }
@@ -779,27 +804,15 @@ func (srv *Server) janitor() {
 	}
 }
 
-// getBuf copies a received datagram into a pooled buffer (the raw socket reuses its own buffer on the next Recv).
+// getBuf copies a received datagram into a size-classed pooled buffer (non-blocking sync.Pool: small packets never
+// poison the pool for large ones, and concurrent returns can never block).
 func (srv *Server) getBuf(p []byte) []byte {
-	select {
-	case b := <-srv.free:
-		if cap(b) >= len(p) {
-			return append(b[:0], p...)
-		}
-		// Too small: hand it back without blocking. A blocking send here can find the freed slot refilled by a
-		// concurrent putBuf and wedge the server's only receive loop (audit 2026-10-27).
-		srv.putBuf(b)
-	default:
-	}
-	return append(make([]byte, 0, max(len(p), 2048)), p...)
+	b := getPkt(len(p))
+	copy(b, p)
+	return b
 }
 
-func (srv *Server) putBuf(b []byte) {
-	select {
-	case srv.free <- b:
-	default:
-	}
-}
+func (srv *Server) putBuf(b []byte) { putPkt(b) }
 
 // SendBatch forwards a burst to the shared socket in one call when it can (sendmmsg), else datagram by datagram.
 // (A bonded session's multiSubIO embeds subIO but is a PathChooser, so the session never batches it.)

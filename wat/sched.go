@@ -141,26 +141,46 @@ func copies(x any) bool {
 	return ok && c.CopiesOnSend()
 }
 
+// RecvOwner is the optional interface of a RawIO whose Recv returns a slice the carrier will never overwrite or
+// reuse, so Server.run can pass it directly to the session inbox without an extra copy.
+type RecvOwner interface{ OwnsRecv() bool }
+
+func ownsRecvOf(x any) bool {
+	r, ok := x.(RecvOwner)
+	return ok && r.OwnsRecv()
+}
+
 var pingFrame = []byte{frPing} // shared: control frames are never modified
 
 func (s *Session) getOut(n int) []byte {
-	if len(s.outStack) > 0 {
-		b := s.outStack[len(s.outStack)-1]
-		if cap(b) >= n {
-			s.outStack = s.outStack[:len(s.outStack)-1]
-			return b[:hdrLen]
-		}
-	}
-	if s.outFree != nil {
-		select {
-		case b := <-s.outFree:
+	if s.copier {
+		if len(s.outStack) > 0 {
+			b := s.outStack[len(s.outStack)-1]
 			if cap(b) >= n {
+				s.outStack = s.outStack[:len(s.outStack)-1]
 				return b[:hdrLen]
 			}
-		default:
 		}
+		if s.outFree != nil {
+			select {
+			case b := <-s.outFree:
+				if cap(b) >= n {
+					return b[:hdrLen]
+				}
+			default:
+			}
+		}
+		return make([]byte, hdrLen, max(n, s.maxPlain+overhead, directMTU+overhead))
 	}
-	return make([]byte, hdrLen, max(n, s.maxPlain+overhead, directMTU+overhead))
+	return make([]byte, hdrLen, n)
+}
+
+func (s *Session) takeNextOut() []byte {
+	if b := s.nextOut; b != nil {
+		s.nextOut = nil
+		return b[:hdrLen]
+	}
+	return s.getOut(max(s.maxPlain+overhead, directMTU+overhead))
 }
 
 func (s *Session) putOut(b []byte) {

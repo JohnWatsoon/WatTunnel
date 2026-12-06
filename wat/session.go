@@ -248,7 +248,7 @@ type Session struct {
 	// receive state
 	rxAny      bool
 	rxLargest  uint64
-	rxRing     []uint64 // replay window: 1024 packets, or reliableReplayWin for a Profile.Reliable carrier
+	rxBits     []uint64 // replay window bitset: 1024 bits (128 B), or reliableReplayWin bits (16 KB) for reliable/bond
 	replayWin  uint64
 	ackMax     int // SACK ranges per ACK frame (the wire format allows 64)
 	rxKeep     int // received ranges remembered
@@ -296,7 +296,8 @@ type Session struct {
 	winSlack      uint64   // bytes a peer's largest datagram may overshoot the advertised stream window
 	maxPlain      int      // plaintext bytes per datagram: cfg.MaxPayload - header - tag
 	explicitMTU   bool     // caller provided Config.MaxPayload > 0
-	plainBuf      []byte   // reused packet assembly buffer (nextPacket runs under s.mu)
+	plainBuf      []byte   // reused packet assembly buffer for non-copier carriers (build runs under s.mu)
+	nextOut       []byte   // staged out buffer for zero-copy build on copier carriers (reused when build emits nothing)
 	txNonce       [12]byte // seal runs under s.mu; kept here because an array passed to the AEAD interface escapes to the heap
 	loopNonce     [12]byte // sealOut's nonce: used only by the send loop, outside s.mu
 	rxNonce       [12]byte // handle runs on the receive goroutine only
@@ -466,7 +467,7 @@ func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 	if ch, ok := pio.(PathChooser); ok && ch.NumPaths() > 0 {
 		s.replayWin = reliableReplayWin // paths of different delay put packets thousands of numbers behind each other
 	}
-	s.rxRing = make([]uint64, s.replayWin)
+	s.rxBits = make([]uint64, s.replayWin/64)
 	if b, ok := pio.(Backlogger); ok && !noBacklog {
 		s.backlog = b
 	}
@@ -1167,7 +1168,13 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 	}
 	prioSeen, bulkSeen := false, false
 	pinSlot, pinned := 0, false
-	p := s.plainBuf[:0]
+	var raw, p []byte
+	if s.copier {
+		raw = s.takeNextOut()
+		p = raw[hdrLen:hdrLen]
+	} else {
+		p = s.plainBuf[:0]
+	}
 	sp := s.newSent()
 	if needBoot {
 		p = append(p, frBoot)
@@ -1271,6 +1278,9 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 			sp.dgram = true
 		}
 		if len(sp.frames) == 0 && len(p) == 0 && !s.kexPending() {
+			if raw != nil {
+				s.nextOut = raw[:hdrLen]
+			}
 			s.freeSent(sp)
 			return outPkt{}, false
 		}
@@ -1282,6 +1292,9 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 		}
 	}
 	if len(p) == 0 && !s.kexPending() {
+		if raw != nil {
+			s.nextOut = raw[:hdrLen]
+		}
 		s.freeSent(sp)
 		return outPkt{}, false
 	}
@@ -1324,6 +1337,9 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 		p = s.appendEndpoint(p, now) // Bifrost frEndpoint (3.3.9): LAST frames of an uplink packet, after frKex
 	}
 	if len(p) == 0 {
+		if raw != nil {
+			s.nextOut = raw[:hdrLen]
+		}
 		s.freeSent(sp)
 		return outPkt{}, false
 	}
@@ -1337,9 +1353,22 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 		}
 		p = s.shapeData(n, p)
 	}
-	out, pn := s.frame(p)
-	if cap(p) > cap(s.plainBuf) {
-		s.plainBuf = p[:0]
+	var out []byte
+	var pn uint64
+	if raw != nil && len(p) > 0 && cap(raw) >= hdrLen+len(p)+tagLen && &raw[hdrLen : hdrLen+1][0] == &p[0] {
+		pn = s.nextPN
+		s.nextPN++
+		out = raw[:hdrLen+len(p)]
+		binary.BigEndian.PutUint64(out, s.sid)
+		binary.BigEndian.PutUint64(out[8:], pn)
+	} else {
+		if raw != nil {
+			s.nextOut = raw[:hdrLen]
+		}
+		out, pn = s.frame(p)
+		if raw == nil && cap(p) > cap(s.plainBuf) {
+			s.plainBuf = p[:0]
+		}
 	}
 	size := len(out) + tagLen + ipIcmpHdr
 	if len(sp.frames) > 0 || len(sp.ctrl) > 0 || sp.dgram {
@@ -1961,10 +1990,7 @@ func (s *Session) handle(raw []byte, lane int, src net.Addr) {
 		return
 	}
 	s.curRxPN = pn
-	if !s.rxAny || pn > s.rxLargest {
-		s.rxLargest, s.rxAny, s.rxAt = pn, true, now
-	}
-	s.rxRing[pn%s.replayWin] = pn + 1
+	s.rxMark(pn, now)
 	s.rxRanges.add(pn, pn+1)
 	s.rxRanges.trim(s.rxKeep)
 	if s.lateAck && len(s.rxSince) < lateSinceMax {
@@ -2023,7 +2049,29 @@ func (s *Session) rxDup(pn uint64) bool {
 	if s.rxLargest-pn >= s.replayWin {
 		return true
 	}
-	return s.rxRing[pn%s.replayWin] == pn+1
+	idx := pn & (s.replayWin - 1)
+	return s.rxBits[idx>>6]&(1<<(idx&63)) != 0
+}
+
+func (s *Session) rxMark(pn uint64, now time.Time) {
+	mask := s.replayWin - 1
+	if !s.rxAny {
+		s.rxLargest, s.rxAny, s.rxAt = pn, true, now
+	} else if pn > s.rxLargest {
+		if pn-s.rxLargest >= s.replayWin {
+			clear(s.rxBits)
+		} else {
+			for x := s.rxLargest + 1; x < pn; x++ {
+				idx := x & mask
+				s.rxBits[idx>>6] &^= 1 << (idx & 63)
+			}
+		}
+		s.rxLargest, s.rxAt = pn, now
+	} else if s.rxLargest-pn >= s.replayWin {
+		return
+	}
+	idx := pn & mask
+	s.rxBits[idx>>6] |= 1 << (idx & 63)
 }
 
 func (s *Session) parse(b []byte, now time.Time, src net.Addr) (eliciting bool) {
@@ -2085,7 +2133,7 @@ func (s *Session) parse(b []byte, now time.Time, src net.Addr) (eliciting bool) 
 				// until the client process restarted (audit 2026-11-03). The nonce-uniqueness caveat stays
 				// operator-side: keep NTP on (docs/TECHNICAL.md, security model).
 				s.rxAny, s.rxLargest = false, 0
-				clear(s.rxRing)
+				clear(s.rxBits)
 				s.rxRanges = s.rxRanges[:0]
 				s.rxLate = s.rxLate[:0]
 				s.rxSince = s.rxSince[:0]
@@ -2093,8 +2141,7 @@ func (s *Session) parse(b []byte, now time.Time, src net.Addr) (eliciting bool) 
 				s.ackPend = 0
 				s.ackSince = time.Time{}
 				// Re-record the current packet so the new server run's first packet stays ACKed and guarded against replay.
-				s.rxLargest, s.rxAny, s.rxAt = s.curRxPN, true, now
-				s.rxRing[s.curRxPN%s.replayWin] = s.curRxPN + 1
+				s.rxMark(s.curRxPN, now)
 				s.rxRanges.add(s.curRxPN, s.curRxPN+1)
 				if s.lateAck && len(s.rxSince) < lateSinceMax {
 					s.rxSince = append(s.rxSince, s.curRxPN)

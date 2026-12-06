@@ -2,10 +2,10 @@ package wat
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
+	"math/bits"
 	"math/rand/v2"
 	"time"
-
-	"golang.org/x/crypto/chacha20"
 )
 
 // Traffic shape (3.0.0). A session packet starts with its session id (constant for the whole session) and an explicit
@@ -26,16 +26,115 @@ func hdrMaskKey(psk []byte) []byte {
 	return h[:]
 }
 
-// hdrKeystream is the mask for pkt's header, seeded by the 12 bytes after it.
+// hdrKeystream is the mask for pkt's header, seeded by the 12 bytes after it (RFC 8439 ChaCha20 block 0, first 16 B).
+// Computed directly in stack registers with no heap/cipher-struct setup per packet; wire-identical to chacha20.
 func hdrKeystream(key, pkt []byte) (ks [hdrLen]byte, ok bool) {
-	if len(pkt) < hdrLen+12 {
+	if len(key) != 32 || len(pkt) < hdrLen+12 {
 		return ks, false
 	}
-	c, err := chacha20.NewUnauthenticatedCipher(key, pkt[hdrLen:hdrLen+12])
-	if err != nil {
-		return ks, false
+	nonce := pkt[hdrLen : hdrLen+12]
+	const (
+		c0 = 0x61707865
+		c1 = 0x3320646e
+		c2 = 0x79622d32
+		c3 = 0x6b206574
+	)
+	k0 := binary.LittleEndian.Uint32(key[0:4])
+	k1 := binary.LittleEndian.Uint32(key[4:8])
+	k2 := binary.LittleEndian.Uint32(key[8:12])
+	k3 := binary.LittleEndian.Uint32(key[12:16])
+	k4 := binary.LittleEndian.Uint32(key[16:20])
+	k5 := binary.LittleEndian.Uint32(key[20:24])
+	k6 := binary.LittleEndian.Uint32(key[24:28])
+	k7 := binary.LittleEndian.Uint32(key[28:32])
+	n0 := binary.LittleEndian.Uint32(nonce[0:4])
+	n1 := binary.LittleEndian.Uint32(nonce[4:8])
+	n2 := binary.LittleEndian.Uint32(nonce[8:12])
+
+	x0, x1, x2, x3 := uint32(c0), uint32(c1), uint32(c2), uint32(c3)
+	x4, x5, x6, x7 := k0, k1, k2, k3
+	x8, x9, x10, x11 := k4, k5, k6, k7
+	x12, x13, x14, x15 := uint32(0), n0, n1, n2
+
+	for i := 0; i < 10; i++ {
+		// Column rounds
+		x0 += x4
+		x12 = bits.RotateLeft32(x12^x0, 16)
+		x8 += x12
+		x4 = bits.RotateLeft32(x4^x8, 12)
+		x0 += x4
+		x12 = bits.RotateLeft32(x12^x0, 8)
+		x8 += x12
+		x4 = bits.RotateLeft32(x4^x8, 7)
+
+		x1 += x5
+		x13 = bits.RotateLeft32(x13^x1, 16)
+		x9 += x13
+		x5 = bits.RotateLeft32(x5^x9, 12)
+		x1 += x5
+		x13 = bits.RotateLeft32(x13^x1, 8)
+		x9 += x13
+		x5 = bits.RotateLeft32(x5^x9, 7)
+
+		x2 += x6
+		x14 = bits.RotateLeft32(x14^x2, 16)
+		x10 += x14
+		x6 = bits.RotateLeft32(x6^x10, 12)
+		x2 += x6
+		x14 = bits.RotateLeft32(x14^x2, 8)
+		x10 += x14
+		x6 = bits.RotateLeft32(x6^x10, 7)
+
+		x3 += x7
+		x15 = bits.RotateLeft32(x15^x3, 16)
+		x11 += x15
+		x7 = bits.RotateLeft32(x7^x11, 12)
+		x3 += x7
+		x15 = bits.RotateLeft32(x15^x3, 8)
+		x11 += x15
+		x7 = bits.RotateLeft32(x7^x11, 7)
+
+		// Diagonal rounds
+		x0 += x5
+		x15 = bits.RotateLeft32(x15^x0, 16)
+		x10 += x15
+		x5 = bits.RotateLeft32(x5^x10, 12)
+		x0 += x5
+		x15 = bits.RotateLeft32(x15^x0, 8)
+		x10 += x15
+		x5 = bits.RotateLeft32(x5^x10, 7)
+
+		x1 += x6
+		x12 = bits.RotateLeft32(x12^x1, 16)
+		x11 += x12
+		x6 = bits.RotateLeft32(x6^x11, 12)
+		x1 += x6
+		x12 = bits.RotateLeft32(x12^x1, 8)
+		x11 += x12
+		x6 = bits.RotateLeft32(x6^x11, 7)
+
+		x2 += x7
+		x13 = bits.RotateLeft32(x13^x2, 16)
+		x8 += x13
+		x7 = bits.RotateLeft32(x7^x8, 12)
+		x2 += x7
+		x13 = bits.RotateLeft32(x13^x2, 8)
+		x8 += x13
+		x7 = bits.RotateLeft32(x7^x8, 7)
+
+		x3 += x4
+		x14 = bits.RotateLeft32(x14^x3, 16)
+		x9 += x14
+		x4 = bits.RotateLeft32(x4^x9, 12)
+		x3 += x4
+		x14 = bits.RotateLeft32(x14^x3, 8)
+		x9 += x14
+		x4 = bits.RotateLeft32(x4^x9, 7)
 	}
-	c.XORKeyStream(ks[:], ks[:])
+	binary.LittleEndian.PutUint32(ks[0:4], x0+c0)
+	binary.LittleEndian.PutUint32(ks[4:8], x1+c1)
+	binary.LittleEndian.PutUint32(ks[8:12], x2+c2)
+	binary.LittleEndian.PutUint32(ks[12:16], x3+c3)
 	return ks, true
 }
 

@@ -304,34 +304,90 @@ const (
 	copyBufMax = 32 << 10
 )
 
-// copyBufs recycles copy buffers, one pool per size (4, 8, 16, 32 KB): a busy port opens hundreds of thousands of
-// connections a day, and a fresh buffer each was ~15 % of the CPU in allocation, zeroing and GC (iran2 profile,
-// 2026-11-27, 4.0.0).
-var copyBufs [4]sync.Pool
+// copyBufs recycles copy buffers as concrete array pointers (4, 8, 16, 32 KB), avoiding per-put slice-header heap
+// allocations.
+var (
+	copyPool4K  = sync.Pool{New: func() any { return new([4 << 10]byte) }}
+	copyPool8K  = sync.Pool{New: func() any { return new([8 << 10]byte) }}
+	copyPool16K = sync.Pool{New: func() any { return new([16 << 10]byte) }}
+	copyPool32K = sync.Pool{New: func() any { return new([32 << 10]byte) }}
+)
 
 func copyBufClass(size int) int { return bits.Len(uint(size/copyBufMin)) - 1 }
 
 func getCopyBuf(size int) []byte {
-	if b, ok := copyBufs[copyBufClass(size)].Get().(*[]byte); ok {
-		return *b
+	switch copyBufClass(size) {
+	case 0:
+		return copyPool4K.Get().(*[4 << 10]byte)[:]
+	case 1:
+		return copyPool8K.Get().(*[8 << 10]byte)[:]
+	case 2:
+		return copyPool16K.Get().(*[16 << 10]byte)[:]
+	default:
+		return copyPool32K.Get().(*[32 << 10]byte)[:]
 	}
-	return make([]byte, size)
 }
 
-func putCopyBuf(b []byte) { copyBufs[copyBufClass(len(b))].Put(&b) }
+func putCopyBuf(b []byte) {
+	switch cap(b) {
+	case 4 << 10:
+		copyPool4K.Put((*[4 << 10]byte)(b[:4<<10]))
+	case 8 << 10:
+		copyPool8K.Put((*[8 << 10]byte)(b[:8<<10]))
+	case 16 << 10:
+		copyPool16K.Put((*[16 << 10]byte)(b[:16<<10]))
+	case 32 << 10:
+		copyPool32K.Put((*[32 << 10]byte)(b[:32<<10]))
+	}
+}
+
+type portWriter struct {
+	p   *portStat
+	dst io.Writer
+	up  bool
+}
+
+func (pw *portWriter) Write(buf []byte) (int, error) {
+	if len(buf) == 0 {
+		return 0, nil
+	}
+	b := pw.p.bDown.Load()
+	if pw.up {
+		b = pw.p.bUp.Load()
+	}
+	if b != nil {
+		ok := b.waitFor(len(buf), func() bool {
+			if pw.p.exceeded() {
+				return true
+			}
+			cur := pw.p.bDown.Load()
+			if pw.up {
+				cur = pw.p.bUp.Load()
+			}
+			return cur != b
+		})
+		if !ok && pw.p.exceeded() {
+			return 0, fmt.Errorf("port %d quota exceeded", pw.p.port)
+		}
+	}
+	w, err := pw.dst.Write(buf)
+	pw.p.add(pw.up, w)
+	return w, err
+}
 
 func (p *portStat) copy(dst io.Writer, src io.Reader, up bool) (int64, error) {
+	// Fast path for *wat.Stream (implements io.WriterTo): writes directly from its pooled receive chunks with zero
+	// intermediate copy and holds no copy buffer while blocked waiting for data.
+	if wt, ok := src.(io.WriterTo); ok {
+		pw := portWriter{p: p, dst: dst, up: up}
+		return wt.WriteTo(&pw)
+	}
 	buf := getCopyBuf(copyBufMin)
 	defer func() { putCopyBuf(buf) }()
 	var total int64
+	smallReads := 0
 	for {
 		n, err := src.Read(buf)
-		if n == len(buf) && len(buf) < copyBufMax {
-			nb := getCopyBuf(2 * len(buf))
-			copy(nb, buf[:n])
-			putCopyBuf(buf)
-			buf = nb
-		}
 		if n > 0 {
 			b := p.bDown.Load()
 			if up {
@@ -357,6 +413,23 @@ func (p *portStat) copy(dst io.Writer, src io.Reader, up bool) (int64, error) {
 			total += int64(w)
 			if werr != nil {
 				return total, werr
+			}
+			// Grow on full read without copying buf; shrink back down after consecutive small reads so bursty
+			// connections do not pin 32 KB buffers while sitting interactive or idle.
+			if n == len(buf) && len(buf) < copyBufMax {
+				next := 2 * len(buf)
+				putCopyBuf(buf)
+				buf = getCopyBuf(next)
+				smallReads = 0
+			} else if len(buf) > copyBufMin && n < len(buf)/4 {
+				if smallReads++; smallReads >= 4 {
+					next := len(buf) / 2
+					putCopyBuf(buf)
+					buf = getCopyBuf(next)
+					smallReads = 0
+				}
+			} else {
+				smallReads = 0
 			}
 		}
 		if err == io.EOF {

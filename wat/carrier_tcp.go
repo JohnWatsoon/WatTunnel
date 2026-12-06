@@ -180,7 +180,9 @@ var poolLowat = func() int {
 	return HostProfile().PoolLowat
 }()
 
-func newPoolConn(c net.Conn) *poolConn {
+// tunePoolSocket applies the pool's TCP options (nodelay, lowat, user timeout, BBR) to the underlying TCP socket.
+// Called by newPoolConn and directly by HTTP/2 listeners/dialers (where rawTCP(h2Conn) cannot reach the TCP socket).
+func tunePoolSocket(c net.Conn) {
 	if tc := rawTCP(c); tc != nil {
 		tc.SetNoDelay(true)
 		setNotsentLowat(tc, poolLowat) // a stalled conn must block its writer, not swallow megabytes
@@ -191,6 +193,10 @@ func newPoolConn(c net.Conn) *poolConn {
 			poolTCPCCInUse.Store(&cc)
 		}
 	}
+}
+
+func newPoolConn(c net.Conn) *poolConn {
+	tunePoolSocket(c)
 	pc := &poolConn{c: c, q: make(chan []byte, poolQueue), done: make(chan struct{}), born: time.Now()}
 	poolLive.Store(pc, struct{}{})
 	return pc
@@ -427,6 +433,7 @@ func (pc *poolConn) writeLoop() {
 		case <-pc.done:
 			return
 		case p := <-pc.q:
+			var batchPkts, batchBytes uint64
 			for { // batch: flush only when the queue runs dry
 				pc.qb.Add(-int64(len(p)))
 				binary.BigEndian.PutUint16(hdr[:], uint16(len(p)))
@@ -438,11 +445,12 @@ func (pc *poolConn) writeLoop() {
 					return
 				}
 				_, err := bw.Write(p)
+				batchPkts++
+				batchBytes += uint64(len(p))
 				putPkt(p) // bufio has copied it (or written it through)
-				pc.tx.Add(1)
-				pc.txSize.Add(uint64(len(p)))
-				pc.lastTx.Store(time.Now().UnixNano())
 				if err != nil {
+					pc.tx.Add(batchPkts)
+					pc.txSize.Add(batchBytes)
 					pc.fail()
 					return
 				}
@@ -453,6 +461,9 @@ func (pc *poolConn) writeLoop() {
 				}
 				break
 			}
+			pc.tx.Add(batchPkts)
+			pc.txSize.Add(batchBytes)
+			pc.lastTx.Store(time.Now().UnixNano())
 			if err := bw.Flush(); err != nil {
 				pc.fail()
 				return
@@ -491,7 +502,6 @@ func (pc *poolConn) readLoop(push func([]byte) bool) {
 		p := buf[r+2 : r+2+n : r+2+n]
 		r += 2 + n
 		pc.rx.Add(1)
-		pc.lastRx.Store(time.Now().UnixNano())
 		if !push(p) {
 			return
 		}
@@ -506,12 +516,22 @@ func (pc *poolConn) fill(buf *[]byte, r, w *int, need int) (int, bool) {
 		*w = copy(nb, (*buf)[*r:*w])
 		*buf, *r = nb, 0
 	}
+	readAny := false
 	for *w-*r < need {
 		n, err := pc.c.Read((*buf)[*w:])
-		*w += n
+		if n > 0 {
+			*w += n
+			readAny = true
+		}
 		if err != nil && *w-*r < need {
+			if readAny {
+				pc.lastRx.Store(time.Now().UnixNano())
+			}
 			return n, false
 		}
+	}
+	if readAny {
+		pc.lastRx.Store(time.Now().UnixNano())
 	}
 	return 0, true
 }
@@ -1396,6 +1416,10 @@ func (c *TCPPoolClient) Conns() int {
 	return n
 }
 
+// CopiesOnSend: Send always copies p into a pooled packet buffer before enqueueing, so the session can recycle its
+// sealed output buffer in its lock-free L1 outStack immediately after Send returns.
+func (c *TCPPoolClient) CopiesOnSend() bool { return true }
+
 func (c *TCPPoolClient) SetPeer(net.Addr) {}
 
 func (c *TCPPoolClient) Profile() Profile {
@@ -1835,6 +1859,13 @@ func (s *TCPPoolServer) BackloggedTo(dst net.Addr) bool {
 
 // PoolDrops counts packets dropped because every pool queue was full (process-wide).
 func PoolDrops() int64 { return poolDrops.Load() }
+
+// CopiesOnSend: SendTo always copies p into a pooled packet buffer before enqueueing.
+func (s *TCPPoolServer) CopiesOnSend() bool { return true }
+
+// OwnsRecv: Recv returns a disjoint sub-slice of a fresh 64 KB slab that is never overwritten, so Server.run can
+// pass it straight to the session inbox without an extra copy.
+func (s *TCPPoolServer) OwnsRecv() bool { return true }
 
 func (s *TCPPoolServer) Profile() Profile {
 	p := poolProfile

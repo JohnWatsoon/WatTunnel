@@ -1172,10 +1172,8 @@ func TestAuditEngineFixes(t *testing.T) {
 	cli, srv := memPair(t, Config{})
 	cli.mu.Lock()
 	cli.peerBoot = 111
-	cli.rxAny, cli.rxLargest = true, 50000
-	cli.rxRing[50000%cli.replayWin] = 50001
+	cli.rxMark(50000, time.Now())
 	cli.rxRanges.add(50000, 50001)
-	cli.rxAt = time.Now()
 	cli.kexPriv = nil // exercise steady-state PSK/current-AEAD packet path directly
 	aead := cli.aead
 	sid := cli.sid

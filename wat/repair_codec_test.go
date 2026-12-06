@@ -14,7 +14,7 @@ import (
 func bareRepairSession(every int) *Session {
 	s := &Session{maxPlain: 1350}
 	s.replayWin, s.ackMax, s.rxKeep, s.ackEvery = 1024, 20, 64, 6
-	s.rxRing = make([]uint64, s.replayWin)
+	s.rxBits = make([]uint64, s.replayWin/64)
 	s.cfg.RepairAsk = true // the ask tests exercise the v2 path; the codec tests below never emit asks
 	s.repair = newRepair()
 	s.repair.peerOK = true
@@ -51,10 +51,7 @@ func feed(t *testing.T, tx, rx *Session, lost map[int]bool) {
 
 // deliver: the rx path's bookkeeping for a packet that arrived normally.
 func deliver(rx *Session, pn uint64, p []byte) {
-	rx.rxRing[pn%rx.replayWin] = pn + 1
-	if !rx.rxAny || pn > rx.rxLargest {
-		rx.rxLargest, rx.rxAny, rx.rxAt = pn, true, time.Now()
-	}
+	rx.rxMark(pn, time.Now())
 	rx.rxRanges.add(pn, pn+1)
 	rx.repairKeep(pn, p)
 }
@@ -87,7 +84,7 @@ func runCodec(t *testing.T, drops []uint64, syms int) {
 		t.Fatalf("recovered=%d, want %d (drops %v)", got, len(drops), drops)
 	}
 	for _, d := range drops {
-		if rx.rxRing[d%rx.replayWin] != d+1 {
+		if !rx.rxDup(d) {
 			t.Fatalf("drop %d not marked received", d)
 		}
 		e := rx.repair.rx[d%repairWin]
@@ -281,7 +278,7 @@ func TestRepairAskTargetedRoundTrip(t *testing.T) {
 	if got := rx.stats.RepairRecovered; got != 1 {
 		t.Fatalf("recovered=%d after a single-hole targeted symbol, want 1", got)
 	}
-	if rx.rxRing[20%rx.replayWin] != 21 {
+	if !rx.rxDup(20) {
 		t.Fatal("hole 20 not marked received")
 	}
 	if tx.repair.pending != pend0 || tx.repair.every != 1<<30 {
