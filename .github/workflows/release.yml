@@ -3,10 +3,11 @@ on:
   push:
     tags: ['v*']
 permissions:
-  contents: write
+  contents: read
 jobs:
-  build:
+  checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -26,15 +27,69 @@ jobs:
           grep -q "release-v$v" README.md || { echo "::error::README.md badge is not v$v"; exit 1; }
           grep -q "release-v$v" README.fa.md || { echo "::error::README.fa.md badge is not v$v"; exit 1; }
           test -f "docs/release-notes/$GITHUB_REF_NAME.md" || { echo "::error::missing docs/release-notes/$GITHUB_REF_NAME.md (publishable release notes must be tracked, not in git-ignored .dsh/)"; exit 1; }
-      - run: go test -count=1 -timeout 15m ./...
-      # The raw/ICMP tests skip without root in the suite above; run the same sudo set as CI's icmp job so a tag
+      - name: non-wat package tests
+        run: |
+          pkgs=$(go list ./... | grep -v '/wat$')
+          go test -count=1 -timeout 10m $pkgs
+
+  wat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: true
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - name: wat tests (shard ${{ matrix.shard }}/6)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t tests < <(go test -list '^Test' ./wat/ | grep '^Test' | sort)
+          test "${#tests[@]}" -gt 0 || { echo "::error::no tests found in ./wat/"; exit 1; }
+          sel=()
+          for i in "${!tests[@]}"; do
+            if (( i % 6 == ${{ matrix.shard }} )); then
+              sel+=("${tests[$i]}")
+            fi
+          done
+          test "${#sel[@]}" -gt 0 || { echo "::error::shard ${{ matrix.shard }} matched 0 tests"; exit 1; }
+          joined=$(IFS='|'; echo "${sel[*]}")
+          pat="^(${joined})$"
+          echo "Running ${#sel[@]} of ${#tests[@]} ./wat/ tests in shard ${{ matrix.shard }}"
+          go test -count=1 -timeout 10m -run "$pat" ./wat/
+
+  icmp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      # The raw/ICMP tests skip without root in the wat shards; run the same sudo set as CI's icmp job so a tag
       # cannot ship a raw-shaped carrier whose only end-to-end test never ran (audit L5/F13).
       - name: root ICMP / raw-IP tests
         run: |
           for pat in TestICMP TestRawIP TestRawIPShapedLoopback; do
             go test -list "^$pat" ./wat/ | grep -q "^$pat" || { echo "::error::missing test matching $pat"; exit 1; }
           done
-          sudo -E env "PATH=$PATH" go test -count=1 -timeout 15m -run 'TestICMP|TestRawIP|TestRawIPShapedLoopback' ./wat/
+          sudo -E env "PATH=$PATH" go test -count=1 -timeout 10m -run 'TestICMP|TestRawIP|TestRawIPShapedLoopback' ./wat/
+
+  publish:
+    needs: [checks, wat, icmp]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
       - run: sh build.sh
         env:
           WAT_SIGN_KEY: ${{ secrets.WAT_SIGN_KEY }}

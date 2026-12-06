@@ -1,6 +1,7 @@
 name: ci
 on:
   push:
+    tags-ignore: ['v*']
   pull_request:
 permissions:
   contents: read
@@ -18,7 +19,6 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l cmd wat testbench)"
       - run: go test -count=1 ./cmd/...
-      - run: go test -count=1 -timeout 15m ./wat/
       - run: bash -n install.sh
       - run: bash -n wattun-manager
       - run: bash -n test-manager.sh
@@ -27,6 +27,35 @@ jobs:
       - run: python3 testbench/emulate_dpi.py --self-test
       - run: GOOS=windows GOARCH=amd64 go build ./...
       - run: GOOS=linux GOARCH=arm64 go build ./...
+  wat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: true
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - name: wat tests (shard ${{ matrix.shard }}/6)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t tests < <(go test -list '^Test' ./wat/ | grep '^Test' | sort)
+          test "${#tests[@]}" -gt 0 || { echo "::error::no tests found in ./wat/"; exit 1; }
+          sel=()
+          for i in "${!tests[@]}"; do
+            if (( i % 6 == ${{ matrix.shard }} )); then
+              sel+=("${tests[$i]}")
+            fi
+          done
+          test "${#sel[@]}" -gt 0 || { echo "::error::shard ${{ matrix.shard }} matched 0 tests"; exit 1; }
+          joined=$(IFS='|'; echo "${sel[*]}")
+          pat="^(${joined})$"
+          echo "Running ${#sel[@]} of ${#tests[@]} ./wat/ tests in shard ${{ matrix.shard }}"
+          go test -count=1 -timeout 10m -run "$pat" ./wat/
   arm64:
     # The arm64 binary ships, so run tests on real arm64 hardware, not only a cross-build (audit M5).
     runs-on: ubuntu-24.04-arm
