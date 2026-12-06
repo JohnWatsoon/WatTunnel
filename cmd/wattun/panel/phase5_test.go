@@ -218,3 +218,79 @@ func TestThroughputHistory(t *testing.T) {
 		t.Fatalf("rates %v peak %v", j.Points, j.PeakDown)
 	}
 }
+
+// Visiting /api/me wakes the exit-server & geo pollers right away and checks for a new WatTunnel release in
+// the background, pushing an SSE refresh event so the update banner appears without a manual refresh (4.5.7).
+func TestVisitTriggersVersionAndWakesPollers(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	ck := signIn(t, s, "")
+	ch := s.hub.sub()
+	defer s.hub.unsub(ch)
+
+	w := do(s, "GET", api+"me", "", nil, ck)
+	if w.Code != 200 {
+		t.Fatalf("me: %d %s", w.Code, w.Body)
+	}
+	select {
+	case <-s.khWake:
+	default:
+		t.Error("/api/me must wake pollKharej immediately")
+	}
+	select {
+	case <-s.geoWake:
+	default:
+		t.Error("/api/me must wake pollGeo immediately")
+	}
+	select {
+	case msg := <-ch:
+		if !strings.Contains(string(msg), `"refresh":true`) {
+			t.Errorf("SSE message = %s, want refresh:true", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SSE refresh after version check on visit")
+	}
+	if got := s.latestVersion(); got != "9.9.9" {
+		t.Fatalf("latestVersion = %q, want 9.9.9", got)
+	}
+	if s.ovSeq.Load() == 0 {
+		t.Fatal("ovSeq must advance when latestVersion changes")
+	}
+}
+
+// syncKharej wakes pollGeo and pushes an SSE refresh frame as soon as a newly paired exit server appears (4.5.7).
+func TestSyncKharejWakesGeoAndNotifiesSSE(t *testing.T) {
+	setFakeKharej([]Kharej{{Host: "95.182.93.101", Via: []string{"pair"}, Online: true, Version: "4.5.7"}})
+	defer setFakeKharej(nil)
+	s, _ := newTestServer(t, "")
+	ch := s.hub.sub()
+	defer s.hub.unsub(ch)
+
+	s.syncKharej()
+	select {
+	case <-s.geoWake:
+	default:
+		t.Error("syncKharej must wake pollGeo when an unplaced exit server appears")
+	}
+	select {
+	case msg := <-ch:
+		if !strings.Contains(string(msg), `"refresh":true`) {
+			t.Errorf("SSE message = %s, want refresh:true", msg)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("syncKharej must notify open browsers via SSE when exit servers change")
+	}
+}
+
+// geoRefresh must return false while any exit server is still unplaced (so pollGeo retries quickly instead of
+// sleeping 2 minutes) and must bump ovSeq when any location resolves (4.5.7).
+func TestGeoRefreshTracksExitServersAndNotifies(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	s.kh = []Kharej{{Host: "198.51.100.7"}} // fakeBE fails lookup for this IP, succeeds for 203.0.113.9
+	allPlaced := s.geoRefresh(time.Now())
+	if allPlaced {
+		t.Fatal("geoRefresh returned true even though exit server 198.51.100.7 has no location yet")
+	}
+	if s.ovSeq.Load() == 0 {
+		t.Fatal("geoRefresh must bump ovSeq when a location resolves")
+	}
+}

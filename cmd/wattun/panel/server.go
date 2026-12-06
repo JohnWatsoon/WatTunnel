@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -51,15 +52,19 @@ type Server struct {
 	base    string // "/<secret>/"
 	dataDir string
 
-	liveMu sync.Mutex
-	live   map[string]*liveRow
-	last   map[string]Counters
-	lastAt time.Time
-	lossW  map[string][]lossMark  // per tunnel, the last lossWindow of packet totals
-	crash  map[string][]crashMark // per tunnel, systemd restart counts over the last crashWindow
-	khMu   sync.Mutex
-	kh     []Kharej
-	wd     *watchdog
+	liveMu  sync.Mutex
+	live    map[string]*liveRow
+	last    map[string]Counters
+	lastAt  time.Time
+	lossW   map[string][]lossMark  // per tunnel, the last lossWindow of packet totals
+	crash   map[string][]crashMark // per tunnel, systemd restart counts over the last crashWindow
+	khMu    sync.Mutex
+	kh      []Kharej
+	khAt    time.Time
+	khWake  chan struct{}
+	geoWake chan struct{}
+	ovSeq   atomic.Int64
+	wd      *watchdog
 
 	pendingMu   sync.Mutex
 	pendingTOTP string // secret shown on the enrolment screen, not active until a code confirms it
@@ -93,7 +98,8 @@ type liveRow struct {
 // New builds a server over cfg and be; dataDir holds the watchdog record.
 func New(cfg *Config, be Backend, dataDir string) *Server {
 	s := &Server{cfg: cfg, be: be, g: newGuard(), base: "/" + cfg.Path + "/", dataDir: dataDir,
-		live: map[string]*liveRow{}, last: map[string]Counters{}, lossW: map[string][]lossMark{}, crash: map[string][]crashMark{}, hub: newHub()}
+		live: map[string]*liveRow{}, last: map[string]Counters{}, lossW: map[string][]lossMark{}, crash: map[string][]crashMark{}, hub: newHub(),
+		khWake: make(chan struct{}, 1), geoWake: make(chan struct{}, 1)}
 	s.wd = newWatchdog(filepath.Join(dataDir, "outages.jsonl"))
 	s.jobs, s.certs, s.tr, s.al = newJobs(""), &certStore{}, newTraffic(dataDir), newAlerts(dataDir)
 	s.geoLoad()
@@ -173,15 +179,48 @@ func (s *Server) conf() *Config {
 	return s.cfg
 }
 
-// StartPollers starts the 1 s live sampler and the 15 s Kharej poller (they run until the process ends).
+// StartPollers starts the live sampler, Kharej poller, Geo poller, and initial release check (they run until the process ends).
 func (s *Server) StartPollers() {
 	ctx := context.Background()
+	_ = s.be.Host() // kick off background public-IP resolution immediately so pollGeo has it right away
 	go s.pollLive(ctx)
 	go s.pollKharej(ctx)
 	go s.pollGeo(ctx)
+	s.checkVersionAsync(0)
 	if s.dataDir != "" {
 		go s.schedule(ctx)
 	}
+}
+
+func (s *Server) wakeKharej() {
+	if s.khWake == nil {
+		return
+	}
+	select {
+	case s.khWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) wakeGeo() {
+	if s.geoWake == nil {
+		return
+	}
+	select {
+	case s.geoWake <- struct{}{}:
+	default:
+	}
+}
+
+// notifyOverview bumps the overview change sequence and pushes an immediate SSE refresh hint so open
+// browser tabs re-fetch /api/overview without needing a manual page refresh (4.5.7).
+func (s *Server) notifyOverview() {
+	seq := s.ovSeq.Add(1)
+	if s.hub == nil || s.hub.count() == 0 {
+		return
+	}
+	b, _ := json.Marshal(map[string]any{"refresh": true, "ov_seq": seq})
+	s.hub.publish(b)
 }
 
 // ServeHTTP: the secret prefix or the nginx 404, nothing in between.
@@ -535,6 +574,7 @@ func (s *Server) apiOverview(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"host": s.be.Host(), "tunnels": tun, "kharej": kh, "twofa": s.conf().TOTP != "",
 		"watchdog": s.wd.summary(tunnelNames(tun), time.Now()), "alerts": s.al.list(), "latest": s.latestVersion(), "geo": s.geoAll(),
+		"seq": s.ovSeq.Load(),
 	})
 }
 
@@ -658,7 +698,7 @@ func (s *Server) sample(now time.Time) {
 	if s.tick++; s.tick%5 == 0 {
 		s.checkAlerts(tun, live, now)
 	}
-	b, _ := json.Marshal(map[string]any{"t": now.Unix(), "tunnels": rows})
+	b, _ := json.Marshal(map[string]any{"t": now.Unix(), "ov_seq": s.ovSeq.Load(), "tunnels": rows})
 	s.hub.publish(b)
 }
 
@@ -695,19 +735,52 @@ func (s *Server) windowLoss(name string, c Counters, now time.Time) float64 {
 	return min(100, dr/dp*100)
 }
 
+func (s *Server) syncKharej() {
+	kh := s.be.Kharej()
+	prevB, _ := json.Marshal(s.kharejSnap())
+	nextB, _ := json.Marshal(kh)
+	s.khMu.Lock()
+	s.kh = kh
+	s.khAt = time.Now()
+	s.khMu.Unlock()
+	needGeo := false
+	s.geo.mu.Lock()
+	for _, k := range kh {
+		if publicAddr(k.Host) {
+			if _, ok := s.geo.m[k.Host]; !ok {
+				needGeo = true
+			}
+		}
+	}
+	s.geo.mu.Unlock()
+	if needGeo {
+		s.wakeGeo()
+	}
+	verChanged := false
+	for _, k := range kh {
+		if s.noteLatest(k.Version) {
+			verChanged = true
+		}
+	}
+	if verChanged {
+		s.syncUpdateAlerts(time.Now())
+	}
+	if !bytes.Equal(prevB, nextB) || verChanged {
+		s.notifyOverview()
+	}
+}
+
 func (s *Server) pollKharej(ctx context.Context) {
 	for {
-		kh := s.be.Kharej()
-		s.khMu.Lock()
-		s.kh = kh
-		s.khMu.Unlock()
-		every := 15 * time.Second
+		s.syncKharej()
+		every := 10 * time.Second
 		if s.hub.count() == 0 {
-			every = time.Minute // nobody looks: keep it fresh enough for the first page load
+			every = 30 * time.Second
 		}
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.khWake:
 		case <-time.After(every):
 		}
 	}
@@ -724,6 +797,12 @@ func (s *Server) apiLive(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	ch := s.hub.sub()
 	defer s.hub.unsub(ch)
+	s.khMu.Lock()
+	stale := s.khAt.IsZero() || time.Since(s.khAt) > 2*time.Second
+	s.khMu.Unlock()
+	if stale {
+		s.wakeKharej()
+	}
 	bw := bufio.NewWriter(w)
 	for {
 		select {

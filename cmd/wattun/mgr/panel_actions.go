@@ -5,6 +5,7 @@ package mgr
 // prints (AGENTS.md: logic lives in TTY-free functions; managers and panel only call them).
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -366,7 +367,7 @@ func PanelFirewall(open, close int) {
 func LatestVersion() string {
 	updateProxyEnv()
 	cl := updClient()
-	cl.Timeout = 20 * time.Second
+	cl.Timeout = 8 * time.Second
 	cl.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	var r *http.Response
 	var err error
@@ -378,7 +379,7 @@ func LatestVersion() string {
 			r.Body.Close()
 			err = fmt.Errorf("no release tag")
 		}
-		cl.Timeout = 8 * time.Second // the mirrors after a failed direct try
+		cl.Timeout = 6 * time.Second // the mirrors after a failed direct try
 	}
 	if err != nil {
 		return ""
@@ -413,8 +414,9 @@ func BondPaths(n string) (mode string, out []PathInfo) {
 	return orStr(Cfg(n, "bond-mode"), "balanced"), out
 }
 
-// GeoLookup asks a public IP-location service where ADDR (an IP or a host name) is, through the update proxy.
-// ipwho.is first, ipapi.co when it fails. Only the address is sent.
+// GeoLookup asks public IP-location services where ADDR (an IP or a host name) is, through the update proxy.
+// Races ipwho.is and ipapi.co in parallel (6 s timeout) and returns the first valid answer so a slow or
+// throttled provider does not stall VPS location discovery (4.5.7). Only the address is sent.
 func GeoLookup(addr string) (lat, lon float64, cc, city string, err error) {
 	ip := addr
 	if net.ParseIP(addr) == nil {
@@ -425,31 +427,56 @@ func GeoLookup(addr string) (lat, lon float64, cc, city string, err error) {
 		ip = ips[0].String()
 	}
 	updateProxyEnv()
-	cl := updClient()
-	cl.Timeout = 12 * time.Second
-	var out struct {
-		Success     *bool   `json:"success"` // ipwho.is
-		Error       bool    `json:"error"`   // ipapi.co
-		Lat         float64 `json:"latitude"`
-		Lon         float64 `json:"longitude"`
-		CountryCode string  `json:"country_code"`
-		City        string  `json:"city"`
+	urls := []string{"https://ipwho.is/" + ip, "https://ipapi.co/" + ip + "/json/"}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	type geoRes struct {
+		lat, lon float64
+		cc, city string
+		err      error
 	}
-	for _, u := range []string{"https://ipwho.is/" + ip, "https://ipapi.co/" + ip + "/json/"} {
-		r, gerr := cl.Get(u)
-		if gerr != nil {
-			err = gerr
-			continue
-		}
-		out.Success, out.Error, out.CountryCode = nil, false, ""
-		derr := json.NewDecoder(r.Body).Decode(&out)
-		r.Body.Close()
-		if derr == nil && !out.Error && (out.Success == nil || *out.Success) && out.CountryCode != "" {
-			return out.Lat, out.Lon, out.CountryCode, out.City, nil
-		}
-		err = fmt.Errorf("%s gave no location for %s", u[:strings.Index(u[8:], "/")+8], ip)
+	ch := make(chan geoRes, len(urls))
+	for _, u := range urls {
+		go func(u string) {
+			cl := updClient()
+			cl.Timeout = 6 * time.Second
+			req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+			if rerr != nil {
+				ch <- geoRes{err: rerr}
+				return
+			}
+			r, gerr := cl.Do(req)
+			if gerr != nil {
+				ch <- geoRes{err: gerr}
+				return
+			}
+			var out struct {
+				Success     *bool   `json:"success"` // ipwho.is
+				Error       bool    `json:"error"`   // ipapi.co
+				Lat         float64 `json:"latitude"`
+				Lon         float64 `json:"longitude"`
+				CountryCode string  `json:"country_code"`
+				City        string  `json:"city"`
+			}
+			derr := json.NewDecoder(r.Body).Decode(&out)
+			r.Body.Close()
+			if derr == nil && !out.Error && (out.Success == nil || *out.Success) && out.CountryCode != "" {
+				ch <- geoRes{lat: out.Lat, lon: out.Lon, cc: out.CountryCode, city: out.City}
+				return
+			}
+			ch <- geoRes{err: fmt.Errorf("%s gave no location for %s", u[:strings.Index(u[8:], "/")+8], ip)}
+		}(u)
 	}
-	return 0, 0, "", "", err
+	var lastErr error
+	for range urls {
+		res := <-ch
+		if res.err == nil {
+			cancel()
+			return res.lat, res.lon, res.cc, res.city, nil
+		}
+		lastErr = res.err
+	}
+	return 0, 0, "", "", lastErr
 }
 
 // otherVia is another running pairing to the same Kharej as VIA ("" none): a tunnel paired over its own unit

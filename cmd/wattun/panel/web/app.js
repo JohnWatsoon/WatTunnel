@@ -273,7 +273,7 @@ f2.addEventListener('submit',async e=>{
 });
 
 /* ---------- app shell ---------- */
-const S={cli:'',ov:null,live:{},series:[],peak:0,moved:0,tp:{h:1,pts:[],md:0,mu:0},day:{peak:0,moved:0},es:null,ovIv:0,view:'overview',mapStarted:false,started:false,drawer:null};
+const S={cli:'',ov:null,ovSeq:0,ovBusy:false,ovAgain:false,live:{},series:[],peak:0,moved:0,tp:{h:1,pts:[],md:0,mu:0},day:{peak:0,moved:0},es:null,ovIv:0,view:'overview',mapStarted:false,started:false,drawer:null};
 function enterApp(){
   if(globe.stop)globe.stop();clearInterval(clockIv);
   $('#login').hidden=true;$('#app').hidden=false;applyTheme(true);
@@ -292,7 +292,7 @@ function applyTheme(on){const t=on?themeNow():'dark';document.documentElement.da
   if(S.started){if(S.mapStarted)mapPlaces();if(S.ov)loadOverview()}}
 // map ink: the land dots and markers in the theme's foreground
 function ink(){return document.documentElement.dataset.theme==='light'?'23,23,26':'236,236,240'}
-function stopApp(){clearInterval(S.ovIv);clearInterval(S.tpIv);if(S.es){S.es.close();S.es=null}}
+function stopApp(){clearInterval(S.ovIv);clearInterval(S.tpIv);S.me=null;if(S.es){S.es.close();S.es=null}}
 document.querySelectorAll('.nav button').forEach(b=>{if(b.dataset.ic)b.prepend(ico(b.dataset.ic));b.addEventListener('click',()=>{if(S.drawer)closeDrawer();location.hash=b.dataset.v;b.classList.remove('hit');void b.offsetWidth;b.classList.add('hit')})});
 $('#gh').appendChild(ico('github'));
 $('#theme').addEventListener('click',()=>{const t=themeNow()==='light'?'dark':'light';try{localStorage.setItem(themeKey,t)}catch(e){}applyTheme(true)});
@@ -319,7 +319,10 @@ $('#out').addEventListener('click',async()=>{try{await api('logout',{method:'POS
 async function loadOverview(){
   // the first load asks both at once (one round trip on a slow link, not two)
   if(!S.me)api('me').then(m=>{if(m.ok){S.me=m.j;S.cli=m.j.cli;brand(m.j)}}).catch(()=>{});else brand(S.me);
-  try{const r=await api('overview');if(r.ok){S.ov=r.j;if(S.view==='overview'&&!S.mapStarted)startMap();render()}}catch(e){}
+  if(S.ovBusy){S.ovAgain=true;return}
+  S.ovBusy=true;
+  try{const r=await api('overview');if(r.ok){S.ov=r.j;S.ovSeq=r.j.seq||0;if(S.view==='overview'&&!S.mapStarted)startMap();render()}}catch(e){}
+  finally{S.ovBusy=false;if(S.ovAgain){S.ovAgain=false;loadOverview()}}
 }
 // the software's name and project page arrive only after sign-in (the login page does not say what this runs)
 // the tab says the product only after sign-in (the name comes from an authenticated answer; the page served before sign-in
@@ -347,6 +350,9 @@ function openLive(){
     api('me').catch(()=>{})}; // a 401 here sends the page to sign-in
   es.onmessage=(m)=>{
     let d;try{d=JSON.parse(m.data)}catch(e){return}
+    if(d.refresh){loadOverview();return}
+    if(d.ov_seq&&S.ov&&d.ov_seq!==S.ovSeq)loadOverview();
+    if(!d.tunnels)return;
     S.live={};let down=0,up=0;
     d.tunnels.forEach(t=>{S.live[t.name]=t;down+=t.down;up+=t.up});
     S.series.push({t:d.t,down,up});if(S.series.length>600)S.series.shift();

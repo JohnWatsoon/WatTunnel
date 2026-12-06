@@ -490,9 +490,10 @@ func (s *Server) cfgDirOfTunnels() string { return confDir(s.conf()) }
 // ---- quota, update and speed-drop alerts ----
 
 type versionCache struct {
-	mu     sync.Mutex
-	latest string
-	at     time.Time
+	mu       sync.Mutex
+	latest   string
+	at       time.Time
+	checking bool
 }
 
 func (s *Server) latestVersion() string {
@@ -502,25 +503,69 @@ func (s *Server) latestVersion() string {
 }
 
 // noteLatest keeps v as the newest known release when it is newer than the one known: a Kharej that already
-// updated itself marks this server behind even when GitHub is slow or unreachable from here.
-func (s *Server) noteLatest(v string) {
+// updated itself marks this server behind even when GitHub is slow or unreachable from here. Returns true when
+// the cached latest version actually changed.
+func (s *Server) noteLatest(v string) bool {
 	s.ver.mu.Lock()
 	defer s.ver.mu.Unlock()
 	if v != "" && (s.ver.latest == "" || newer(v, s.ver.latest)) {
 		s.ver.latest = v
+		return true
 	}
+	return false
 }
 
-// refreshLatest asks GitHub now (restarting the 6-hour timer) and takes any newer version a Kharej runs.
+// refreshLatest asks GitHub now (restarting the check timer) and takes any newer version a Kharej runs.
+// When a newer release is discovered, open browser tabs are notified immediately via SSE (4.5.7).
 func (s *Server) refreshLatest(now time.Time) string {
 	s.ver.mu.Lock()
 	s.ver.at = now
 	s.ver.mu.Unlock()
-	s.noteLatest(s.be.LatestVersion())
+	changed := s.noteLatest(s.be.LatestVersion())
 	for _, k := range s.kharejSnap() {
-		s.noteLatest(k.Version)
+		if s.noteLatest(k.Version) {
+			changed = true
+		}
+	}
+	s.syncUpdateAlerts(now)
+	if changed {
+		s.notifyOverview()
 	}
 	return s.latestVersion()
+}
+
+// checkVersionAsync runs a single-flight background release check when the cache is older than minAge
+// (used on panel boot and on every user visit via GET /api/me so update notices appear without a refresh).
+func (s *Server) checkVersionAsync(minAge time.Duration) {
+	now := time.Now()
+	s.ver.mu.Lock()
+	if s.ver.checking || (minAge > 0 && !s.ver.at.IsZero() && now.Sub(s.ver.at) < minAge) {
+		s.ver.mu.Unlock()
+		return
+	}
+	s.ver.checking = true
+	s.ver.mu.Unlock()
+	go func() {
+		defer func() {
+			s.ver.mu.Lock()
+			s.ver.checking = false
+			s.ver.mu.Unlock()
+		}()
+		s.refreshLatest(time.Now())
+	}()
+}
+
+func (s *Server) syncUpdateAlerts(now time.Time) {
+	latest := s.latestVersion()
+	here := s.hostCached(now).Version
+	s.al.set("update", "update", "Version "+latest+" is out (this server runs "+here+")", latest != "" && newer(latest, here), 0, now)
+	kseen := map[string]bool{}
+	for _, k := range s.kharejSnap() {
+		key := "update:" + k.Host
+		kseen[key] = true
+		s.al.set(key, "update", "Version "+latest+" is out ("+k.Host+" runs "+k.Version+")", latest != "" && k.Version != "" && newer(latest, k.Version), 0, now)
+	}
+	s.al.keep("update:", kseen, now)
 }
 
 // newer reports a > b for dotted versions ("3.6.10" > "3.6.9").
@@ -573,16 +618,7 @@ func (s *Server) slowChecks(now time.Time) {
 	for _, k := range s.kharejSnap() {
 		s.noteLatest(k.Version)
 	}
-	latest := s.latestVersion()
-	here := s.hostCached(now).Version
-	s.al.set("update", "update", "Version "+latest+" is out (this server runs "+here+")", latest != "" && newer(latest, here), 0, now)
-	kseen := map[string]bool{}
-	for _, k := range s.kharejSnap() {
-		key := "update:" + k.Host
-		kseen[key] = true
-		s.al.set(key, "update", "Version "+latest+" is out ("+k.Host+" runs "+k.Version+")", latest != "" && k.Version != "" && newer(latest, k.Version), 0, now)
-	}
-	s.al.keep("update:", kseen, now)
+	s.syncUpdateAlerts(now)
 }
 
 // speedCheck raises "speed:NAME" when a scheduled test runs at under half the median of the 5 before it.

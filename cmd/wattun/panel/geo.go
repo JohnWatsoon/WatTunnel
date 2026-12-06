@@ -61,59 +61,97 @@ func publicAddr(a string) bool {
 	return ip == nil || !(ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified())
 }
 
-// geoRefresh looks up every address of this server and its Kharej servers that has no place yet. It reports
-// whether this server has a place now.
+// geoRefresh looks up every address of this server and its Kharej servers that has no place yet in parallel,
+// notifies open browser tabs as soon as any location resolves, and reports whether every known address is placed.
 func (s *Server) geoRefresh(now time.Time) bool {
-	want := []string{s.be.Host().IP}
+	selfIP := s.be.Host().IP
+	want := []string{selfIP}
 	s.khMu.Lock()
 	for _, k := range s.kh {
 		want = append(want, k.Host)
 	}
 	s.khMu.Unlock()
-	changed := false
+	seen := map[string]bool{}
+	var todo []string
 	for _, a := range want {
-		if !publicAddr(a) {
+		if !publicAddr(a) || seen[a] {
 			continue
 		}
+		seen[a] = true
 		s.geo.mu.Lock()
 		_, have := s.geo.m[a]
 		last := s.geo.tried[a]
 		s.geo.mu.Unlock()
-		if have || now.Sub(last) < 10*time.Minute {
+		if have || (!last.IsZero() && now.Sub(last) < 30*time.Second) {
 			continue
 		}
-		g, err := s.be.Geo(a)
-		s.geo.mu.Lock()
-		if err != nil || g.CC == "" {
-			s.geo.tried[a] = now
-		} else {
-			s.geo.m[a], changed = g, true
-		}
-		s.geo.mu.Unlock()
+		todo = append(todo, a)
 	}
-	if changed && s.dataDir != "" {
-		s.geo.mu.Lock()
-		b, _ := json.Marshal(s.geo.m)
-		s.geo.mu.Unlock()
-		os.WriteFile(s.geoFile(), b, 0o600)
+	changed := false
+	if len(todo) > 0 {
+		var wg sync.WaitGroup
+		for _, a := range todo {
+			wg.Add(1)
+			go func(addr string) {
+				defer wg.Done()
+				g, err := s.be.Geo(addr)
+				s.geo.mu.Lock()
+				if err != nil || g.CC == "" {
+					s.geo.tried[addr] = now
+				} else {
+					s.geo.m[addr] = g
+					changed = true
+				}
+				s.geo.mu.Unlock()
+			}(a)
+		}
+		wg.Wait()
+	}
+	if changed {
+		if s.dataDir != "" {
+			s.geo.mu.Lock()
+			b, _ := json.Marshal(s.geo.m)
+			s.geo.mu.Unlock()
+			os.WriteFile(s.geoFile(), b, 0o600)
+		}
+		s.notifyOverview()
+	}
+	if selfIP == "" {
+		return false // public IP still resolving on startup
 	}
 	s.geo.mu.Lock()
-	_, placed := s.geo.m[want[0]]
-	s.geo.mu.Unlock()
-	return placed
+	defer s.geo.mu.Unlock()
+	for a := range seen {
+		if _, ok := s.geo.m[a]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
-// pollGeo runs geoRefresh soon after start, every 15 seconds while this server has no place yet (its public IP
-// may not be known in the first seconds, and a freshly opened panel showed "place unknown"), then every 2 minutes.
+// pollGeo runs geoRefresh immediately on start, retries quickly while this server or any exit server has no
+// place yet, wakes right away when a new exit server appears or a user visits, and idles at 2 minutes once placed.
 func (s *Server) pollGeo(ctx context.Context) {
-	for d := 3 * time.Second; ; {
+	fast := 0
+	for {
+		allPlaced := s.geoRefresh(time.Now())
+		d := 2 * time.Minute
+		if !allPlaced {
+			fast++
+			if fast <= 5 {
+				d = 3 * time.Second
+			} else {
+				d = 15 * time.Second
+			}
+		} else {
+			fast = 0
+		}
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.geoWake:
+			fast = 0
 		case <-time.After(d):
-		}
-		if d = 2 * time.Minute; !s.geoRefresh(time.Now()) {
-			d = 15 * time.Second
 		}
 	}
 }

@@ -21,6 +21,11 @@ func (c *call) body2r() *http.Request {
 }
 
 func (s *Server) apiMe(c *call) {
+	// Called once per panel visit / sign-in: wake exit-server & geo pollers right away and check for a new
+	// WatTunnel release in the background (60 s cooldown), pushing any update over SSE without a page refresh.
+	s.wakeKharej()
+	s.wakeGeo()
+	s.checkVersionAsync(60 * time.Second)
 	cfg := s.conf()
 	c.ok(map[string]any{"user": cfg.User, "twofa": cfg.TOTP != "", "recovery_left": len(cfg.Recovery), "title": cfg.Title, "cli": cliName,
 		"product": product, "repo": productRepo})

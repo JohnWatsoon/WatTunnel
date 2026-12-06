@@ -901,12 +901,7 @@ func (s *Server) apiKharejUnit(c *call) {
 }
 
 func (s *Server) refreshKharej() {
-	go func() {
-		kh := s.be.Kharej()
-		s.khMu.Lock()
-		s.kh = kh
-		s.khMu.Unlock()
-	}()
+	go s.syncKharej()
 }
 
 func (s *Server) apiKharejKeyRotate(c *call) {
