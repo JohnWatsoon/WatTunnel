@@ -318,6 +318,10 @@ func (o *fileScepterOps) Create(spec wat.ScepterTunnelSpec) (map[string]any, int
 	if code, p := o.checkCreateParams(spec.Params); code != wat.CodeOK {
 		return p, code
 	}
+	var errFill error
+	if spec, errFill = o.fillCreateDefaults(name, spec); errFill != nil {
+		return map[string]any{"detail": errFill.Error()}, wat.CodeInternal
+	}
 	if code, p := o.checkBindCollisions(name, scepterBinds(spec.Carrier, scepterIsReverse(spec.Params),
 		func(k string) string { return spec.Params[k] }, spec.Params["metrics"])); code != wat.CodeOK {
 		return p, code
@@ -374,6 +378,9 @@ func (o *fileScepterOps) Create(spec wat.ScepterTunnelSpec) (map[string]any, int
 		for port := range b {
 			p["listen_port"] = port // a bond has several binds: no single peer port, the token stays manual
 		}
+	}
+	if path := spec.Params["path"]; path != "" {
+		p["path"] = path
 	}
 	p["allow"] = scepterAllowStr(ports)
 	o.logf("scepter ops: created tunnel %s (carrier %s, ports %s)", name, spec.Carrier, spec.Ports)
@@ -709,6 +716,148 @@ func (o *fileScepterOps) portUsers(exclude string) map[int]string {
 	return out
 }
 
+// fillCreateDefaults picks a random free listen port for every listening leg whose listen key was omitted, and a
+// random /api/<hex> path for HTTP carriers with no explicit path (4.5.5). Before, every non-auto remote create
+// defaulted to :4443 and the second tunnel collided with the first (code 11: port 4443 is already bound).
+// Explicit listen / listen-<leg> values are never overwritten, so explicit collisions still return CodePortBusy.
+func (o *fileScepterOps) fillCreateDefaults(name string, spec wat.ScepterTunnelSpec) (wat.ScepterTunnelSpec, error) {
+	if scepterIsReverse(spec.Params) {
+		return spec, nil
+	}
+	params := make(map[string]string, len(spec.Params)+2)
+	for k, v := range spec.Params {
+		params[k] = v
+	}
+	var legs []string
+	needPath := false
+	for _, leg := range strings.Split(spec.Carrier, "+") {
+		base, _ := wat.LegDirection(leg)
+		if base == "" || !validCarrier[base] {
+			continue
+		}
+		if httpCarrier[base] {
+			needPath = true
+		}
+		if !carrierNoListen[base] {
+			legs = append(legs, base)
+		}
+	}
+	extraTaken := map[int]bool{}
+	for _, base := range legs {
+		if v := params["listen-"+base]; v != "" {
+			if p := scepterPortOf(v); p > 0 {
+				extraTaken[p] = true
+			}
+		}
+	}
+	if v := params["listen"]; v != "" {
+		if p := scepterPortOf(v); p > 0 {
+			extraTaken[p] = true
+		}
+	}
+	for _, base := range legs {
+		if params["listen-"+base] != "" || params["listen"] != "" {
+			continue
+		}
+		p, err := o.pickListenPort(name, base, extraTaken)
+		if err != nil {
+			return spec, err
+		}
+		extraTaken[p] = true
+		if len(legs) == 1 {
+			params["listen"] = fmt.Sprintf(":%d", p)
+		} else {
+			params["listen-"+base] = fmt.Sprintf(":%d", p)
+		}
+	}
+	if needPath && params["path"] == "" {
+		params["path"] = scepterRandPath()
+	}
+	spec.Params = params
+	return spec, nil
+}
+
+func scepterRandPath() string {
+	var b [6]byte
+	_, _ = crand.Read(b[:])
+	return "/api/" + hex.EncodeToString(b[:])
+}
+
+func scepterRandU16() int {
+	var b [2]byte
+	_, _ = crand.Read(b[:])
+	return int(b[0])<<8 | int(b[1])
+}
+
+// scepterPortReserved skips WatTunnel's own ranges (metrics, latch, probe) and common panel/CDN ports.
+func scepterPortReserved(p int) bool {
+	if p >= 19700 && p <= 19899 { // metrics
+		return true
+	}
+	if p >= 20443 && p <= 20999 { // scepter latch + probe range
+		return true
+	}
+	switch p {
+	case 2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096, 8080, 8443, 8880, 10000, 54321:
+		return true
+	}
+	return false
+}
+
+// pickListenPort picks a random free high port for carrier BASE on this host (10000..32767, fallback 40000..60000),
+// avoiding every port already bound by other tunnels, EXTRA, reserved ranges, and live host sockets. For spray,
+// ensures the 1000-port range [p, p+999] holds no port from taken/extra.
+func (o *fileScepterOps) pickListenPort(name, base string, extra map[int]bool) (int, error) {
+	taken := o.portUsers(name)
+	udp := isUDPBindName(base)
+	try := func(p int) bool {
+		if p < 10000 || p > 65535 || scepterPortReserved(p) || extra[p] {
+			return false
+		}
+		if _, busy := taken[p]; busy {
+			return false
+		}
+		if base == "spray" {
+			if p > 65535-999 {
+				return false
+			}
+			for q := range taken {
+				if q >= p && q <= p+999 {
+					return false
+				}
+			}
+			for q := range extra {
+				if q >= p && q <= p+999 {
+					return false
+				}
+			}
+		}
+		var c io.Closer
+		var err error
+		if udp {
+			c, err = net.ListenPacket("udp", fmt.Sprintf(":%d", p))
+		} else {
+			c, err = net.Listen("tcp", fmt.Sprintf(":%d", p))
+		}
+		if err != nil {
+			return false
+		}
+		c.Close()
+		return true
+	}
+	for i := 0; i < 200; i++ {
+		if p := 10000 + scepterRandU16()%22768; try(p) {
+			return p, nil
+		}
+	}
+	for i := 0; i < 100; i++ {
+		if p := 40000 + scepterRandU16()%20001; try(p) {
+			return p, nil
+		}
+	}
+	return 0, fmt.Errorf("no free listen port for %s", base)
+}
+
 // pickMetricsPort finds a free loopback metrics port for a created tunnel (19700.., the manager's range),
 // avoiding the ports every other tunnel claims and probing the bind — a silent collision would fail the
 // unit's start and trigger a pointless rollback.
@@ -976,7 +1125,7 @@ func (o *fileScepterOps) checkLink(carrier string, binds map[int]string) error {
 // isUDPBindName: scepterBinds labels each port with the carrier leg that binds it; a udp-tier leg gets a UDP
 // probe, everything else TCP.
 func isUDPBindName(what string) bool {
-	return what == "udp" || shapedUDPCarrier[what]
+	return what == "udp" || what == "spray" || shapedUDPCarrier[what]
 }
 
 // dialBindPort checks one bound port on loopback. TCP: a connect — the pool listener accepts and waits, so a

@@ -839,7 +839,7 @@ func scepterRemoteNameSuggest(rows []scepterTunRow) string {
 func scepterAskParams(cr, listenDef, pathDef, sniDef string) (map[string]string, bool) {
 	params := map[string]string{}
 	if carrierWriteListen(cr) && listenDef != "-" { // "-": a reverse tunnel binds nothing on Kharej
-		if !AskOK("Listen port on the exit server (empty = carrier default)", listenDef, vPortOpt) {
+		if !AskOK("Listen port on the exit server (empty = random free port)", listenDef, vPortOpt) {
 			return nil, false
 		}
 		if ReplyV != "" {
@@ -950,6 +950,9 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 		Warn("Cancelled.")
 		return
 	}
+	autoPortTries := 0
+	triedPorts := map[int]bool{}
+	explicitListen := params["listen"] != ""
 	for {
 		res, ok := scepterRun(cl, "tunnel.create", func(seq uint64, id string) map[string]any {
 			return scepterCreateArgs(name, cr, pstr, params, seq, id)
@@ -966,18 +969,25 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 			continue
 		case scepterCodePortBusy:
 			// port_busy is always a BIND port (the intent's params["listen"] or
-			// the carrier default — round-2 finding, 2026-11-22): re-ask the
-			// LISTEN prompt and rebuild params with the new bind; the forwarded
-			// ports (and any shape params) stay. The old re-ask of the ports
-			// string resent the same listen and looped forever.
+			// an older exit server's :4443 default). When the user asked for an
+			// automatic port (empty listen), try random free ports automatically
+			// instead of making them guess (4.5.5).
 			if !carrierWriteListen(cr) {
 				Warn("The exit server's own port for " + cr + " is busy — pick a different carrier or free the port there.")
 				return
 			}
-			if !AskOK("Listen port on the exit server (that one is busy; empty = carrier default)", "", vPortOpt) {
+			if !explicitListen && autoPortTries < 6 {
+				autoPortTries++
+				rp := randRemotePort(triedPorts)
+				triedPorts[rp] = true
+				params["listen"] = ":" + strconv.Itoa(rp)
+				continue
+			}
+			if !AskOK("Listen port on the exit server (that one is busy; empty = random free port)", "", vPortOpt) {
 				return
 			}
 			delete(params, "listen")
+			explicitListen = ReplyV != ""
 			if ReplyV != "" {
 				params["listen"] = ":" + ReplyV // all-interfaces bind, the yml's ":PORT" form
 			}
@@ -1085,7 +1095,11 @@ func scepterCreatedToken(pair string, p map[string]any, params map[string]string
 		return ""
 	}
 	allow, _ := p["allow"].(string)
-	return MakeToken(cr, peer, key, params["path"], params["sni"], "", allow, "", "")
+	path, _ := p["path"].(string)
+	if path == "" {
+		path = params["path"]
+	}
+	return MakeToken(cr, peer, key, path, params["sni"], "", allow, "", "")
 }
 
 // ======================================================================================

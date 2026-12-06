@@ -2578,6 +2578,13 @@ by the Go manager never paired. 3.6.1 makes the pairing a thing of its own:
   refused targets, from `PortsNotAllowed`). Such a tunnel shows **Ports refused** instead of Up (even when also
   lossy), and the headline names the ports. The manager's exit server page prints the same warning. An exit server
   that sends no ports for a tunnel (before 4.5.4) is not checked.
+- **Random free listen ports for remote creates** (4.5.5). Creating a direct port-binding tunnel on the exit
+  server (`tunnel.create` from the panel or the console cockpit with no explicit listen port, including `ptcp` and
+  `spray`) now picks a random free high port in `10000..32767` (avoiding every other tunnel's ports, reserved
+  ranges and live sockets — plus the 1000-port range for `spray`), and a random `/api/<hex>` path for HTTP
+  carriers. Before 4.5.5, non-auto remote creates fell back to `:4443`, so a second tunnel on the exit server
+  failed with `code 11: port 4443 is already bound`. The entry side also picks a random high port and retries
+  automatically on `port_busy`, so it works even against an older exit server.
 - **entry server, `wattun remove-kharej HOST`** deletes the link. The tunnels to that exit server keep running.
 - **Hidden.** `NAME.link` makes `Tunnels()` skip the link (like the auto helpers), so no list, chart or panel
   card shows it. `ManagedTunnels()` (visible tunnels plus links) feeds heal, start/restart all, the heal timer

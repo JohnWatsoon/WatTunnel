@@ -121,3 +121,65 @@ func TestAtPickFromSaved(t *testing.T) {
 		t.Fatalf("interactive row 2: %+v err=%v", ch, err)
 	}
 }
+
+type fnScepterClient func(string, map[string]any) (ScepterResult, error)
+
+func (f fnScepterClient) Call(cmd string, args map[string]any) (ScepterResult, error) {
+	return f(cmd, args)
+}
+
+// kharejCreateNamed sends a random high port (never hardcoded :4443), adds a random /api/ path for HTTP carriers,
+// and retries with a new random port automatically when the exit server says that port is already bound (4.5.5).
+func TestKharejCreateRandomPortAndRetry(t *testing.T) {
+	dir := t.TempDir()
+	oldP, oldDial := P, scepterDial
+	defer func() { P, scepterDial = oldP, oldDial }()
+	P.Conf = dir
+	os.WriteFile(filepath.Join(dir, "pair.yml"), []byte("mode: client\ncarrier: tcp\npeer: 203.0.113.7:20001\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "pair.link"), []byte("iran\n"), 0o600)
+
+	var seenPorts []string
+	var seenPath string
+	scepterDial = func(string) (ScepterClient, error) {
+		return fnScepterClient(func(cmd string, args map[string]any) (ScepterResult, error) {
+			if cmd == "state.get" {
+				return ScepterResult{Code: scepterCodeOK, Params: map[string]any{"state_seq": float64(1)}}, nil
+			}
+			if cmd != "tunnel.create" {
+				t.Fatalf("unexpected cmd %q", cmd)
+			}
+			params, _ := args["params"].(map[string]string)
+			seenPorts = append(seenPorts, params["listen"])
+			seenPath = params["path"]
+			if len(seenPorts) == 1 {
+				return ScepterResult{Code: scepterCodePortBusy, Params: map[string]any{"port": 12345, "user": "other"}}, nil
+			}
+			var lp float64
+			if strings.HasPrefix(params["listen"], ":") {
+				lp = float64(atoi(params["listen"][1:]))
+			}
+			return ScepterResult{Code: scepterCodeOK, Params: map[string]any{
+				"name": "t1", "carrier": args["carrier"], "key": "k123",
+				"listen_port": lp, "allow": args["ports"], "path": params["path"],
+			}}, nil
+		}), nil
+	}
+
+	rname, tok, err := kharejCreateNamed("pair", "t1", "ws", "9090", "")
+	if err != nil {
+		t.Fatalf("kharejCreateNamed: %v", err)
+	}
+	if rname != "t1" {
+		t.Fatalf("rname = %q, want t1", rname)
+	}
+	if len(seenPorts) != 2 || seenPorts[0] == "" || seenPorts[1] == "" || seenPorts[0] == seenPorts[1] || seenPorts[0] == ":4443" {
+		t.Fatalf("expected 2 distinct random high ports (never :4443), got %v", seenPorts)
+	}
+	if !strings.HasPrefix(seenPath, "/api/") {
+		t.Fatalf("ws path = %q, want /api/...", seenPath)
+	}
+	tk, err := ReadToken(tok)
+	if err != nil || tk.Path != seenPath || !strings.HasSuffix(tk.Peer, seenPorts[1]) {
+		t.Fatalf("token mismatch: %+v err=%v want port=%s path=%s", tk, err, seenPorts[1], seenPath)
+	}
+}

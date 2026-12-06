@@ -203,15 +203,34 @@ func TestFileScepterOpsCreateRejections(t *testing.T) {
 		return map[string]bool{"peer": true, "ping-every": true, "listen": true, "reverse": true,
 			"sni": true, "path": true, "host": true, "icmp-type": true, "metrics": true, "carrier": true}[k]
 	}
-	// port_busy {port, user}: another tunnel already binds the udp default :4443
+	// port_busy {port, user}: an EXPLICIT listen colliding with t-old (:4443) is refused; omitting listen picks a
+	// random free high port automatically instead of colliding on :4443 (4.5.5).
 	if err := os.WriteFile(filepath.Join(o.conf, "t-old.yml"),
 		[]byte("mode: server\ncarrier: udp\nmetrics: 127.0.0.1:19700\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p, code := o.Create(wat.ScepterTunnelSpec{Name: "t2", Carrier: "udp", Ports: "1", Key: "kk"})
+	p, code := o.Create(wat.ScepterTunnelSpec{Name: "t2", Carrier: "udp", Ports: "1", Key: "kk",
+		Params: map[string]string{"listen": ":4443"}})
 	if code != wat.CodePortBusy || p["port"] != 4443 || p["user"] != "t-old" {
-		t.Fatalf("port_busy: %d %v", code, p)
+		t.Fatalf("explicit port_busy: %d %v", code, p)
 	}
+	p, code = o.Create(wat.ScepterTunnelSpec{Name: "t2-auto", Carrier: "udp", Ports: "1", Key: "kk"})
+	if code != wat.CodeOK {
+		t.Fatalf("auto listen port must not collide with t-old :4443: %d %v", code, p)
+	}
+	if lp, _ := p["listen_port"].(int); lp < 10000 || lp == 4443 {
+		t.Fatalf("auto listen_port = %v, want random port >= 10000", p["listen_port"])
+	}
+	o.removeFiles("t2-auto")
+	// an HTTP carrier with no path gets a random /api/... path as well as a random free port
+	p, code = o.Create(wat.ScepterTunnelSpec{Name: "t2-ws", Carrier: "ws", Ports: "1", Key: "kk"})
+	if code != wat.CodeOK {
+		t.Fatalf("ws create: %d %v", code, p)
+	}
+	if path, _ := p["path"].(string); !strings.HasPrefix(path, "/api/") {
+		t.Fatalf("ws auto path = %q, want /api/...", path)
+	}
+	o.removeFiles("t2-ws")
 	// an explicit -listen overrides the default and collides by value
 	p, code = o.Create(wat.ScepterTunnelSpec{Name: "t3", Carrier: "tcp", Ports: "1", Key: "kk",
 		Params: map[string]string{"listen": ":19700"}})

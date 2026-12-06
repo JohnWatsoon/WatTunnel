@@ -211,6 +211,19 @@ func KharejCreate(via, name, carrier, ports, domain string) (string, error) {
 	return tok, err
 }
 
+// randRemotePort picks a random high port in 10000..32767 (skipping reserved ranges and already-tried ports) for
+// a remote tunnel.create listen bind, so even an older exit server (< 4.5.5) never defaults to :4443 and collides.
+func randRemotePort(tried map[int]bool) int {
+	for i := 0; i < 200; i++ {
+		p := 10000 + randU16()%22768
+		if tried[p] || portReserved(p, nil) || (p >= 19700 && p <= 19899) || (p >= 20443 && p <= 20999) {
+			continue
+		}
+		return p
+	}
+	return 10000 + randU16()%22768
+}
+
 // kharejCreateNamed is KharejCreate plus the tunnel name Kharej actually created (needed when NAME is empty and
 // Kharej picked one, so rollback deletes the right remote tunnel).
 func kharejCreateNamed(via, name, carrier, ports, domain string) (string, string, error) {
@@ -224,6 +237,7 @@ func kharejCreateNamed(via, name, carrier, ports, domain string) (string, string
 		}
 		autoCreateParams(via, params)
 	}
+	isRev := false
 	if rc, ok := strings.CutPrefix(carrier, "reverse-"); ok {
 		ip := PublicIPCached()
 		if !IsRpool(rc) || ip == "" {
@@ -233,11 +247,43 @@ func kharejCreateNamed(via, name, carrier, ports, domain string) (string, string
 		if err != nil {
 			return "", "", err
 		}
-		carrier, params = rc, map[string]string{"reverse": "true", "peer": JoinHP(ip, strconv.Itoa(port))}
+		carrier, params, isRev = rc, map[string]string{"reverse": "true", "peer": JoinHP(ip, strconv.Itoa(port))}, true
 	}
-	p, refused, err := KharejCall(via, "tunnel.create", scepterCreateArgs(name, carrier, ports, params, 0, ""))
-	if err != nil {
-		return "", "", err
+	if carrier != "auto" {
+		switch carrier {
+		case "ws", "wss", "h2", "h2c", "grpc":
+			if params == nil {
+				params = map[string]string{}
+			}
+			if params["path"] == "" {
+				params["path"] = p2RandPath()
+			}
+		}
+	}
+	// 4.5.5: direct port-binding carriers get a random high port (never hardcoded :4443) and retry automatically if
+	// that port happens to be busy on the exit server (works against both 4.5.5+ and older exit servers).
+	autoPort := carrier != "auto" && !isRev && carrierWriteListen(carrier) && params["listen"] == ""
+	tried := map[int]bool{}
+	var p map[string]any
+	var refused string
+	var err error
+	for attempt := 0; attempt < 6; attempt++ {
+		if autoPort {
+			if params == nil {
+				params = map[string]string{}
+			}
+			rp := randRemotePort(tried)
+			tried[rp] = true
+			params["listen"] = ":" + strconv.Itoa(rp)
+		}
+		p, refused, err = KharejCall(via, "tunnel.create", scepterCreateArgs(name, carrier, ports, params, 0, ""))
+		if err != nil {
+			return "", "", err
+		}
+		if refused != "" && autoPort && (strings.Contains(refused, "already bound") || strings.Contains(refused, "port_busy")) {
+			continue
+		}
+		break
 	}
 	if refused != "" {
 		return "", "", fmt.Errorf("%s", refused)
@@ -246,7 +292,7 @@ func kharejCreateNamed(via, name, carrier, ports, domain string) (string, string
 	if rname == "" {
 		rname = name
 	}
-	tok := scepterCreatedToken(via, p, nil)
+	tok := scepterCreatedToken(via, p, params)
 	if tok == "" {
 		// take Kharej's half back, or it keeps the name and the next try is refused as "already used"
 		if rname != "" {

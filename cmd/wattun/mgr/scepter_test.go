@@ -853,9 +853,9 @@ func TestScepterWizardPortBusyReasksListen(t *testing.T) {
 	cl := &scriptClient{byCmd: map[string][]scriptAns{
 		"tunnel.create": {{r: busy}, {r: done}},
 	}}
-	// name default, udp (quick pick 3, after auto), listen default (empty), ports 443, send,
+	// name default, udp (quick pick 3, after auto), explicit busy listen 4444, ports 443, send,
 	// then the re-asked listen 18443
-	defer feed("\n3\n443\ny18443\n")()
+	defer feed("\n34444\n443\ny18443\n")()
 	out := capture(t, func() { scepterWizardCreate("ir", cl, scepterDoc{StateSeq: 7}) })
 	sent := cl.cmds["tunnel.create"]
 	if len(sent) != 2 {
@@ -872,6 +872,30 @@ func TestScepterWizardPortBusyReasksListen(t *testing.T) {
 	}
 	if sent[1]["ports"] != "443" {
 		t.Errorf("the forwarded ports changed: %v", sent[1]["ports"])
+	}
+}
+
+// TestScepterWizardEmptyListenAutoRetries: when the user leaves the listen port empty (random free port) and an
+// older exit server still answers port_busy (e.g. :4443), the wizard retries with a random high port automatically.
+func TestScepterWizardEmptyListenAutoRetries(t *testing.T) {
+	InitColor(false, 8)
+	NonInteractive = false
+	busy := ScepterResult{Code: scepterCodePortBusy, Params: map[string]any{"port": float64(4443), "user": "tunnel"}}
+	done := ScepterResult{Code: scepterCodeOK, Params: map[string]any{"name": "tunnel", "carrier": "udp"}}
+	cl := &scriptClient{byCmd: map[string][]scriptAns{
+		"tunnel.create": {{r: busy}, {r: done}},
+	}}
+	defer feed("\n3\n443\ny")()
+	out := capture(t, func() { scepterWizardCreate("ir", cl, scepterDoc{StateSeq: 7}) })
+	sent := cl.cmds["tunnel.create"]
+	if len(sent) != 2 {
+		t.Fatalf("sends = %d, want 2:\n%s", len(sent), out)
+	}
+	if n := strings.Count(out, "Listen port on the exit server"); n != 1 {
+		t.Errorf("listen prompts = %d, want 1 (auto-retried without re-asking):\n%s", n, out)
+	}
+	if p, ok := sent[1]["params"].(map[string]string); !ok || !strings.HasPrefix(p["listen"], ":") || p["listen"] == ":4443" {
+		t.Errorf("auto-retry must carry a random high port, got %v", sent[1]["params"])
 	}
 }
 
