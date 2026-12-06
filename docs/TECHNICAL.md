@@ -2559,6 +2559,20 @@ by the Go manager never paired. 3.6.1 makes the pairing a thing of its own:
 - A new exit server cannot be added with `--test reverse`: reverse needs the exit server to know this server's address,
   which it learns on the first direct contact. The old link to the same exit server is deleted only after the new
   one is up, so a failed re-add keeps it.
+- **The pairing token in New tunnel** (4.5.5, entry server only). Pasted in New tunnel (`wattun iran --token`, the
+  console wizard, the panel's Here, from a token, the bash manager hands it to the Go manager), the pairing token
+  (field 10 `pair...` and allowed ports exactly `1`) first adds that exit server like `add-kharej` (an existing link
+  to it that answers within 6 s is reused), then asks the ports (`--map` without a terminal), creates the tunnel on
+  the exit server through the pairing (`tunnel.create`, carrier `auto`, the map's target ports) and builds this side
+  from the token that returns. The carrier the link's test picked (`NAME.atuse`) is reused, so the route is tested
+  once. When this side fails, the exit side is deleted again. Before 4.5.5 the token built a tunnel against the
+  hidden link, which allows only port 1: it showed Up and the exit server cut every connection. An older tunnel token
+  that also carries field 10 builds as before. The panel hides the Reverse only test here, as `add-kharej` does.
+- **Ports the exit side does not allow** (4.5.5). The panel compares each paired entry tunnel's target ports with
+  its other side's allowlist on the exit server (`/api/overview` `kharej[].blocked`, local tunnel name to the
+  refused targets, from `PortsNotAllowed`). Such a tunnel shows **Ports refused** instead of Up, and the headline
+  names the ports. The manager's exit server page prints the same warning. An exit server that sends no ports for
+  a tunnel (before 4.5.4) is not checked.
 - **entry server, `wattun remove-kharej HOST`** deletes the link. The tunnels to that exit server keep running.
 - **Hidden.** `NAME.link` makes `Tunnels()` skip the link (like the auto helpers), so no list, chart or panel
   card shows it. `ManagedTunnels()` (visible tunnels plus links) feeds heal, start/restart all, the heal timer

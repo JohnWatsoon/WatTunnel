@@ -339,8 +339,19 @@ func (mgrBackend) Kharej() []panel.Kharej {
 			for _, v := range k.Via {
 				if st[mgr.Unit(v)].Active {
 					kharejMu.Lock()
-					k.Twins[v] = mgr.KharejTwin(v, names)
+					twin := mgr.KharejTwin(v, names)
+					k.Twins[v] = twin
 					kharejMu.Unlock()
+					for _, t := range k.Tunnels {
+						if t.Name == twin {
+							if bad := mgr.PortsNotAllowed(v, t.Ports); len(bad) > 0 {
+								if k.Blocked == nil {
+									k.Blocked = map[string]string{}
+								}
+								k.Blocked[v] = strings.Join(bad, ",")
+							}
+						}
+					}
 				}
 			}
 			break

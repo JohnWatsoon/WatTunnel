@@ -113,3 +113,20 @@ func TestKharejTwinFollowsReverse(t *testing.T) {
 		t.Errorf("direct: twin = %q, want tunnel", got)
 	}
 }
+
+// A tunnel whose target ports the exit side does not allow is flagged; an empty allowlist allows every port.
+func TestPortsNotAllowed(t *testing.T) {
+	oldP := P
+	P.Conf = t.TempDir()
+	defer func() { P = oldP }()
+	os.WriteFile(filepath.Join(P.Conf, "a.yml"), []byte("mode: client\nports:\n  - \"39901:18999\"\n  - \"8443:443\"\n  - \"2005\"\n"), 0o600)
+	if got := strings.Join(PortsNotAllowed("a", "1"), ","); got != "18999,443,2005" {
+		t.Errorf("allow 1: got %q", got)
+	}
+	if got := strings.Join(PortsNotAllowed("a", "443,2000-2010"), ","); got != "18999" {
+		t.Errorf("allow 443,2000-2010: got %q", got)
+	}
+	if got := PortsNotAllowed("a", ""); got != nil {
+		t.Errorf("empty allowlist allows every port, got %v", got)
+	}
+}

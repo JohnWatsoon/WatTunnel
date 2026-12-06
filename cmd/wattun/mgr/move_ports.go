@@ -233,3 +233,19 @@ func twinByList(n string, names []string) string {
 	}
 	return n
 }
+
+// PortsNotAllowed is the target ports of entry tunnel N that ALLOW, the exit side's allowlist ("" = every port),
+// does not hold: users connect to them and the exit server cuts them at once, while the tunnel itself shows Up
+// (4.5.5; field report: a tunnel built from the pairing token allowed only port 1).
+func PortsNotAllowed(n, allow string) []string {
+	if strings.TrimSpace(allow) == "" {
+		return nil
+	}
+	var out []string
+	for _, t := range strings.Split(MapsAllowStr(YmlMaps(n)), ",") {
+		if t != "" && !allowHas(allow, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}

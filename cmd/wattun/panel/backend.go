@@ -143,7 +143,8 @@ type Kharej struct {
 	Version string            `json:"version,omitempty"`
 	Caps    string            `json:"caps,omitempty"`
 	Tunnels []RemoteTunnel    `json:"tunnels"`
-	Twins   map[string]string `json:"twins,omitempty"` // local tunnel -> its other side's name on this Kharej (4.0.11)
+	Twins   map[string]string `json:"twins,omitempty"`   // local tunnel -> its other side's name on this Kharej (4.0.11)
+	Blocked map[string]string `json:"blocked,omitempty"` // local tunnel -> its target ports the other side does not allow (4.5.5)
 	Err     string            `json:"error,omitempty"`
 	Seen    int64             `json:"seen,omitempty"` // unix seconds of the last good answer
 	Res     *Host             `json:"res,omitempty"`  // its load, memory, disk, uptime (Kharej 3.6.1+)

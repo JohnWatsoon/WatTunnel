@@ -144,7 +144,9 @@ small **pairing link**: a tunnel of its own that carries only the management cha
 tunnel lists, only as "pairing link" on the exit servers page; heal and start/restart all keep it running.
 Tunnels are then made from the entry server with New tunnel, "On the exit server and here". The commands are `wattun pair-token
 [--rotate]` (Kharej), `wattun add-kharej --token wat1:...` and `wattun remove-kharej HOST` (the entry server). Removing a
-the exit server keeps its tunnels running. Older pairs made with a tunnel token keep working as before.
+the exit server keeps its tunnels running. Older pairs made with a tunnel token keep working as before. Since 4.5.5
+the pairing token also works in New tunnel ("Here, from a token"): it adds the exit server first, then makes the
+tunnel on both servers. A tunnel whose ports the exit server does not allow shows **Ports refused**, not Up.
 
 **4.1.2: pairing leads to the first tunnel.** Pairing only gives the entry server a management link; it forwards no
 port. So once the token is in, the console goes straight on to the first tunnel: name, carrier (auto tests every

@@ -581,6 +581,41 @@ func scepterPairItems(doc scepterDoc, docErr string, caps ScepterCaps) ([]Item, 
 	return items, rows
 }
 
+// blockedOnExit: for each entry tunnel here paired with PAIR's exit server, the target ports its other side there does
+// not allow (4.5.5). Users reach those ports here and are cut at once while the tunnel shows up.
+func blockedOnExit(pair string, doc scepterDoc) []string {
+	host := PairHost(pair)
+	names := []string{}
+	for _, r := range doc.Tunnels {
+		names = append(names, r.Name)
+	}
+	var out []string
+	for _, t := range Tunnels() { // the pairing link is hidden here, and it only needs port 1
+		if Role(t) != "Iran" || !IsPaired(t) || PairHost(t) != host {
+			continue
+		}
+		// no new call from a screen draw: the twin already learned (KharejTwin's cache), else the tunnel's own name
+		twinMu.Lock()
+		_, known := twins[t]
+		twinMu.Unlock()
+		twin := t
+		if IsReverse(t) {
+			twin = t + "-r"
+		}
+		if known {
+			twin = KharejTwin(t, names)
+		}
+		for _, r := range doc.Tunnels {
+			if r.Name == twin {
+				if bad := PortsNotAllowed(t, r.Ports); len(bad) > 0 {
+					out = append(out, t+": the exit server does not allow port "+strings.Join(bad, ",")+" (Move ports or edit "+twin+" there)")
+				}
+			}
+		}
+	}
+	return out
+}
+
 func scepterPairHead(w io.Writer, n string, doc scepterDoc, docErr string, caps ScepterCaps, helloErr string, seq uint64, up int64) {
 	Title(w, n, "paired exit server · access: "+orStr(capTier(caps), "none"))
 	GradBand(w, uiW())
@@ -595,6 +630,9 @@ func scepterPairHead(w io.Writer, n string, doc scepterDoc, docErr string, caps 
 	}
 	fmt.Fprintln(w, "  "+kv("Exit server", fmt.Sprintf("wattun %s · up %s", orStr(doc.Ver, "?"), scepterUp(up))))
 	fmt.Fprintln(w, "  "+kv("Pairing", orStr(doc.PairUUID, "?")+" · "+orStr(doc.PairCaps, "?")))
+	for _, l := range blockedOnExit(n, doc) {
+		warnLine(w, l)
+	}
 	if len(doc.Tunnels) == 0 {
 		if caps.Has(CapCreate) {
 			hintLine(w, "No tunnels on this exit server yet — pick 'Create a tunnel on the exit server' below.")

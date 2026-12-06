@@ -361,8 +361,11 @@ function statusOf(t){
   if(!l)return ['p-off','Checking']; // no live numbers yet: never claim Up before the tunnel says so
   if(l&&l.metrics&&!l.alive)return ['p-down','No link'];
   if(l&&l.loss>=5)return ['p-slow','Lossy'];
+  if(blockedOf(t.name))return ['p-slow','Ports refused'];
   return ['p-up','Up'];
 }
+// the target ports of a tunnel the exit server does not allow (4.5.5): they connect and are cut at once
+const blockedOf=n=>{for(const k of (S.ov&&S.ov.kharej)||[])if(k.blocked&&k.blocked[n])return k.blocked[n];return ''};
 // while a dialog is open the page behind it stays still: redrawing it under the dialog's 12 px backdrop blur every
 // second made the dialog stutter. The view catches up when the dialog closes.
 const modal=()=>{const d=$('#dlg');return d&&d.open};
@@ -381,7 +384,8 @@ function render(){
   const parts=[];
   const go=(e,fn)=>{e.classList.add('fgo');e.tabIndex=0;e.setAttribute('role','link');e.onclick=fn;e.onkeydown=k=>{if(k.key==='Enter')fn()};return e};
   down.forEach(t=>{const b=go(el('b',null,t.name),()=>openDrawer(t.name));parts.push([b,statusOf(t)[1]==='No link'?' has no link':' is down'])});
-  lossy.forEach(t=>{const m=go(el('em',null,t.name),()=>openDrawer(t.name));parts.push([m,' is losing '+S.live[t.name].loss.toFixed(1)+'%'])});
+  lossy.forEach(t=>{const m=go(el('em',null,t.name),()=>openDrawer(t.name));const bl=blockedOf(t.name);
+    parts.push([m,bl&&!(S.live[t.name].loss>=5)?': the exit server does not allow port'+(bl.includes(',')?'s ':' ')+bl:' is losing '+S.live[t.name].loss.toFixed(1)+'%'])});
   offK.forEach(k=>{const b=go(el('b',null,k.host),()=>setView('kharej'));parts.push([b,' cannot be reached'])});
   (ov.alerts||[]).filter(a=>a.kind!=='down'&&a.kind!=='kharej').forEach(a=>parts.push([el('em',null,a.text),'']));
   if(!ov.twofa)parts.push([go(el('em',null,'Two-factor sign-in is off'),()=>setView('settings')),'']);
@@ -397,7 +401,7 @@ function render(){
 function heads(down,lossy){
   const h=$('#hAct');if(!h)return;const P=window.PANEL;const enc=encodeURIComponent;const w=[];
   const d=down.find(t=>t.enabled||t.active),l=lossy[0];
-  if(l)w.push(['sec','Why is '+l.name+' slow?',()=>openDrawer(l.name)]);
+  if(l)w.push(['sec',statusOf(l)[1]==='Ports refused'?'Open '+l.name:'Why is '+l.name+' slow?',()=>openDrawer(l.name)]);
   if(d)w.push(['pri',(d.active?'Restart ':'Start ')+d.name,()=>P.act('tunnels/'+enc(d.name)+'/'+(d.active?'restart':'start')).then(r=>{if(r){P.toast(d.name+': done');loadOverview()}})]);
   if(!w.length){const st=$('#stBtn');if(st&&st.dataset.name)w.push(['sec','Speed test',()=>st.click()])}
   if(w.length<2&&P.newTunnel)w.push([w.some(x=>x[0]==='pri')?'sec':'pri','New tunnel',()=>P.newTunnel()]);

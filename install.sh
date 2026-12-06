@@ -946,9 +946,9 @@ if [ "${WAT_FROM_MANAGER:-0}" = 1 ]; then exit 0; fi
 if [ -t 0 ] && [ -t 1 ]; then
   has_link=0; for f in "$CONF"/*.link; do [ -e "$f" ] && has_link=1 && break; done
   if [ "$total" -eq 0 ] && [ "$has_link" = 0 ]; then
-    printf '  %s Exit server   %swhere the service runs; set it up first%s\n' "$(key_label 1)" "$GRY" "$RST"
-    printf '  %s Entry server  %swhere users connect; needs the exit server pairing token%s\n' "$(key_label 2)" "$GRY" "$RST"
-    printf '  %s Later         %srun wattun when ready%s\n' "$(key_label 3)" "$GRY" "$RST"
+    printf '  %s Exit server (Kharej)  %swhere the service runs; set it up first%s\n' "$(key_label 1)" "$GRY" "$RST"
+    printf '  %s Entry server (Iran)   %swhere users connect; needs the exit server pairing token%s\n' "$(key_label 2)" "$GRY" "$RST"
+    printf '  %s Later                 %srun wattun when ready%s\n' "$(key_label 3)" "$GRY" "$RST"
     echo
     while :; do
       printf '  %s?%s This server is %s[1/2/3, Enter = 3]%s ' "$CYN" "$RST" "$GRY" "$RST"
