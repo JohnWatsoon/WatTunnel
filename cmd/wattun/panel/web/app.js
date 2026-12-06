@@ -893,7 +893,7 @@ function dust(n){
       x.globalAlpha=a*.85;x.fillRect(p.x+p.vx*k/16,p.y+p.vy*k/16-k*k/90000,p.s,p.s)}
     if(t>220&&n.isConnected)n.remove();
     if(live&&t<1600)requestAnimationFrame(f);else cv.remove()})(t0)}
-window.PANEL={kReconn,dust,api,el,$,S,busy,ico,dm,dd,DM_KINDS,newer,placeInd,flaps,render,loadOverview,fmtBytes,fmtDur,fmtRate,mb,openDrawer,closeDrawer,VIEWS,setView,statusOf,sparkCells,gaugeArc:null};
+window.PANEL={kReconn,dust,api,el,$,S,busy,ico,dm,dd,DM_KINDS,newer,placeInd,flaps,render,loadOverview,fmtBytes,fmtDur,fmtRate,mb,portRuns,openDrawer,closeDrawer,VIEWS,setView,statusOf,sparkCells,gaugeArc:null};
 
 /* ---------- boot ---------- */
 markDots();

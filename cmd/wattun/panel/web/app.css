@@ -503,12 +503,12 @@ dialog#dlg[open]::backdrop{background:rgba(var(--lo),.55);backdrop-filter:blur(1
 .btn.arow.bad .ar-n,.btn.arow.bad>svg{color:var(--down-fg)}.btn.arow.bad:hover .ar-n{color:var(--down-fg)}
 
 /* kharej */
-.kgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(440px,1fr));gap:12px}
+.kgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(440px,100%),1fr));gap:12px}
 .k-bar{display:flex;align-items:center;gap:10px;margin-bottom:12px}
 .k-bar .grow{flex:1}
 .pairc{max-width:640px}
 .pairc .k-via,.pairc .k-acts{margin-top:12px}
-.ksrv{display:flex;flex-direction:column;gap:14px}
+.ksrv{display:flex;flex-direction:column;gap:14px;min-width:0;overflow:hidden}
 .ksrv.off{opacity:.8}
 .dust{position:fixed;z-index:60;pointer-events:none}
 .toast.dusting{opacity:0;transform:translateX(12px) scale(.98);filter:blur(2px);transition:opacity .25s,transform .3s var(--ease),filter .25s}
@@ -525,12 +525,13 @@ dialog#dlg[open]::backdrop{background:rgba(var(--lo),.55);backdrop-filter:blur(1
 .kl-mid .t-line{width:100%;flex:none}
 .kl-st{color:var(--fg);font-size:12px}
 .k-via{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.k-tuns{display:flex;flex-direction:column}
+.k-tuns{display:flex;flex-direction:column;min-width:0}
 /* a Kharej tunnel row: name and state on top, carrier and ports under it, actions on the right over both lines */
-.ktr{display:grid;grid-template-columns:10px minmax(0,1fr) auto auto;grid-template-rows:auto auto;column-gap:12px;row-gap:5px;align-items:center;padding:11px 0;border-top:1px solid var(--line);font-size:13px}
-.ktr>.kdot{grid-area:1/1}.ktr>.kt-n{grid-area:1/2}.ktr>.kt-s{grid-area:1/3;text-align:right}
-.ktr>.chip{grid-area:2/2;justify-self:start;max-width:100%;overflow:hidden;text-overflow:ellipsis;display:block;line-height:24px}
-.ktr>.kt-p{grid-area:2/3;text-align:right;white-space:nowrap}
+.ktr{display:grid;grid-template-columns:10px minmax(0,1fr) auto auto;grid-template-rows:auto auto;column-gap:12px;row-gap:5px;align-items:center;padding:11px 0;border-top:1px solid var(--line);font-size:13px;min-width:0}
+.ktr>.kdot{grid-area:1/1}.ktr>.kt-n{grid-area:1/2}.ktr>.kt-s{grid-area:1/3;text-align:right;white-space:nowrap}
+.ktr>.kt-sub{grid-area:2/2/3/4;display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden}
+.ktr .kt-sub>.chip{flex:0 1 auto;max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;line-height:24px}
+.ktr .kt-sub>.kt-p{flex:1 1 0;min-width:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ktr .kt-a{grid-area:1/4/3/5;display:flex;gap:4px;justify-content:flex-end}
 .kt-n{font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kt-p{font:11.5px var(--mono);color:var(--mut)}
@@ -696,6 +697,7 @@ dialog#dlg[open]::backdrop{background:rgba(var(--lo),.55);backdrop-filter:blur(1
   .k-link{grid-template-columns:minmax(0,1fr)}
   .au{grid-template-columns:1fr 1fr}
   .ktr .kt-p{display:none}
+  .ktr .kt-sub>.chip{max-width:100%}
 }
 .still .tile,.still .card,.still .segbar i,.still .q-tr i{animation:none}
 .fld>.btn{align-self:flex-start;margin-top:8px}

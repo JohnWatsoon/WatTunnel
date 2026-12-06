@@ -832,7 +832,11 @@ function renderKharejPage(still){
     if(re)via.appendChild(el('span','lab','Management channel reconnecting by itself; the tunnels keep forwarding.'));else if(!k.online&&k.error)via.appendChild(el('span','lab bad',k.error));if(k.seen)via.appendChild(el('span','lab grow r','seen '+when(k.seen)));c.appendChild(via);
     const list=el('div','k-tuns');
     (k.tunnels||[]).forEach(rt=>{const row=el('div','ktr');const ok=rt.health==='ok',act2=rt.state==='active';
-      row.append(el('i','kdot '+(ok?'ok':act2?'bad':'off')),el('span','kt-n',rt.name),el('span','chip',rt.carrier||'–'),el('span','kt-p n',rt.ports||''),el('span','lab kt-s',ok?'up':act2?(rt.health||'no link'):'stopped'));
+      const rawP=(rt.ports||'').split(',').map(s=>s.trim()).filter(Boolean);
+      const car=el('span','chip',rt.carrier||'–');if(rt.carrier)car.title=rt.carrier;
+      const pts=el('span','kt-p n',rawP.length?P.portRuns(rawP):'');if(rawP.length)pts.title=rawP.join(', ');
+      const sub=el('div','kt-sub');sub.append(car,pts);
+      row.append(el('i','kdot '+(ok?'ok':act2?'bad':'off')),el('span','kt-n',rt.name),el('span','lab kt-s',ok?'up':act2?(rt.health||'no link'):'stopped'),sub);
       const m=el('div','kt-a');
       if(k.online){[[act2?'restart':'start',act2?'Restart':'Start',''],act2&&['stop','Stop','danger']].filter(Boolean).forEach(([a,t,d])=>m.appendChild(btn(t,'sec ic '+d,()=>act('kharej/'+enc(k.host)+'/tunnel',{body:{name:rt.name,action:a},confirm:a==='stop'?'Stop '+rt.name+' on '+k.host+'?':null,title:t+' '+rt.name,danger:a==='stop'}).then(r=>{if(r){toast(rt.name+': '+a+' done');P.loadOverview()}}))));
         m.appendChild(btn('New key','sec ic',()=>keyRotate(k,rt)));m.appendChild(btn('Delete','sec ic danger',()=>kharejDelete(k,rt)))}
