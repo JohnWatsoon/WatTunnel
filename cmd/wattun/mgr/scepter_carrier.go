@@ -449,7 +449,7 @@ func scepterACVerdict(n string) {
 		atPreset, atQuiet, atSkip, atAct, atStop, atGSkip =
 			savedPreset, savedQuiet, savedSkip, savedAct, savedStop, savedGSkip
 	}()
-	atPreset, atQuiet, atSkip, atAct, atStop, atGSkip = "fast", false, "", "", false, ""
+	atPreset, atQuiet, atSkip, atAct, atStop, atGSkip = "verdict", false, "", "", false, ""
 	defer autoTest(Token{
 		Peer: peer,
 		Key:  key,

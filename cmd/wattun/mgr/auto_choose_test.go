@@ -38,26 +38,28 @@ func TestAtProbeReverseBusyPort(t *testing.T) {
 	}
 }
 
-// 3.6.0: the 13 shaped carriers are always in an auto Kharej's plan, so only the Extended preset tests them.
+// 4.5.7: shaped carriers, ptcp and spray belong exclusively to the Extended preset (never leaked into Normal,
+// and Extended tests only those carriers without re-testing Normal).
 func TestAutoVariantsExtendedPreset(t *testing.T) {
 	ov := engineVer
 	defer func() { engineVer = ov; atPreset = "normal" }()
-	engineVer = func() string { return "3.6.0" }
-	tok := Token{Peer: "203.0.113.5", Auto: "d=udp:21000,vxlan:21001;r=tcp:21002"}
-	count := func(preset string) (shaped int) {
-		atPreset = preset
-		autoVariants(tok)
-		for _, v := range av {
-			if isShapedUDP(v.Car) || isShapedRaw(v.Car) {
-				shaped++
-			}
+	engineVer = func() string { return "4.5.7" }
+	tok := Token{Peer: "203.0.113.5", Auto: "d=udp:21000,vxlan:21001,ptcp:21003,spray:22000;r=tcp:21002"}
+	atPreset = "normal"
+	autoVariants(tok)
+	for _, v := range av {
+		if isExtCarrier(v.Car) {
+			t.Fatalf("normal preset must not include extended carrier %q", v.Car)
 		}
-		return
 	}
-	if n := count("normal"); n != 0 {
-		t.Fatalf("standard preset tests %d shaped rows", n)
+	atPreset = "extended"
+	autoVariants(tok)
+	if len(av) != 3 {
+		t.Fatalf("extended preset rows = %d (%+v), want only [vxlan ptcp spray]", len(av), av)
 	}
-	if n := count("extended"); n != 1 {
-		t.Fatalf("extended preset: %d shaped rows, want 1", n)
+	for _, v := range av {
+		if !isExtCarrier(v.Car) {
+			t.Fatalf("extended preset must not re-test normal carrier %q", v.Car)
+		}
 	}
 }

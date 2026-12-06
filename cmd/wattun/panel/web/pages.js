@@ -151,7 +151,7 @@ function speedView(body){
   };
 }
 // carrier test: a live board, one row per carrier as the manager tests it (ATROW lines), the winner marked
-const PRESETS={normal:'standard carriers',fast:'anti-censor fast',anti:'anti-censor grid',reverse:'reverse only',extended:'extended (shaped too)'};
+const PRESETS={normal:'standard carriers',fast:'anti-censor',anti:'anti-censor full',reverse:'reverse only',extended:'extended (ptcp, spray & shapes)'};
 const SHAPED=new Set(['sit','6to4','xfrm-ipsec','etherip','l2tpv3','fou-gre','gue-ipip','vxlan','geneve','dnscrypt-udp','ntp-direct','openvpn-dco','srtp-direct']);
 const NOBOND=new Set(['ptcp','spray']); // the hopping raw carriers: single carrier only, like the shapes (engine hopCarrier)
 // a row label's kind, as the manager builds them (mgr/auto.go avAdd): "tcp", "wss via CDN", "tcp reverse", "vxlan (shape only)"
@@ -446,10 +446,10 @@ function decodeTok(t){t=(t||'').trim();if(!/^wat1:\S+$/.test(t))return null;
       ext:d.split(',').some(e=>SHAPED.has(e.split(':')[0])),pairing:(f[6]||'')==='1'&&f.some(x=>/^pair=/.test(x))}}catch(e){return null}}
 // test presets as cards: what each finds, how long it takes
 const TESTS=[['normal','Normal','Direct, CDN and reverse carriers','1-3 min'],
-  ['fast','Anti-censor quick','rst/synrst on 3 SNIs, for a filtered route','4-6 min'],
-  ['anti','Anti-censor full','Every fake-SNI, desync and fingerprint mix','15-40 min'],
-  ['reverse','Reverse only','The exit server dials here, for when its ports are blocked','1-2 min'],
-  ['extended','Extended','Normal plus 13 shaped carriers','4-7 min']];
+  ['fast','Anti-censor','rst/synrst on tcp, tls, wss × 3 SNIs','1-3 min'],
+  ['anti','Anti-censor full','All working desync modes + TLS frag & fingerprints','6-12 min'],
+  ['reverse','Reverse only','The exit server dials here (incl. icmp & udp)','1-2 min'],
+  ['extended','Extended','ptcp, spray and 13 shaped carriers','2-3 min']];
 // carrier picker groups: [groupLabel, cols, [[id, label, badge?], ...]]
 const CARS_DIR=[
   ['Core',4,[['tcp','tcp'],['tls','tls'],['udp','udp'],['udp-hop','udp hop','hop']]],

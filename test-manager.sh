@@ -1326,10 +1326,10 @@ bin_ver_ok() { ver_ge 3.3.8 "$1" && echo 1; return 0; }
 T_AUTO=$FULL_PLAN; auto_variants
 chk "wraith: no hop row without a 3.3.9 engine" "${#AV_LABEL[@]}" "17"
 chk "wraith: v_udp_hop range" "$(v_udp_hop 12 && v_udp_hop 0 && ! v_udp_hop 1 2>/dev/null && ! v_udp_hop 1001 2>/dev/null && ! v_udp_hop x 2>/dev/null && echo y)" "y"
-# Test presets (2026-11-21): fast = rst/synrst x the 3 fast SNIs on the plan's anti carriers (plain direct rows stay);
+# Test presets (4.5.7): fast = ONLY rst/synrst x 3 fast SNIs on tcp/tls/wss (no re-testing Normal);
 # reverse = only the plan's r= rows. Both ride the normal at_to_t apply path (the fast rows are av_anti rows).
 T_AUTO='d=udp:4443,tcp:4443,tls:8443;r=tcp:24431,tls:24432'; AT_PRESET=fast; auto_variants
-chk "preset fast: icmp + 3 direct + 12 anti + icmp-rev + 2 r rows" "${#AV_LABEL[@]}" "19"
+chk "preset fast: only the 12 anti rows (tcp/tls x 2 modes x 3 SNIs)" "${#AV_LABEL[@]}" "12"
 chk "preset fast: only rst/synrst modes" "$(for ((i=0;i<${#AV_LABEL[@]};i++)); do av_anti "$i" && echo "${AV_FM[$i]}"; done | sort -u | tr '\n' ' ')" "rst synrst "
 chk "preset fast: only the 3 fast SNIs" "$(for ((i=0;i<${#AV_LABEL[@]};i++)); do av_anti "$i" && echo "${AV_FS[$i]}"; done | sort -u | tr '\n' ' ')" "cloudflare.com irancell.ir mci.ir "
 AT_PRESET=reverse; auto_variants
@@ -1340,7 +1340,7 @@ eval "bin_ver_ok() $(declare -f _bvo | tail -n +2)"
 T_AUTO=$_T_AUTO; T_PEER=$_T_PEER; T_PATH=$_T_PATH; T_SNI=$_T_SNI; AT_PRESET=$_AT_PRESET
 # B1: auto_rplan_build with a base uses sequential ports; without a base it picks random (auto_pick_rplan)
 AUTO_RPLAN=$(auto_rplan_build 24431) # build with known base for deterministic test
-chk "auto reverse plan: one port per AUTO_VAR_REVERSE carrier" "$AUTO_RPLAN" "tcp:24431,tls:24432,ws:24433,wss:24434,h2:24435,h2c:24436,grpc:24437"
+chk "auto reverse plan: one port per AUTO_VAR_REVERSE carrier" "$AUTO_RPLAN" "udp:24431,tcp:24432,tls:24433,ws:24434,wss:24435,h2:24436,h2c:24437,grpc:24438"
 _AVR=$AUTO_VAR_REVERSE; AUTO_VAR_REVERSE='icmp tcp udp'
 chk "auto reverse plan: follows the data list" "$(auto_rplan_build 24431)" "tcp:24431,udp:24432"
 AUTO_VAR_REVERSE=$_AVR
@@ -1376,7 +1376,7 @@ chk "Iran gate: gre works on 3.2 (B2)" "${AT_SKIPPED}/${#AV_LABEL[@]}" "/3"
 T_AUTO='d=vxlan:4789;r=icmp'; auto_variants
 chk "Iran gate: a shaped variant is skipped on 3.2 (B2)" "${AT_SKIPPED}/${#AV_LABEL[@]}" "vxlan/2"
 VER=3.3.0; T_AUTO='d=vxlan:4789,sit;r=icmp'; AT_PRESET=extended; auto_variants; AT_PRESET=normal
-chk "Iran gate: shaped variants work on 3.3 (B2)" "${AT_SKIPPED}/${#AV_LABEL[@]}" "/4"
+chk "Iran gate: shaped variants work on 3.3 (B2)" "${AT_SKIPPED}/${#AV_LABEL[@]}" "/2"
 VER=3.1.0; listen_blocked() { return 1; }; auto_pick_ports
 chk "Kharej gate: gre/ipip are left out of the plan on 3.1 (B2)" "$(plan_has "$AUTO_D" gre && echo y || echo n)/$AUTO_SKIP" "n/gre, ipip"
 VER=3.2.0; auto_pick_ports
@@ -1392,11 +1392,12 @@ VER=3.3.0
 bin_ver() { echo "$VER"; }
 bin_ver_ok() { ver_ge "$(bin_ver)" "$1" && echo 1; }
 T_AUTO='d=vxlan:4789,sit,gre;r=icmp'; T_PEER='203.0.113.10'; AT_PRESET=extended; auto_variants
-chk "shaped variants: UDP shape peer carries the plan port (B4)" "${AV_PEER[1]}" "203.0.113.10:4789"
-chk "shaped variants: raw shape peer is bare (B4)" "${AV_PEER[2]}" "203.0.113.10"
-chk "shaped variants: gre peer is bare (B4)" "${AV_PEER[3]}" "203.0.113.10"
-chk "shaped variants: labels warn they are shapes (B4)" "$(grep -o 'shape only' <<<"${AV_LABEL[1]} ${AV_LABEL[2]}" | wc -l | tr -d ' ')" "2"
-chk "shaped variants: no anti/CDN variants are generated (B4)" "${#AV_LABEL[@]}" "5"
+chk "shaped variants: UDP shape peer carries the plan port (B4)" "${AV_PEER[0]}" "203.0.113.10:4789"
+chk "shaped variants: raw shape peer is bare (B4)" "${AV_PEER[1]}" "203.0.113.10"
+chk "shaped variants: labels warn they are shapes (B4)" "$(grep -o 'shape only' <<<"${AV_LABEL[0]} ${AV_LABEL[1]}" | wc -l | tr -d ' ')" "2"
+chk "shaped variants: extended tests only extended rows, no normal/anti/CDN overlap (B4)" "${#AV_LABEL[@]}" "2"
+AT_PRESET=normal; auto_variants
+chk "shaped variants: normal tests gre (bare peer) and skips shaped rows (B4)" "${AV_CAR[1]}|${AV_PEER[1]}|${#AV_LABEL[@]}" "gre|203.0.113.10|3"
 # bond picker: a shaped row must never be joined (the engine refuses shaped-in-bond)
 AV_LABEL=(vxlan tcp sit); AV_CAR=(vxlan tcp sit); AV_KIND=(d d d); AV_PEER=('203.0.113.10:4789' '203.0.113.10:4443' '203.0.113.10')
 AT_RANK=(1 0 2); AR_DOWN=(10 20 30); AR_UP=(1 2 3); NI_PICK=bond
@@ -2192,7 +2193,7 @@ EOF
 
   # WS4: auto_pick_rplan picks distinct non-colliding blocks in 30000..39990
   rp1=$(auto_pick_rplan)
-  b1=${rp1#tcp:}; b1=${b1%%,*}
+  b1=$(plan_port "$rp1" tcp)
   chk "3.3.8 WS4: auto_pick_rplan picks in 10000..32767" "$([ "$b1" -ge 10000 ] && [ "$b1" -le 32767 ] && echo y || echo n)" "y"
   printf 'mode: server\nlisten-tcp: ":%s"\n' "$b1" >"$WAT_CONF/t_rp1.yml"
   chk "3.3.8 WS4: busy reverse block is avoided" "$(for _i in 1 2 3 4 5; do rp2=$(auto_pick_rplan); [ "$rp2" = "$rp1" ] && echo dup; done)" ""
@@ -2477,7 +2478,7 @@ EOF
   chk "conflict: a normal tunnel keeps its name" \
     "$(eval "$_tul"; listen_conflict_desc tcp 26443)" "tunnel 'probe-12345'"
   rm -f "$WAT_CONF/hidden2.yml" "$WAT_CONF/probe-$_ts.yml" "$WAT_CONF/probe-$_ts-2.yml" "$WAT_CONF/probe-12345.yml"
-  chk "mgr: MGR_VERSION bumped (4.5.5)" "$(sed -n 's/^MGR_VERSION=\([0-9]*\).*/\1/p' wattun-manager | head -1)" "2026120601"
+  chk "mgr: MGR_VERSION bumped (4.5.7)" "$(sed -n 's/^MGR_VERSION=\([0-9]*\).*/\1/p' wattun-manager | head -1)" "2026120602"
 
   # refresh_token keeps field 10 when the allowed ports change
   role() { echo Kharej; }

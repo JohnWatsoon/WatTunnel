@@ -73,7 +73,7 @@ sums_verify() { # sums sig [pubfile]: the optional third argument lets the self-
   return "$rc"
 }
 sums_has() { grep -qx -- "$3  $2" "$1"; } # sums name sha
-MGR_VERSION=2026120601   # YYYYMMDDNN; install.sh refuses to replace a newer manager with an older one
+MGR_VERSION=2026120602   # YYYYMMDDNN; install.sh refuses to replace a newer manager with an older one
 HEAL_UNIT=$WAT_PREFIX-heal
 MCONF=$CONF/.manager.conf
 self_cmd() { # the command to type to start this manager (user-facing hints)
@@ -4225,8 +4225,8 @@ AUTO_VAR_DIRECT='icmp udp tcp tls wss h2 grpc ws h2c gre ipip'
 AUTO_VAR_EXT_UDP=$SHAPED_UDP # extended-only UDP-tier shapes (conventional/allocated port)
 AUTO_VAR_EXT_RAW=$SHAPED_RAW # extended-only raw-tier shapes (bare plan entry, no listen/firewall)
 AUTO_VAR_CDN='wss grpc'
-AUTO_VAR_REVERSE='icmp tcp tls ws wss h2 h2c grpc'
-AUTO_VAR_ANTI='tcp tls wss h2 grpc ws h2c'
+AUTO_VAR_REVERSE='icmp udp tcp tls ws wss h2 h2c grpc'
+AUTO_VAR_ANTI='tcp tls wss'
 # Anti-censor fast preset (2026-11-21): the two desync modes that clear a permit-list filter in the field
 # (rst, synrst — see the anti grid's field note) against the two operator allowlist SNIs and the Cloudflare
 # edge name: 6 rows per direct pool carrier instead of the full grid's ~28, minutes instead of half an hour.
@@ -4652,7 +4652,10 @@ companion_create() { # name ip [no_start=0]
     echo "carrier: $cars"
     echo "reverse: true"
     ipv4_ok "$ip" && echo "peer-icmp: $ip"
-    for c in ${rp//,/ }; do echo "peer-${c%%:*}: $(join_hp "$ip" "${c##*:}")"; done
+    for c in ${rp//,/ }; do
+      echo "peer-${c%%:*}: $(join_hp "$ip" "${c##*:}")"
+      [ "${c%%:*}" = udp ] && echo 'listen-udp: ":0"'
+    done
     echo "path: ${T_PATH:-/wat}"
     echo "pool-rotate: 30m"
     [ -n "$m" ] && echo "metrics: 127.0.0.1:$m" # F25: write no invalid metrics: line when the range is exhausted
@@ -5051,6 +5054,7 @@ auto_variants_anti() { # direct plan part
     p=$(plan_port "$d" "$c"); [ -n "$p" ] || continue
     hp=$(join_hp "$AT_ADDR" "$p")
     for fm in $AC_ALLMODES; do
+      case "$fm" in fakeip|auto) continue ;; esac
       av_add "$c $fm $first" "$c" d "$hp" '' '' '' '' '' "$first" "$fm"
     done
     for fs in ${others//,/ }; do
@@ -5085,24 +5089,37 @@ auto_variants() { # T_* from the auto token -> AV_* (the token's plan is the sou
   AV_FS=(); AV_FM=(); AV_X=()
   split_hp "$T_PEER"; AT_ADDR=$HP_HOST; AT_PATH=${T_PATH:-/wat}; AT_SKIPPED=''
   d=$(plan_part "$T_AUTO" d); r=$(plan_part "$T_AUTO" r)
-  # reverse preset: only the plan's r= variants — for routes where nothing but reverse passes
+  case "$AT_PRESET" in
+    fast) auto_variants_fast "$d"; return 0 ;;
+    anti) auto_variants_anti "$d"; return 0 ;;
+    extended)
+      for c in ${d//,/ }; do
+        name=${c%%:*}; p=$(plan_entry_port "$c")
+        is_ext_carrier "$name" || continue
+        is_raw_carrier "$name" && ! ipv4_ok "$AT_ADDR" && continue
+        if ! carrier_ok_here "$name"; then AT_SKIPPED+="${AT_SKIPPED:+, }$name"; continue; fi
+        if is_shaped_raw "$name"; then av_add "$name (shape only)" "$name" d "$AT_ADDR" '' ''
+        elif is_shaped_udp "$name"; then av_add "$name (shape only)" "$name" d "$(join_hp "$AT_ADDR" "$p")" '' ''
+        elif [ -n "$p" ]; then av_add "$name" "$name" d "$(join_hp "$AT_ADDR" "$p")" '' ''
+        else av_add "$name" "$name" d "$AT_ADDR" '' ''; fi
+      done
+      return 0 ;;
+  esac
+  # normal: standard direct + CDN + reverse; reverse: reverse only
   if [ "$AT_PRESET" != reverse ]; then
   ipv4_ok "$AT_ADDR" && av_add icmp icmp d "$AT_ADDR" '' ''
-  for c in ${d//,/ }; do # plan order = test order; a bare entry is a port-less raw carrier (gre/ipip/shaped raw)
+  for c in ${d//,/ }; do # plan order = test order; a bare entry is a port-less raw carrier (gre/ipip)
     name=${c%%:*}; p=$(plan_entry_port "$c")
     [ "$name" = icmp ] && continue # the bare-IP icmp variant is the first row, added above
     is_raw_carrier "$name" && ! ipv4_ok "$AT_ADDR" && continue
     if ! carrier_ok_here "$name"; then AT_SKIPPED+="${AT_SKIPPED:+, }$name"; continue; fi # B2: Iran skips what it cannot run
-    if { is_shaped_raw "$name" || is_shaped_udp "$name"; } && [ "$AT_PRESET" != extended ]; then continue # Extended preset rows (3.6.0)
-    elif is_shaped_raw "$name"; then av_add "$name (shape only)" "$name" d "$AT_ADDR" '' ''
-    elif is_shaped_udp "$name"; then av_add "$name (shape only)" "$name" d "$(join_hp "$AT_ADDR" "$p")" '' ''
-    elif [ -n "$p" ]; then av_add "$name" "$name" d "$(join_hp "$AT_ADDR" "$p")" '' ''
+    if is_ext_carrier "$name"; then continue; fi # shaped carriers, ptcp and spray belong to the Extended preset (4.5.7)
+    if [ -n "$p" ]; then av_add "$name" "$name" d "$(join_hp "$AT_ADDR" "$p")" '' ''
     else av_add "$name" "$name" d "$AT_ADDR" '' ''; fi
     # Wraith (3.3.9, Iran side only): the same udp port from a new source port every 12-18 packets; any Kharej works
     [ "$name" = udp ] && [ -n "$p" ] && [ -n "$(bin_ver_ok 3.3.9)" ] \
       && av_add "udp hop" udp d "$(join_hp "$AT_ADDR" "$p")" '' '' '' '' '' '' '' "-udp-hop=$AT_HOP"
   done
-  case "$AT_PRESET" in anti) auto_variants_anti "$d" ;; fast) auto_variants_fast "$d" ;; esac
   fi
   if [ -n "$T_SNI" ] && [ "$AT_PRESET" != reverse ]; then
     for c in $AUTO_VAR_CDN; do # h2 never connects through Cloudflare
@@ -5217,7 +5234,7 @@ at_start() { # i metrics-port [dummy-map-port] : start a throw-away client for v
   a+=(-map "$dmap:1@127.0.0.1")
   if [ "${AV_KIND[$i]}" = r ]; then
     a+=(-reverse)
-    if is_pool "$car"; then a+=(-listen ":${AV_PORT[$i]}"); fi
+    if is_rpool "$car"; then a+=(-listen ":${AV_PORT[$i]}"); fi
   fi
   timeout -k 2 "$AT_LIM" "$BIN" "${a[@]}" >"$AT_DIR/client.$i.log" 2>&1 &
   AT_PID=$!

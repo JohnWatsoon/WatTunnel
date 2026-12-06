@@ -69,27 +69,24 @@ const autoTunePool = "sessions:1,2,4,8,16 conns:4,8,32,64"
 
 const autoVarDirect = "icmp udp tcp tls wss h2 grpc ws h2c gre ipip" // bash AUTO_VAR_DIRECT (3.3.9-4.0.2 lost wss h2 grpc)
 const autoVarCDN = "wss grpc"
-const autoVarReverse = "icmp tcp tls ws wss h2 h2c grpc"
-const autoVarAnti = "tcp tls wss h2 grpc ws h2c"
+const autoVarReverse = "icmp udp tcp tls ws wss h2 h2c grpc" // 4.5.7: includes udp reverse
+const autoVarAnti = "tcp tls wss"                            // 4.5.7: 3 distinct wire shapes (raw TCP mimic, plain TLS, HTTPS/WS); drops cleartext ws/h2c and TLS-hello duplicates h2/grpc
 const acAllModes = "rst synrst paws seq seqsum sum ttl split hlen0 fakeip ff all auto"
 const acSNIs = "mci.ir,irancell.ir,tci.ir,divar.ir"
 
-// The anti-censor fast preset's cut of the grid (2026-11-21): the two desync modes that clear a permit-list
-// filter in the field (rst, synrst — see the anti grid's field note) against the two operator allowlist SNIs
-// and the Cloudflare edge name — 6 rows per direct pool carrier instead of the full grid's ~28.
+// The anti-censor fast preset's cut of the grid (4.5.7): rst/synrst on tcp, tls, wss x 3 SNIs = 18 rows
+// (without re-testing all plain Normal rows first).
 const acFastModes = "rst synrst"
 const acFastSNIs = "mci.ir irancell.ir cloudflare.com"
 
 // at_preset time estimates shown in the Test mode menu (one table so they can be tuned without touching the
-// box rows): screening rows x ~20 s a row at the 8-16 MB probe sizes and the ~8 MB/s budget rate, rounded to
-// a range. normal ~14 rows -> ~1-3 min; fast ~14 + 7x6 rows -> ~4-6 min; anti ~200 rows -> ~15-40 min;
-// reverse ~8 rows -> ~1-2 min.
+// box rows): each preset tests only its own slice — no overlap (4.5.7).
 const (
 	atEstNormal  = "~1-3 min"
-	atEstFast    = "~4-6 min"
-	atEstAnti    = "~15-40 min"
+	atEstFast    = "~1-3 min"
+	atEstAnti    = "~6-12 min"
 	atEstReverse = "~1-2 min"
-	atEstExt     = "~4-7 min"
+	atEstExt     = "~2-3 min"
 )
 
 const atScreenMBStart = 8
@@ -1029,7 +1026,11 @@ func companionCreate(name, ip string, noStart bool) error {
 		b.WriteString("peer-icmp: " + ip + "\n")
 	}
 	for _, c := range strings.Split(rp, ",") {
-		fmt.Fprintf(&b, "peer-%s: %s\n", strings.SplitN(c, ":", 2)[0], JoinHP(ip, planEntryPort(c)))
+		cn := strings.SplitN(c, ":", 2)[0]
+		fmt.Fprintf(&b, "peer-%s: %s\n", cn, JoinHP(ip, planEntryPort(c)))
+		if cn == "udp" {
+			b.WriteString("listen-udp: \":0\"\n") // ephemeral source port for reverse UDP punching (never collide with :4443)
+		}
 	}
 	path := tok.Path
 	if path == "" {
@@ -1605,7 +1606,7 @@ func avAdd(label, car, kind, peer, port, sni, fp, ech, frag, fs, fm, extra strin
 	ar = append(ar, result{}) // keeps AR_* as long as AV_* for variants added while testing
 }
 
-// auto_variants_anti — the anti-censor preset grid.
+// auto_variants_anti — the anti-censor preset grid (skips fakeip which needs -fake-ip, and auto which probes on its own).
 func autoVariantsAnti(d string) {
 	first := strings.SplitN(acSNIs, ",", 2)[0]
 	others := strings.Join(append(strings.Split(acSNIs, ",")[1:], "www.cloudflare.com"), ",")
@@ -1616,6 +1617,9 @@ func autoVariantsAnti(d string) {
 		}
 		hp := JoinHP(atAddr, p)
 		for _, fm := range strings.Fields(acAllModes) {
+			if fm == "fakeip" || fm == "auto" {
+				continue
+			}
 			avAdd(c+" "+fm+" "+first, c, "d", hp, "", "", "", "", "", first, fm, "")
 		}
 		for _, fs := range strings.Split(others, ",") {
@@ -1637,9 +1641,9 @@ func autoVariantsAnti(d string) {
 	}
 }
 
-// auto_variants_fast — the fast preset's cut of the anti grid: every direct pool carrier x acFastModes x
-// acFastSNIs. The rows are ordinary anti variants (avAnti sees the fake-sni/fake-mode pair), so the ranked
-// table, the 8 % rank margin and atToT's fake-sni/fake-mode lines all apply unchanged — no separate apply path.
+// auto_variants_fast — the fast preset's cut of the anti grid: autoVarAnti x acFastModes x acFastSNIs.
+// The rows are ordinary anti variants (avAnti sees the fake-sni/fake-mode pair), so the ranked table,
+// the 8 % rank margin and atToT's fake-sni/fake-mode lines all apply unchanged — no separate apply path.
 func autoVariantsFast(d string) {
 	for _, c := range strings.Fields(autoVarAnti) {
 		p := planPort(d, c)
@@ -1655,7 +1659,7 @@ func autoVariantsFast(d string) {
 	}
 }
 
-// auto_variants — T_* from the auto token -> AV_* (B1/B2/B4).
+// auto_variants — T_* from the auto token -> AV_* (B1/B2/B4; 4.5.7: non-overlapping presets).
 func autoVariants(tok Token) {
 	av, ar = nil, nil
 	avTok = tok
@@ -1666,7 +1670,54 @@ func autoVariants(tok Token) {
 	}
 	atScreenSkipped = ""
 	d, r := planSplitShaped(planPart(tok.Auto, "d"), planPart(tok.Auto, "r"))
-	// reverse preset: only the plan's r= variants — for routes where nothing but reverse passes
+	switch atPreset {
+	case "fast":
+		autoVariantsFast(d)
+		ar = make([]result, len(av))
+		return
+	case "verdict": // internal: plain carrier row(s) + fast anti-censor grid for scepterACVerdict (no icmp/reverse)
+		for _, c := range strings.Split(d, ",") {
+			name := strings.SplitN(c, ":", 2)[0]
+			if p := planEntryPort(c); name != "" && p != "" && carrierOkHere(name) {
+				avAdd(name, name, "d", JoinHP(atAddr, p), "", "", "", "", "", "", "", "")
+			}
+		}
+		autoVariantsFast(d)
+		ar = make([]result, len(av))
+		return
+	case "anti":
+		autoVariantsAnti(d)
+		ar = make([]result, len(av))
+		return
+	case "extended":
+		for _, c := range strings.Split(d, ",") {
+			name := strings.SplitN(c, ":", 2)[0]
+			p := planEntryPort(c)
+			if !isExtCarrier(name) {
+				continue
+			}
+			if IsRawCarrier(name) && !isIPv4(atAddr) {
+				continue
+			}
+			if !carrierOkHere(name) {
+				atScreenSkipped = joinNonEmpty(atScreenSkipped, ", ", name)
+				continue
+			}
+			switch {
+			case isShapedRaw(name):
+				avAdd(name+" (shape only)", name, "d", atAddr, "", "", "", "", "", "", "", "")
+			case isShapedUDP(name):
+				avAdd(name+" (shape only)", name, "d", JoinHP(atAddr, p), "", "", "", "", "", "", "", "")
+			case p != "":
+				avAdd(name, name, "d", JoinHP(atAddr, p), "", "", "", "", "", "", "", "")
+			default:
+				avAdd(name, name, "d", atAddr, "", "", "", "", "", "", "", "")
+			}
+		}
+		ar = make([]result, len(av))
+		return
+	}
+	// normal: standard direct + CDN + reverse; reverse: reverse only
 	if atPreset != "reverse" {
 		if isIPv4(atAddr) {
 			avAdd("icmp", "icmp", "d", atAddr, "", "", "", "", "", "", "", "")
@@ -1684,29 +1735,18 @@ func autoVariants(tok Token) {
 				atScreenSkipped = joinNonEmpty(atScreenSkipped, ", ", name)
 				continue
 			}
-			if (isShapedRaw(name) || isShapedUDP(name)) && atPreset != "extended" {
-				continue // the 13 shaped carriers are the Extended preset's rows (3.6.0)
+			if isExtCarrier(name) {
+				continue // shaped carriers, ptcp and spray belong to the Extended preset (4.5.7)
 			}
-			switch {
-			case isShapedRaw(name):
-				avAdd(name+" (shape only)", name, "d", atAddr, "", "", "", "", "", "", "", "")
-			case isShapedUDP(name):
-				avAdd(name+" (shape only)", name, "d", JoinHP(atAddr, p), "", "", "", "", "", "", "", "")
-			case p != "":
+			if p != "" {
 				avAdd(name, name, "d", JoinHP(atAddr, p), "", "", "", "", "", "", "", "")
 				// Wraith (3.3.9, Iran side only): the same udp port from a new source port every 12-18 packets
 				if name == "udp" && binVerOK("3.3.9") {
 					avAdd("udp hop", "udp", "d", JoinHP(atAddr, p), "", "", "", "", "", "", "", "-udp-hop="+atHop)
 				}
-			default:
+			} else {
 				avAdd(name, name, "d", atAddr, "", "", "", "", "", "", "", "")
 			}
-		}
-		switch atPreset {
-		case "anti":
-			autoVariantsAnti(d)
-		case "fast":
-			autoVariantsFast(d)
 		}
 		if tok.SNI != "" {
 			for _, c := range strings.Fields(autoVarCDN) { // h2 never connects through Cloudflare
@@ -1729,7 +1769,7 @@ func autoVariants(tok Token) {
 	if isIPv4(atAddr) {
 		avAdd("icmp reverse", "icmp", "r", atAddr, "", "", "", "", "", "", "", "")
 	}
-	for _, c := range strings.Split(r, ",") { // reverse plan: icmp first, then pool legs
+	for _, c := range strings.Split(r, ",") { // reverse plan: icmp first, then udp and pool legs
 		name := strings.SplitN(c, ":", 2)[0]
 		p := planEntryPort(c)
 		if name == "icmp" || p == "" {
@@ -2362,7 +2402,7 @@ func atProbeRun(i, waitSecs int, measure bool) {
 	args = append(args, "-map", fmt.Sprintf("%d:1@127.0.0.1", dmap))
 	if av[i].Kind == "r" {
 		args = append(args, "-reverse")
-		if IsPool(av[i].Car) && av[i].Port != "" {
+		if isRpool(av[i].Car) && av[i].Port != "" {
 			// Kharej picked this port; if something here holds it the probe cannot listen and would only time out
 			if pn, _ := strconv.Atoi(av[i].Port); pn > 0 && p2PortBusy(pn, p2Rproto(av[i].Car)) {
 				ar[i].Why = "port " + av[i].Port + " busy here"
@@ -2597,11 +2637,11 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 			return keyLabel(k) + strings.Repeat(" ", 7-len(k)) + fmt.Sprintf("%-20s", label) + GRY + fmt.Sprintf("%-28s", desc) + est + RST
 		}
 		rows := []string{
-			row("Enter", "Normal", "the standard carriers", atEstNormal),
-			row("f", "Anti-censor quick", "rst/synrst on 3 SNIs", atEstFast),
-			row("a", "Anti-censor full", "full grid, fake SNI", atEstAnti)}
+			row("Enter", "Normal", "direct, CDN & reverse", atEstNormal),
+			row("f", "Anti-censor", "rst/synrst on tcp/tls/wss", atEstFast),
+			row("a", "Anti-censor full", "all modes + TLS frag/fp", atEstAnti)}
 		if hasExt { // a pairing token never carries them: no row that can only refuse (field report 2026-12-04)
-			rows = append(rows, row("x", "Extended", "13 shaped carriers too", atEstExt))
+			rows = append(rows, row("x", "Extended", "ptcp, spray & 13 shapes", atEstExt))
 		}
 		rows = append(rows,
 			row("r", "Reverse only", "the exit server dials here", atEstReverse),

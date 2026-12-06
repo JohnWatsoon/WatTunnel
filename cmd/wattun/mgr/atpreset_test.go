@@ -21,12 +21,16 @@ func TestAutoVariantsFastGrid(t *testing.T) {
 	atSetupPresets(t)
 	atPreset = "fast"
 	autoVariants(Token{Carrier: "auto", Peer: "203.0.113.10",
-		Auto: "d=udp:4443,tcp:4443,tls:8443;r=tcp:24431,tls:24432"})
+		Auto: "d=udp:4443,tcp:4443,tls:8443,ws:8080,h2c:8081;r=udp:24430,tcp:24431,tls:24432"})
 	var anti []variant
 	for _, v := range av {
-		if avAnti(v) {
-			anti = append(anti, v)
+		if !avAnti(v) {
+			t.Fatalf("fast preset must not re-test plain/reverse row %q", v.Label)
 		}
+		if v.Car == "ws" || v.Car == "h2c" {
+			t.Fatalf("fast preset must not test cleartext HTTP carrier %q", v.Car)
+		}
+		anti = append(anti, v)
 	}
 	if len(anti) != 2*2*3 { // 2 anti carriers of the plan (tcp, tls) x 2 modes x 3 SNIs
 		t.Fatalf("anti rows = %d: %+v", len(anti), anti)
@@ -61,11 +65,29 @@ func TestAutoVariantsFastGrid(t *testing.T) {
 	}
 }
 
+func TestAutoVariantsAntiGrid(t *testing.T) {
+	atSetupPresets(t)
+	atPreset = "anti"
+	autoVariants(Token{Carrier: "auto", Peer: "203.0.113.10",
+		Auto: "d=udp:4443,tcp:4443,tls:8443,wss:9443,ws:8080,h2:8444;r=udp:24430,tcp:24431"})
+	if len(av) == 0 {
+		t.Fatal("anti preset produced 0 rows")
+	}
+	for _, v := range av {
+		if v.Kind != "d" || (v.Car != "tcp" && v.Car != "tls" && v.Car != "wss") {
+			t.Fatalf("unexpected row in anti preset: %+v", v)
+		}
+		if v.FM == "fakeip" || v.FM == "auto" {
+			t.Fatalf("broken/redundant mode %q must be skipped in anti preset", v.FM)
+		}
+	}
+}
+
 func TestAutoVariantsReverseOnly(t *testing.T) {
 	atSetupPresets(t)
 	atPreset = "reverse"
 	autoVariants(Token{Carrier: "auto", Peer: "203.0.113.10", SNI: "cf.example.com",
-		Auto: "d=udp:4443,tcp:4443,tls:8443;r=tcp:24431,tls:24432"})
+		Auto: "d=udp:4443,tcp:4443,tls:8443;r=udp:24430,tcp:24431,tls:24432"})
 	var labels []string
 	for _, v := range av {
 		if v.Kind != "r" {
@@ -73,7 +95,7 @@ func TestAutoVariantsReverseOnly(t *testing.T) {
 		}
 		labels = append(labels, v.Label)
 	}
-	want := "icmp reverse,tcp reverse,tls reverse"
+	want := "icmp reverse,udp reverse,tcp reverse,tls reverse"
 	if got := strings.Join(labels, ","); got != want {
 		t.Errorf("rows = %q (want %q)", got, want)
 	}
