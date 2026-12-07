@@ -187,8 +187,26 @@ async function api(path,opts={}){
 /* ---------- globe (login) ---------- */
 const globe={pts:null,raf:0,stop:null};
 function buildGlobe(){
-  const N=14000,pts=[],ga=Math.PI*(3-Math.sqrt(5));
-  for(let i=0;i<N;i++){const y=1-(i/(N-1))*2,rr=Math.sqrt(1-y*y),th=ga*i;const lat=Math.asin(y)*180/Math.PI;const lon=Math.atan2(Math.sin(th)*rr,Math.cos(th)*rr)*180/Math.PI;const land=isLand(lon,lat);pts.push({lon:lon*Math.PI/180,lat:lat*Math.PI/180,land,reg:land?regionOf(lon,lat):0,n:hash(lon,lat)})}
+  // Dense 28k Fibonacci sphere storing only land points with 4-neighbor coastline detection
+  // and soft radial hub proximity tinting: 2x sharper continents at lower per-frame cost.
+  const N=28000,pts=[],ga=Math.PI*(3-Math.sqrt(5)),deg=Math.PI/180;
+  const hubs=[ANCHORS[0],ANCHORS[1],ANCHORS[2]];
+  for(let i=0;i<N;i++){
+    const y=1-(i/(N-1))*2,rr=Math.sqrt(1-y*y),th=ga*i;
+    const lat=Math.asin(y)/deg,lon=Math.atan2(Math.sin(th)*rr,Math.cos(th)*rr)/deg;
+    if(!isLand(lon,lat))continue;
+    const dl=1.15/Math.max(0.25,Math.cos(lat*deg));
+    const coast=!isLand(lon+dl,lat)||!isLand(lon-dl,lat)||!isLand(lon,lat+1.15)||!isLand(lon,lat-1.15);
+    let hub=0,tint=0;
+    const dIr=Math.hypot(lon-IRAN_LL[0],(lat-IRAN_LL[1])*1.25);
+    if(regionOf(lon,lat)){hub=-1;tint=0.88}
+    else if(dIr<11){hub=-1;tint=Math.pow(1-dIr/11,1.6)*0.78}
+    for(let h=0;h<hubs.length;h++){
+      const d=Math.hypot(lon-hubs[h][0],(lat-hubs[h][1])*1.25);
+      if(d<8.5){const t2=Math.pow(1-d/8.5,1.5)*0.85;if(t2>tint){hub=h+1;tint=t2}}
+    }
+    pts.push({lon:lon*deg,lat:lat*deg,coast,hub,tint,n:hash(lon,lat)});
+  }
   globe.pts=pts;
 }
 function orth(lon,lat,l0,p0,alt){const cl=Math.cos(lat);const x=cl*Math.sin(lon-l0);const y=Math.cos(p0)*Math.sin(lat)-Math.sin(p0)*cl*Math.cos(lon-l0);const z=Math.sin(p0)*Math.sin(lat)+Math.cos(p0)*cl*Math.cos(lon-l0);return [x*alt,y*alt,z]}
@@ -196,42 +214,137 @@ function slerp(a,b,s){const toV=p=>{const lo=p[0]*Math.PI/180,la=p[1]*Math.PI/18
 function startGlobe(){
   const c=$('#globe');if(!globe.pts)buildGlobe();
   let g=fitCanvas(c);const t0=performance.now();
-  const ro=new ResizeObserver(()=>{g=fitCanvas(c)});ro.observe(c);
+  const ro=new ResizeObserver(()=>{if(c.clientWidth&&c.clientHeight)g=fitCanvas(c)});ro.observe(c);
+  let mx=0,my=0,px=0,py=0;
+  const onMove=e=>{if(RM)return;const r=c.getBoundingClientRect();if(!r.width||!r.height)return;
+    mx=((e.clientX-r.left)/r.width-0.5)*2;my=((e.clientY-r.top)/r.height-0.5)*2};
+  const onLeave=()=>{mx=0;my=0};
+  c.parentNode.addEventListener('pointermove',onMove,{passive:true});
+  c.parentNode.addEventListener('pointerleave',onLeave,{passive:true});
+  const routes=[[ANCHORS[0],0.16,0.0],[ANCHORS[1],0.12,0.38],[ANCHORS[2],0.14,0.71]];
+  const deg=Math.PI/180;
   const draw=(now)=>{
     const {x,w,h}=g;const t=(now-t0)/1000;x.clearRect(0,0,w,h);
-    const R=Math.min(w*0.62,h*0.78),cx=w*0.5,cy=h*0.68;
-    const l0=(28+(RM?0:Math.sin(t*0.07)*14))*Math.PI/180,p0=33*Math.PI/180;
-    const intro=RM?1:Math.min(1,t/1.8);
-    for(const p of globe.pts){
-      const q=orth(p.lon,p.lat,l0,p0,1);if(q[2]<0)continue;
-      const sx=cx+q[0]*R,sy=cy-q[1]*R;if(sy>h+4||sy<-4||sx<-4||sx>w+4)continue;
-      const appear=Math.max(0,Math.min(1,(intro*1.3-(1-q[2]))*2.2));if(appear<=0)continue;
-      const shade=0.25+0.75*q[2];
-      if(p.reg){x.fillStyle=`rgba(${C_IR},${(0.95*shade*appear).toFixed(3)})`;x.beginPath();x.arc(sx,sy,1.35,0,6.283);x.fill()}
-      else if(p.land){x.fillStyle=`rgba(236,236,240,${((0.42+0.3*p.n)*shade*appear).toFixed(3)})`;x.beginPath();x.arc(sx,sy,1.2,0,6.283);x.fill()}
-      else{x.fillStyle=`rgba(236,236,240,${(0.06*shade*appear).toFixed(3)})`;x.fillRect(sx-.5,sy-.5,1,1)}
+    px+=(mx-px)*0.05;py+=(my-py)*0.05;
+    const R=Math.min(w*0.43,h*0.44),cx=w*0.5,cy=h*0.51;
+    const l0=(26+(RM?0:Math.sin(t*0.09)*12+px*9))*deg;
+    const p0=(34+(RM?0:Math.cos(t*0.06)*3-py*6))*deg;
+    const intro=RM?1:Math.min(1,t/1.5);
+    // 1. outer atmospheric corona
+    const cor=x.createRadialGradient(cx,cy,R*0.86,cx,cy,R*1.28);
+    cor.addColorStop(0,'rgba(91,147,255,0.12)');
+    cor.addColorStop(0.45,'rgba(154,140,255,0.045)');
+    cor.addColorStop(1,'rgba(10,10,12,0)');
+    x.fillStyle=cor;x.beginPath();x.arc(cx,cy,R*1.28,0,6.283);x.fill();
+    // 2. shaded 3D sphere body
+    const sph=x.createRadialGradient(cx-R*0.28,cy-R*0.3,R*0.06,cx,cy,R);
+    sph.addColorStop(0,'rgba(28,30,40,0.92)');
+    sph.addColorStop(0.68,'rgba(14,15,20,0.96)');
+    sph.addColorStop(1,'rgba(8,8,11,0.98)');
+    x.fillStyle=sph;x.beginPath();x.arc(cx,cy,R,0,6.283);x.fill();
+    // 3. subtle front-hemisphere orbital lat/lon graticule
+    x.save();x.strokeStyle='rgba(236,236,240,0.042)';x.lineWidth=0.65;
+    for(let lat=-60;lat<=60;lat+=30){
+      x.beginPath();let down=false;
+      for(let lo=-180;lo<=180;lo+=4){const q=orth(lo*deg,lat*deg,l0,p0,1);
+        if(q[2]>0.02){const sx=cx+q[0]*R,sy=cy-q[1]*R;if(!down){x.moveTo(sx,sy);down=true}else x.lineTo(sx,sy)}else down=false}
+      x.stroke();
     }
-    x.strokeStyle='rgba(255,255,255,0.06)';x.lineWidth=1;x.beginPath();x.arc(cx,cy,R,0,6.283);x.stroke();
-    const ar=RM?1:Math.max(0,Math.min(1,(t-1.4)/1.2));
-    [[ANCHORS[0],0.11],[ANCHORS[1],0.07]].forEach(([dst,sp],k)=>{
-      const pts=[];const n=90;
-      for(let i=0;i<=n;i++){const s=i/n;const ll=slerp(IRAN_LL,dst,s);const q=orth(ll[0],ll[1],l0,p0,1+0.16*Math.sin(Math.PI*s));pts.push([cx+q[0]*R,cy-q[1]*R])}
-      for(let i=0;i<=n*ar;i+=2){const q=pts[i];x.fillStyle='rgba(255,255,255,0.32)';x.beginPath();x.arc(q[0],q[1],0.9,0,6.283);x.fill()}
-      if(ar>=1){const head=1-((t*sp+k*0.5)%1);for(let j=0;j<22;j++){const s=head+j*0.008;if(s>1)break;const q=pts[Math.round(s*n)];const a=1-j/22;x.fillStyle=`rgba(${C_OK},${(a*0.95).toFixed(3)})`;x.beginPath();x.arc(q[0],q[1],j===0?2.4:1.5*a+0.4,0,6.283);x.fill()}}
-      const e=pts[n];x.fillStyle='#f3f3f4';x.beginPath();x.arc(e[0],e[1],2.6,0,6.283);x.fill();
+    for(let lo=-180;lo<180;lo+=30){
+      x.beginPath();let down=false;
+      for(let lat=-84;lat<=84;lat+=4){const q=orth(lo*deg,lat*deg,l0,p0,1);
+        if(q[2]>0.02){const sx=cx+q[0]*R,sy=cy-q[1]*R;if(!down){x.moveTo(sx,sy);down=true}else x.lineTo(sx,sy)}else down=false}
+      x.stroke();
+    }
+    x.restore();
+    // 4. atmospheric hub glow on the surface
+    const origQ=orth(IRAN_LL[0]*deg,IRAN_LL[1]*deg,l0,p0,1);
+    const surfAura=(q,rgb,rad,al)=>{if(q[2]<=0)return;const sx=cx+q[0]*R,sy=cy-q[1]*R;
+      const g2=x.createRadialGradient(sx,sy,0,sx,sy,rad);
+      g2.addColorStop(0,`rgba(${rgb},${(al*q[2]).toFixed(3)})`);g2.addColorStop(1,`rgba(${rgb},0)`);
+      x.fillStyle=g2;x.beginPath();x.arc(sx,sy,rad,0,6.283);x.fill()};
+    x.save();x.beginPath();x.arc(cx,cy,R,0,6.283);x.clip();
+    surfAura(origQ,C_IR,R*0.36,0.28);
+    routes.forEach(([dst])=>surfAura(orth(dst[0]*deg,dst[1]*deg,l0,p0,1),C_OK,R*0.28,0.22));
+    x.restore();
+    // 5. coastline-highlighted halftone land dots
+    for(const p of globe.pts){
+      const q=orth(p.lon,p.lat,l0,p0,1);if(q[2]<0.02)continue;
+      const appear=Math.max(0,Math.min(1,(intro*1.32-(1-q[2]))*2.3));if(appear<=0)continue;
+      const sx=cx+q[0]*R,sy=cy-q[1]*R;
+      const shade=Math.pow(q[2],0.68)*appear;
+      const rad=(p.coast?1.35:0.95)*(0.62+0.38*q[2]);
+      if(p.hub!==0&&p.tint>0.08){
+        const rgb=p.hub<0?C_IR:C_OK;
+        x.fillStyle=`rgba(${rgb},${Math.min(0.96,(0.32+p.tint*0.64)*shade).toFixed(3)})`;
+        x.beginPath();x.arc(sx,sy,rad*(1+p.tint*0.18),0,6.283);x.fill();
+      }else{
+        const al=(p.coast?0.64:0.24+0.18*p.n)*shade;
+        x.fillStyle=`rgba(236,236,240,${al.toFixed(3)})`;
+        x.beginPath();x.arc(sx,sy,rad,0,6.283);x.fill();
+      }
+    }
+    // 6. Fresnel rim highlight
+    const rim=x.createLinearGradient(cx-R,cy-R,cx+R,cy+R);
+    rim.addColorStop(0,'rgba(154,140,255,0.24)');rim.addColorStop(0.45,'rgba(91,147,255,0.12)');rim.addColorStop(1,'rgba(255,255,255,0.04)');
+    x.strokeStyle=rim;x.lineWidth=1.2;x.beginPath();x.arc(cx,cy,R,0,6.283);x.stroke();
+    // 7. elevated luminous orbital arcs + bidirectional comets
+    const ar=RM?1:Math.max(0,Math.min(1,(t-0.85)/0.95));
+    const easeAr=1-Math.pow(1-ar,3);
+    const ox=cx+origQ[0]*R,oy=cy-origQ[1]*R;
+    routes.forEach(([dst,sp,off],k)=>{
+      const n=72,pts=[];
+      for(let i=0;i<=n;i++){const s=i/n,ll=slerp(IRAN_LL,dst,s);
+        const q=orth(ll[0],ll[1],l0,p0,1+0.16*Math.sin(Math.PI*s));pts.push([cx+q[0]*R,cy-q[1]*R,q[2]])}
+      const endP=pts[n];
+      if(easeAr>0){
+        const lim=Math.floor(n*easeAr);
+        const grad=x.createLinearGradient(ox,oy,endP[0],endP[1]);
+        grad.addColorStop(0,`rgba(${C_IR},0.65)`);grad.addColorStop(0.55,'rgba(91,147,255,0.48)');grad.addColorStop(1,`rgba(${C_OK},0.72)`);
+        const trace=()=>{x.beginPath();x.moveTo(pts[0][0],pts[0][1]);for(let i=1;i<=lim;i++)x.lineTo(pts[i][0],pts[i][1])};
+        x.save();trace();x.strokeStyle=grad;x.globalAlpha=0.16;x.lineWidth=6;x.lineCap='round';x.stroke();x.restore();
+        x.save();trace();x.strokeStyle=grad;x.lineWidth=1.35;x.stroke();x.restore();
+      }
+      if(easeAr>=0.98&&!RM){
+        const head=1-((t*sp+off)%1);
+        for(let j=0;j<20;j++){const idx=Math.round((head+j*0.008)*n);if(idx<0||idx>n)continue;
+          const q=pts[idx],al=Math.pow(1-j/20,1.6);
+          x.fillStyle=`rgba(${C_OK},${(al*0.95).toFixed(3)})`;x.beginPath();x.arc(q[0],q[1],0.6+1.8*al,0,6.283);x.fill()}
+        const hi=Math.max(0,Math.min(n,Math.round(head*n))),hq=pts[hi];
+        const gl=x.createRadialGradient(hq[0],hq[1],0,hq[0],hq[1],9);
+        gl.addColorStop(0,`rgba(${C_OK},0.7)`);gl.addColorStop(1,`rgba(${C_OK},0)`);
+        x.fillStyle=gl;x.beginPath();x.arc(hq[0],hq[1],9,0,6.283);x.fill();
+        x.fillStyle='#ffffff';x.beginPath();x.arc(hq[0],hq[1],1.6,0,6.283);x.fill();
+      }
+      // destination beacon
+      if(endP[2]>0){
+        const ph=(t*0.42+off)%1;
+        x.strokeStyle=`rgba(${C_OK},${((1-ph)*(1-ph)*0.55).toFixed(3)})`;x.lineWidth=1;
+        x.beginPath();x.arc(endP[0],endP[1],3+ph*14,0,6.283);x.stroke();
+        x.fillStyle='#0d0d10';x.beginPath();x.arc(endP[0],endP[1],4.2,0,6.283);x.fill();
+        x.fillStyle=`rgb(${C_OK})`;x.beginPath();x.arc(endP[0],endP[1],2.7,0,6.283);x.fill();
+        x.fillStyle='#ffffff';x.beginPath();x.arc(endP[0],endP[1],1.1,0,6.283);x.fill();
+      }
     });
-    const o=orth(IRAN_LL[0]*Math.PI/180,IRAN_LL[1]*Math.PI/180,l0,p0,1);const ox=cx+o[0]*R,oy=cy-o[1]*R;
-    const ph=(t*0.5)%1;x.strokeStyle=`rgba(${C_IR},${((1-ph)*0.7).toFixed(3)})`;x.beginPath();x.arc(ox,oy,3+ph*26,0,6.283);x.stroke();
-    x.fillStyle='#f3f3f4';x.beginPath();x.arc(ox,oy,3,0,6.283);x.fill();
+    // 8. origin beacon (double staggered radar rings)
+    if(origQ[2]>0){
+      for(let r2=0;r2<2;r2++){const ph=(t*0.4+r2*0.5)%1;
+        x.strokeStyle=`rgba(${C_IR},${((1-ph)*(1-ph)*0.65).toFixed(3)})`;x.lineWidth=1.1;
+        x.beginPath();x.arc(ox,oy,3.5+ph*22,0,6.283);x.stroke()}
+      x.fillStyle='#0d0d10';x.beginPath();x.arc(ox,oy,5.2,0,6.283);x.fill();
+      x.fillStyle=`rgb(${C_IR})`;x.beginPath();x.arc(ox,oy,3.4,0,6.283);x.fill();
+      x.fillStyle='#ffffff';x.beginPath();x.arc(ox,oy,1.4,0,6.283);x.fill();
+    }
     globe.raf=requestAnimationFrame(draw);
   };
   globe.raf=requestAnimationFrame(draw);
-  globe.stop=()=>{cancelAnimationFrame(globe.raf);ro.disconnect();globe.stop=null};
+  globe.stop=()=>{cancelAnimationFrame(globe.raf);ro.disconnect();c.parentNode.removeEventListener('pointermove',onMove);c.parentNode.removeEventListener('pointerleave',onLeave);globe.stop=null};
 }
 
 /* ---------- login ---------- */
 let ticket='',clockIv=0;
 const f1=$('#f1'),f2=$('#f2');const otp=[];
+const pwEye=$('#pwEye');if(pwEye){pwEye.appendChild(ico('eye'));pwEye.addEventListener('click',()=>{const p=$('#pass'),show=p.type==='password';p.type=show?'text':'password';pwEye.setAttribute('aria-label',show?'Hide password':'Show password');p.focus()})}
 for(let i=0;i<6;i++){const inp=el('input');inp.inputMode='numeric';inp.maxLength=1;inp.setAttribute('aria-label','Digit '+(i+1));if(i===0)inp.autocomplete='one-time-code';$('.otp').appendChild(inp);otp.push(inp)}
 function showLogin(){document.title=preTitle;return showLogin0.apply(this,arguments)}
 function showLogin0(){
