@@ -456,6 +456,26 @@ func (mgrBackend) Kharej() []panel.Kharej {
 				continue
 			}
 			k.Online, k.Err, k.Seen = true, "", time.Now().Unix()
+			// 4.6.2: when a host has no .link tunnel (paired directly over individual tunnels), tunnels.list on
+			// one tunnel only returns THAT tunnel's exit unit. Merge each other active tunnel's own tunnels.list
+			// so every local tunnel is matched and port-checked against its own exit unit, never an unrelated one.
+			if k.Link == "" {
+				seenT := map[string]bool{}
+				for _, t := range k.Tunnels {
+					seenT[t.Name] = true
+				}
+				for _, v := range k.Via {
+					if v == via || !st[mgr.Unit(v)].Active {
+						continue
+					}
+					for _, rt := range askKharejList(v) {
+						if !seenT[rt.Name] {
+							seenT[rt.Name] = true
+							k.Tunnels = append(k.Tunnels, rt)
+						}
+					}
+				}
+			}
 			names := []string{}
 			for _, t := range k.Tunnels {
 				names = append(names, t.Name)
@@ -537,18 +557,39 @@ func askKharej(k *panel.Kharej, via string) error {
 	if err != nil {
 		return err
 	}
-	k.Tunnels = []panel.RemoteTunnel{}
+	k.Tunnels = parseRemoteTunnels(r)
+	return nil
+}
+
+// askKharejList runs tunnels.list over one active paired tunnel (used to collect sibling exit units on hosts
+// without a .link tunnel).
+func askKharejList(via string) []panel.RemoteTunnel {
+	kharejMu.Lock()
+	defer kharejMu.Unlock()
+	cl, err := mgr.DialScepter(via)
+	if err != nil {
+		return nil
+	}
+	r, err := cl.Call("tunnels.list", nil)
+	if err != nil {
+		return nil
+	}
+	return parseRemoteTunnels(r)
+}
+
+func parseRemoteTunnels(r mgr.ScepterResult) []panel.RemoteTunnel {
+	out := []panel.RemoteTunnel{}
 	if r.Code != wat.CodeOK {
-		return nil // hello worked: online, but this pairing may not list tunnels
+		return out
 	}
 	list, _ := r.Params["tunnels"].([]any)
 	for _, x := range list {
 		m, _ := x.(map[string]any)
 		s := func(k string) string { v, _ := m[k].(string); return v }
-		k.Tunnels = append(k.Tunnels, panel.RemoteTunnel{Name: s("name"), Carrier: s("carrier"), Ports: s("ports"),
+		out = append(out, panel.RemoteTunnel{Name: s("name"), Carrier: s("carrier"), Ports: s("ports"),
 			State: s("state"), Health: s("health")})
 	}
-	return nil
+	return out
 }
 
 // ---- actions (phase 2): the console's own functions ----

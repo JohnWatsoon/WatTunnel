@@ -258,12 +258,12 @@ func KharejTwin(n string, names []string) string {
 	if t != "" && (names == nil || slices.Contains(names, t)) { // gone from the list: renamed or deleted on Kharej
 		return t
 	}
-	t = ""
+	hello := ""
 	own := names == nil
 	if cl, err := scepterDial(n); err == nil {
 		if r, err := cl.Call("scepter.hello", nil); err == nil && r.Code == scepterCodeOK {
 			if h, ok := r.Params["host"].(map[string]any); ok {
-				t, _ = h["tunnel"].(string)
+				hello, _ = h["tunnel"].(string)
 			}
 		}
 		if own {
@@ -273,13 +273,19 @@ func KharejTwin(n string, names []string) string {
 			}
 		}
 	}
-	if t = twinOf(t, names, IsReverse(n)); t != "" {
+	if t = twinOf(hello, names, IsReverse(n)); t != "" {
 		if own || !IsReverse(n) { // a caller's list may hide the -r halves, which only a reverse tunnel needs
 			twinMu.Lock()
 			twins[n] = t
 			twinMu.Unlock()
 		}
 		return t
+	}
+	// 4.6.2: if Kharej explicitly named this tunnel's own exit unit in scepter.hello and it is NOT in names
+	// (e.g. names came from a different non-link tunnel's single-item tunnels.list), NEVER fall through to
+	// twinByList and attach an unrelated tunnel's allowlist to N.
+	if hello != "" {
+		return hello
 	}
 	return twinByList(n, names)
 }

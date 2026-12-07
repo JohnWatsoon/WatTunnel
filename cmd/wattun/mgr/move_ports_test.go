@@ -105,6 +105,34 @@ func TestTwinOf(t *testing.T) {
 	}
 }
 
+type fakeHelloClient struct{ tunnel string }
+
+func (f fakeHelloClient) Call(cmd string, _ map[string]any) (ScepterResult, error) {
+	if cmd == "scepter.hello" {
+		return ScepterResult{Code: scepterCodeOK, Params: map[string]any{"host": map[string]any{"tunnel": f.tunnel}}}, nil
+	}
+	return ScepterResult{Code: scepterCodeOK}, nil
+}
+
+// 4.6.2: when scepter.hello explicitly names this tunnel's own exit unit ("Gaming") and names came from a
+// different non-link tunnel's single-item tunnels.list (["rws1-auto1-r"]), KharejTwin must NOT fall through
+// to twinByList and match Gaming to rws1-auto1-r (which triggered false "Ports refused" on Gaming).
+func TestKharejTwinNeverCrossMatchesUnrelatedSingleTunnel(t *testing.T) {
+	oldP, oldDial := P, scepterDial
+	P.Conf = t.TempDir()
+	scepterDial = func(string) (ScepterClient, error) { return fakeHelloClient{tunnel: "Gaming"}, nil }
+	t.Cleanup(func() {
+		P, scepterDial = oldP, oldDial
+		twinMu.Lock()
+		delete(twins, "Gaming")
+		twinMu.Unlock()
+	})
+	os.WriteFile(filepath.Join(P.Conf, "Gaming.yml"), []byte("mode: client\ncarrier: udp\n"), 0o600)
+	if got := KharejTwin("Gaming", []string{"rws1-auto1-r"}); got != "Gaming" {
+		t.Fatalf("KharejTwin(Gaming, [rws1-auto1-r]) = %q, want Gaming (never rws1-auto1-r)", got)
+	}
+}
+
 // A tunnel switched to reverse after its twin was cached: the cache still said "tunnel", so moved ports went to
 // the direct half's allowlist and every one was refused (field 4.5.3). The cached name follows the switch.
 func TestKharejTwinFollowsReverse(t *testing.T) {
