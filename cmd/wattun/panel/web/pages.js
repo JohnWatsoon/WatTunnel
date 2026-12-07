@@ -1040,25 +1040,146 @@ async function loadTraffic(){
     const sub=el('div','lab sh-s','↓ '+P.fmtBytes(m[0])+' · ↑ '+P.fmtBytes(m[1])+' · today '+P.fmtBytes(((x.today||[0,0])[0]+(x.today||[0,0])[1])));row.append(h,bar,sub);sc.appendChild(row)});
   if(!Object.keys(tot).length)sc.appendChild(el('div','empty','Nothing yet.'));
   g.appendChild(sc);
-  // speed tests
-  const rows=sp.ok?sp.j.rows:[];const iran=S.ov?S.ov.tunnels.filter(t=>t.role==='Iran'):[];
+  // speed tests: real-pixel crisp multi-series chart with smooth monotone curves, down/up toggle,
+  // interactive tunnel filter cards, and 2D nearest-point hover crosshair + tooltip
+  const allRows=sp.ok?sp.j.rows:[];
+  const filtRows=allRows.filter(x=>keep(x.name));
+  const rows=filtRows.length?filtRows:allRows;
+  const iran=S.ov?S.ov.tunnels.filter(t=>t.role==='Iran'):[];
   const sel=el('select');sel.setAttribute('aria-label','Tunnel');iran.forEach(t=>{const o=el('option',null,t.name);o.value=t.name;sel.appendChild(o)});
-  const tl=el('div','tools');tl.append(P.dd(sel),btn('Run a test','pri',()=>sel.value&&act('tunnels/'+enc(sel.value)+'/speedtest',{body:{mb:10}}).then(()=>{})));
+  let spDir='down',spPin=null,spCardHover=null;
+  const dirSw=el('div','ochips tp-r');dirSw.setAttribute('role','group');dirSw.setAttribute('aria-label','Direction');
+  const dBtns=[['down','↓ Down'],['up','↑ Up']].map(([k,lab])=>{const b=el('button','och'+(k===spDir?' on':''),lab);b.type='button';
+    b.onclick=()=>{if(spDir===k)return;spDir=k;dBtns.forEach(x=>x.classList.toggle('on',x===b));subLab.textContent=(k==='down'?'download':'upload')+', MB/s';drawSpeed()};
+    dirSw.appendChild(b);return b});
+  const tl=el('div','tools');tl.append(dirSw,P.dd(sel),btn('Run a test','pri',()=>sel.value&&act('tunnels/'+enc(sel.value)+'/speedtest',{body:{mb:10}}).then(()=>{})));
   const spc=card('s3','Speed tests','download, MB/s',tl);
-  const latest={};rows.forEach(x=>{if(!latest[x.name])latest[x.name]=x});
-  const lt=el('div','sp-latest');Object.values(latest).slice(0,4).forEach(x=>{const d=el('div','sp-l');const dot=el('i');dot.style.background=colOf(x.name);const h=el('div','lab');h.append(dot,x.name);const v=el('div','mid n');v.appendChild(split(x.down?x.down.toFixed(1):'–',x.down?'MB/s':''));d.append(h,v,el('div','lab','↑ '+(x.up?x.up.toFixed(1):'–')+' · '+when(x.t)));lt.appendChild(d)});spc.appendChild(lt);
-  const SW=640,SH=170;const ssvg=svgEl('svg',{viewBox:`0 0 ${SW} ${SH}`,class:'spsc'});const pts=rows.filter(x=>x.down>0).slice().reverse();
-  if(pts.length>1){const t0=pts[0].t,t1=pts[pts.length-1].t||t0+1;const vt=Math.max(...pts.map(x=>x.down))*1.15;
-    for(let k=1;k<=3;k++){const y=SH-20-(SH-30)*k/3;ssvg.appendChild(svgEl('line',{x1:30,x2:SW,y1:y,y2:y,class:'gl'}));const tx=svgEl('text',{x:0,y:y+3});tx.textContent=(vt*k/3).toFixed(0);ssvg.appendChild(tx)}
+  const subLab=spc.querySelector('.ct .lab');
+  const latest={};rows.forEach(x=>{if(!latest[x.name]&&(x.down>0||x.up>0))latest[x.name]=x});
+  const lt=el('div','sp-latest');const spCards=[];
+  Object.values(latest).slice(0,6).forEach(x=>{
+    const d=el('button','sp-l');d.type='button';d.dataset.name=x.name;
+    const dot=el('i');dot.style.background=colOf(x.name);
+    const h=el('div','lab');h.append(dot,x.name+(isGone(x.name)?' (deleted)':''));
+    const v=el('div','mid n');v.appendChild(split(x.down?x.down.toFixed(1):'–',x.down?'MB/s':''));
+    d.append(h,v,el('div','lab','↑ '+(x.up?x.up.toFixed(1):'–')+' · '+when(x.t)));
+    d.onclick=()=>{spPin=spPin===x.name?null:x.name;syncCards();drawSpeed()};
+    d.onpointerenter=()=>{spCardHover=x.name;if(!spPin)applyHi(x.name)};
+    d.onpointerleave=()=>{spCardHover=null;if(!spPin)applyHi(null)};
+    lt.appendChild(d);spCards.push(d);
+  });
+  const syncCards=()=>spCards.forEach(c=>{c.classList.toggle('on',spPin===c.dataset.name);c.classList.toggle('dim',!!spPin&&spPin!==c.dataset.name)});
+  if(spCards.length)spc.appendChild(lt);
+  const stc=el('div','tc spsc-w mt14');const ssvg=svgEl('svg',{class:'spsc',role:'img','aria-label':'Speed tests over time'});
+  const stip=el('div','tt sptip');stip.hidden=true;stc.append(ssvg,stip);spc.appendChild(stc);
+  const niceTop=m=>{if(m<=0)return 10;const p=Math.pow(10,Math.floor(Math.log10(m))),f=m/p;return (f<=1?1:f<=1.5?1.5:f<=2?2:f<=3?3:f<=4?4:f<=5?5:f<=6?6:f<=8?8:10)*p};
+  const monoPath=(P,yMin,yMax)=>{
+    if(!P.length)return '';if(P.length===1)return `M${P[0][0].toFixed(1)} ${P[0][1].toFixed(1)}`;
+    const m=P.length,dx=[],dy=[],sl=[],tg=new Array(m).fill(0);
+    for(let i=0;i<m-1;i++){dx[i]=P[i+1][0]-P[i][0];dy[i]=P[i+1][1]-P[i][1];sl[i]=dx[i]>0.5?dy[i]/dx[i]:0}
+    tg[0]=sl[0];tg[m-1]=sl[m-2];
+    for(let i=1;i<m-1;i++){if(dx[i-1]<=0.5||dx[i]<=0.5||sl[i-1]*sl[i]<=0)tg[i]=0;else tg[i]=(sl[i-1]+sl[i])/2}
+    for(let i=0;i<m-1;i++){if(Math.abs(sl[i])<1e-6){tg[i]=0;tg[i+1]=0;continue}
+      const a=tg[i]/sl[i],b=tg[i+1]/sl[i],s=a*a+b*b;if(s>9){const k=3/Math.sqrt(s);tg[i]=k*a*sl[i];tg[i+1]=k*b*sl[i]}}
+    const cl=y=>Math.max(yMin,Math.min(yMax,y));
+    let o=`M${P[0][0].toFixed(1)} ${P[0][1].toFixed(1)}`;
+    for(let i=0;i<m-1;i++){if(dx[i]<=0.5){o+=`L${P[i+1][0].toFixed(1)} ${P[i+1][1].toFixed(1)}`;continue}
+      const c1x=P[i][0]+dx[i]/3,c1y=cl(P[i][1]+tg[i]*dx[i]/3),c2x=P[i+1][0]-dx[i]/3,c2y=cl(P[i+1][1]-tg[i+1]*dx[i]/3);
+      o+=`C${c1x.toFixed(1)} ${c1y.toFixed(1)} ${c2x.toFixed(1)} ${c2y.toFixed(1)} ${P[i+1][0].toFixed(1)} ${P[i+1][1].toFixed(1)}`}
+    return o;
+  };
+  let applyHi=()=>{},lastW=0;
+  const drawSpeed=()=>{
+    const W=Math.max(360,stc.clientWidth||960),H=224,L=40,R=14,T=16,B=26;
+    lastW=stc.clientWidth;
+    ssvg.setAttribute('viewBox',`0 0 ${W} ${H}`);ssvg.textContent='';stip.hidden=true;ssvg.classList.remove('hot','one');
+    const valOf=x=>spDir==='down'?x.down:x.up;
+    const pts=rows.filter(x=>valOf(x)>0&&(!spPin||x.name===spPin)).slice().reverse();
+    if(!pts.length){const e=svgEl('text',{x:W/2,y:H/2,'text-anchor':'middle'});
+      e.textContent=spPin?'No '+spDir+'load tests for '+spPin+' yet.':'No speed tests yet. Run one, or schedule them in Settings.';
+      ssvg.appendChild(e);ssvg.onpointermove=null;ssvg.onpointerleave=null;ssvg.onpointerdown=null;return}
+    const t0=pts[0].t,t1=pts[pts.length-1].t,span=Math.max(60,t1-t0);
+    const padT=pts.length===1?30:span*0.02;
+    const vt=niceTop(Math.max(...pts.map(valOf))*1.08);
+    const y0=H-B,X=t=>pts.length===1?(L+W-R)/2:L+((t-(t0-padT))/(span+2*padT))*(W-L-R),Y=v=>y0-(v/vt)*(y0-T);
+    const fmtY=v=>v===0?'0':v>=10?v.toFixed(0):(v%1?v.toFixed(1):v.toFixed(0));
+    const defs=svgEl('defs',{});ssvg.appendChild(defs);
+    // horizontal guides + Y labels
+    for(let k=0;k<=3;k++){const v=vt*k/3,y=Y(v);
+      ssvg.appendChild(svgEl('line',{x1:L,x2:W-R,y1:y.toFixed(1),y2:y.toFixed(1),class:k?'gl gd':'gl'}));
+      const tx=svgEl('text',{x:0,y:(y+3.5).toFixed(1)});tx.textContent=fmtY(v);ssvg.appendChild(tx)}
+    // X ticks + labels (compact dates when spanning >36h, else HH:MM)
+    const shortFmt=t=>{const d=new Date(t*1000);
+      if(span>129600)return d.toLocaleDateString('en-US-u-ca-'+cal(),{month:'short',day:'numeric',calendar:cal(),numberingSystem:'latn'});
+      return d.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})};
+    const nTicks=pts.length===1?1:Math.min(5,Math.max(2,Math.floor((W-L-R)/160)+1));
+    for(let k=0;k<nTicks;k++){const f=nTicks===1?0.5:k/(nTicks-1);const tt=t0+span*f,tx=X(tt);
+      ssvg.appendChild(svgEl('line',{x1:tx.toFixed(1),x2:tx.toFixed(1),y1:y0,y2:y0+4,class:'tp-tick'}));
+      const lb=svgEl('text',{x:tx.toFixed(1),y:H-5,'text-anchor':nTicks===1?'middle':k===0?'start':k===nTicks-1?'end':'middle'});
+      lb.textContent=k===0||k===nTicks-1?when(tt):shortFmt(tt);ssvg.appendChild(lb)}
+    // series grouped by tunnel
     const by={};pts.forEach(x=>(by[x.name]=by[x.name]||[]).push(x));
-    Object.entries(by).forEach(([nm,arr])=>{let p='';arr.forEach((x,i)=>{const X=30+(x.t-t0)/(t1-t0||1)*(SW-40),Y=SH-20-x.down/vt*(SH-30);p+=(i?'L':'M')+X.toFixed(1)+' '+Y.toFixed(1);const c=svgEl('circle',{cx:X,cy:Y,r:x.auto?2.6:4,fill:colOf(nm)});const tt=svgEl('title',{});tt.textContent=nm+' · '+x.down.toFixed(1)+' MB/s · '+when(x.t);c.appendChild(tt);ssvg.appendChild(c)});
-      ssvg.insertBefore(svgEl('path',{d:p,fill:'none',stroke:colOf(nm),'stroke-width':1.2,opacity:.45}),ssvg.firstChild)});
-    const a=svgEl('text',{x:30,y:SH-4});a.textContent=when(t0);ssvg.appendChild(a);const b=svgEl('text',{x:SW,y:SH-4,'text-anchor':'end'});b.textContent=when(t1);ssvg.appendChild(b)}
-  else{const e=svgEl('text',{x:SW/2,y:SH/2,'text-anchor':'middle'});e.textContent='No speed tests yet. Run one, or schedule them in Settings.';ssvg.appendChild(e)}
-  const stc=el('div','tc mt14');stc.appendChild(ssvg);spc.appendChild(stc);
+    const names=Object.keys(by);ssvg.classList.toggle('one',names.length===1);
+    const plotted=[],groups={};
+    names.forEach((nm,si)=>{
+      const col=colOf(nm),arr=by[nm],P2=arr.map(x=>[X(x.t),Y(valOf(x))]);
+      const gid='spg'+si;const lg=svgEl('linearGradient',{id:gid,x1:'0',y1:'0',x2:'0',y2:'1'});
+      lg.append(svgEl('stop',{offset:'0%','stop-color':col,'stop-opacity':'.18'}),svgEl('stop',{offset:'100%','stop-color':col,'stop-opacity':'0'}));
+      defs.appendChild(lg);
+      const gr=svgEl('g',{class:'sp-s'});gr.dataset.name=nm;
+      if(P2.length>1){
+        const lp=monoPath(P2,T,y0);
+        gr.appendChild(svgEl('path',{d:`${lp}L${P2[P2.length-1][0].toFixed(1)} ${y0.toFixed(1)}L${P2[0][0].toFixed(1)} ${y0.toFixed(1)}Z`,class:'sp-ar',fill:`url(#${gid})`}));
+        gr.appendChild(svgEl('path',{d:lp,class:'sp-ln',stroke:col}));
+      }
+      arr.forEach((x,i)=>{const [px,py]=P2[i];
+        gr.appendChild(svgEl('circle',{cx:px.toFixed(1),cy:py.toFixed(1),r:x.auto?'2.5':'3.4',fill:col,class:'sp-pt'}));
+        plotted.push({x:px,y:py,row:x,col})});
+      ssvg.appendChild(gr);groups[nm]=gr;
+    });
+    // hover crosshair + active point overlay
+    const hov=svgEl('g',{class:'sp-hov',opacity:'0'});
+    const cxL=svgEl('line',{y1:T,y2:y0,class:'sp-cx'});
+    const cyL=svgEl('line',{x1:L,class:'sp-cy'});
+    const halo=svgEl('circle',{r:'9',class:'sp-halo'});
+    const hdot=svgEl('circle',{r:'4.8',class:'sp-hdot'});
+    hov.append(cxL,cyL,halo,hdot);ssvg.appendChild(hov);
+    applyHi=nm=>{ssvg.classList.toggle('hot',!!nm&&names.length>1);
+      Object.entries(groups).forEach(([k,g])=>g.classList.toggle('hi',k===nm))};
+    if(spCardHover&&!spPin)applyHi(spCardHover);
+    let lastPt=null;
+    const showPt=pt=>{
+      if(pt===lastPt)return;lastPt=pt;
+      const r=pt.row;
+      applyHi(r.name);
+      cxL.setAttribute('x1',pt.x.toFixed(1));cxL.setAttribute('x2',pt.x.toFixed(1));
+      cyL.setAttribute('x2',pt.x.toFixed(1));cyL.setAttribute('y1',pt.y.toFixed(1));cyL.setAttribute('y2',pt.y.toFixed(1));
+      halo.setAttribute('cx',pt.x.toFixed(1));halo.setAttribute('cy',pt.y.toFixed(1));halo.setAttribute('fill',pt.col);
+      hdot.setAttribute('cx',pt.x.toFixed(1));hdot.setAttribute('cy',pt.y.toFixed(1));hdot.setAttribute('fill',pt.col);
+      hov.setAttribute('opacity','1');
+      stip.textContent='';
+      const hd=el('div','spt-h');const dt=el('i');dt.style.background=pt.col;
+      hd.append(dt,el('b',null,r.name));if(r.carrier)hd.appendChild(el('span','lab',r.carrier));
+      const vr=el('div','spt-v');
+      vr.append(el('span','dn','↓ '+r.down.toFixed(1)+' MB/s'),el('span','up','↑ '+(r.up?r.up.toFixed(1):'0.0')+' MB/s'));
+      const ft=el('div','spt-f',when(r.t)+(r.mb?' · '+r.mb+' MB':'')+(r.auto?' · scheduled':''));
+      stip.append(hd,vr,ft);
+      stip.hidden=false;
+      const pct=pt.x/W*100;stip.style.left=pct+'%';stip.classList.toggle('lf',pct>62);
+    };
+    const pick=e=>{const b=ssvg.getBoundingClientRect();
+      const px=(e.clientX-b.left)/b.width*W,py=(e.clientY-b.top)/b.height*H;
+      let best=null,bd=1e9;
+      plotted.forEach(p=>{const dd=Math.hypot(p.x-px,(p.y-py)*0.75);if(dd<bd){bd=dd;best=p}});
+      if(best)showPt(best)};
+    ssvg.onpointermove=pick;ssvg.onpointerdown=pick;
+    ssvg.onpointerleave=()=>{lastPt=null;hov.setAttribute('opacity','0');stip.hidden=true;applyHi(spCardHover&&!spPin?spCardHover:null)};
+  };
   const fails=rows.filter(x=>x.error).slice(0,3);fails.forEach(x=>spc.appendChild(el('div','lab bad mt4',when(x.t)+' · '+x.name+': '+x.error)));
   g.appendChild(spc);
   v.appendChild(g);
+  drawSpeed();
+  if(window.ResizeObserver)new ResizeObserver(()=>{if(stc.clientWidth&&stc.clientWidth!==lastW)drawSpeed()}).observe(stc);
 }
 
 /* ================= SYSTEM ================= */
