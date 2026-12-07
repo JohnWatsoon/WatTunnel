@@ -87,8 +87,8 @@ function roll(v,unit){const w=el('span','sv roll');const s=String(v);let dec=fal
     const c=el('span','rl'+(dec?' dim':''));const col=el('span','rl-c');for(let d=0;d<=9;d++)col.appendChild(el('span',null,String(d)));
     col.style.setProperty('--d',ch);col.style.setProperty('--i',i);c.appendChild(col);w.appendChild(c)});
   if(unit)w.appendChild(el('span','unit',unit));w.setAttribute('aria-label',s+(unit?' '+unit:''));return w}
-function info(title,body){const d=$('#dlg');$('#dlgT').textContent=title;$('#dlgE').textContent='';const b=$('#dlgB');b.textContent='';b.appendChild(body);
-  const a=$('#dlgA');a.textContent='';const c=el('button','btn sec','Close');c.type='button';c.onclick=()=>d.close();a.appendChild(c);$('#dlgF').onsubmit=e=>e.preventDefault();d.onclose=null;d.oncancel=null;if(!d.open)d.showModal()}
+function info(title,body,opts){const d=$('#dlg');d.classList.toggle('wide',!!(opts&&opts.wide));$('#dlgT').textContent=title;$('#dlgE').textContent='';const b=$('#dlgB');b.textContent='';b.appendChild(body);
+  const a=$('#dlgA');a.textContent='';const c=el('button','btn sec','Close');c.type='button';c.onclick=()=>d.close();a.appendChild(c);$('#dlgF').onsubmit=e=>e.preventDefault();d.onclose=()=>{if(!d.open)d.classList.remove('wide')};d.oncancel=null;if(!d.open)d.showModal();c.focus({preventScroll:true})}
 
 /* ---------- act: one call with every answer the server can give ---------- */
 // opts: {full, title, confirm (text), danger, fields, body, method, ok}
@@ -931,8 +931,8 @@ function renderKharejPage(still){
     if(k.online){const t=el('div','k-acts');
       t.append(btn('Update','sec sm',()=>act('kharej/'+enc(k.host)+'/update',{title:'Update '+k.host,confirm:'The exit server downloads the latest release, checks its signature and restarts its tunnels. It rolls back by itself if the new version fails.'}).then(r=>r&&toast(r.note||'Update started'))),
         btn('Backup','sec sm',()=>askDownload('Back up '+k.host,'kharej/'+enc(k.host)+'/backup','It holds every tunnel key of that server.')),
-        btn('Update status','sec ic push',async()=>{const r=await api('kharej/'+enc(k.host)+'/status');const pre=el('pre','log',r.ok?JSON.stringify(r.j,null,2):(r.j.error||'Failed'));info('Update status of '+k.host,pre)}),
-        btn('Audit','sec ic',async()=>{const r=await api('kharej/'+enc(k.host)+'/audit');const pre=el('pre','log',r.ok?(r.j.logs||[]).join('\n')||JSON.stringify(r.j,null,2):(r.j.error||'Failed'));info('Audit of '+k.host,pre)}),
+        btn('Update status','sec ic push',()=>showKharejStatus(k)),
+        btn('Audit','sec ic',()=>showKharejAudit(k)),
         btn('Rotate pairing','sec ic',()=>act('kharej/'+enc(k.host)+'/pair-rotate',{title:'New pairing credential for '+k.host,confirm:'The exit server makes a new pairing credential; '+k.via.join(', ')+' switch to it and restart. The old one keeps working for 5 minutes.'}).then(r=>r&&toast('Pairing rotated'))));
       if(k.link)t.appendChild(removeBtn(k));c.appendChild(t)}
     else if(k.link){const t=el('div','k-acts');t.appendChild(removeBtn(k));c.appendChild(t)}
@@ -941,6 +941,136 @@ function renderKharejPage(still){
   v.appendChild(g);liveKharej();
 }
 function removeBtn(k){return btn('Remove','sec sm danger',()=>act('kharej/'+enc(k.host)+'/remove',{full:true,danger:true,title:'Remove exit server '+k.host,confirm:'Deletes the pairing link to '+k.host+'. Your tunnels to it keep running; they are no longer managed from here. Add it again with its pairing token.'}).then(r=>{if(r)setTimeout(()=>P.loadOverview(),1500)}))}
+function rawFold(label,text){const det=el('details','jlog');det.append(el('summary','lab',label),el('pre','log',text));return det}
+async function showKharejStatus(k){
+  const r=await api('kharej/'+enc(k.host)+'/status');
+  const w=el('div','us-wrap');
+  if(!r.ok){const bx=el('div','us-upd');bx.append(pill('p-down','Unavailable'),el('p','note bad mt8',(r.j&&r.j.error)||'Could not read update status.'));w.appendChild(bx);info('Update status · '+k.host,w,{wide:true});return}
+  const j=r.j||{};const u=j.update||null;const prev=j.prev||{};const units=Array.isArray(j.units)?j.units:[];
+  const phMap={applied:['p-up','Applied'],started:['p-slow','Updating…'],rolled_back:['p-slow','Rolled back'],failed:['p-down','Failed']};
+  const [phCls,phTxt]=u&&phMap[u.phase]?phMap[u.phase]:['p-up','Ready'];
+  // hero card
+  const hero=el('div','us-hero');const hl=el('div','us-hl');
+  const ver=el('div','us-ver');ver.append(el('span','big2 n',j.ver?'v'+j.ver:(k.version?'v'+k.version:'–')));
+  const plat=[j.goos,j.arch].filter(Boolean).join('/');if(plat)ver.appendChild(el('span','chip n',plat));
+  const meta=el('div','us-meta');meta.append(pill(j.systemd?'p-up':'p-off',j.systemd?'systemd active':'no systemd'));
+  if(j.staged&&j.staged.bytes)meta.append(pill('p-slow','update staged · '+P.fmtBytes(j.staged.bytes)));
+  hl.append(ver,meta);hero.append(hl,pill(phCls,phTxt));w.appendChild(hero);
+  // last update mailbox record
+  if(u){
+    const ub=el('div','us-upd');const uh=el('div','us-uh');
+    uh.append(el('span','lab','Last update'),el('span','lab n',u.ts?when(u.ts):''));ub.appendChild(uh);
+    const tr=el('div','us-tr');
+    tr.append(el('span',null,(u.from?'v'+u.from:'?')+' → '+(u.to?'v'+u.to:'latest')),pill(phCls,phTxt));ub.appendChild(tr);
+    if(u.detail)ub.appendChild(el('div','lab'+(u.phase==='failed'||u.phase==='rolled_back'?' bad':''),u.detail));
+    w.appendChild(ub);
+  }
+  // two-column details: rollback backup + installation
+  const kvRow=(box,label,val,title)=>{const d=el('div','kv');const v=el('span','n',val);if(title)v.title=title;d.append(el('span',null,label),v);box.appendChild(d)};
+  const grid=el('div','us-grid');
+  const bPrev=el('div','us-box');const bh1=el('div','us-bh');bh1.append(el('span',null,'Rollback backup'),pill(prev.present?'p-up':'p-off',prev.present?'available':'none'));bPrev.appendChild(bh1);
+  kvRow(bPrev,'Version',prev.present&&prev.ver?'v'+prev.ver:'–');
+  kvRow(bPrev,'Size',prev.present&&prev.bytes?P.fmtBytes(prev.bytes):'–');
+  kvRow(bPrev,'Saved',prev.present&&prev.mtime?when(prev.mtime):'–');
+  kvRow(bPrev,'Path',prev.present&&prev.path?prev.path:'–',prev.path||'');
+  const bInst=el('div','us-box');const bh2=el('div','us-bh');bh2.append(el('span',null,'Installation'),pill(j.staged&&j.staged.bytes?'p-slow':'p-up',j.staged&&j.staged.bytes?'staged':'clean'));bInst.appendChild(bh2);
+  kvRow(bInst,'Binary',j.bin||'–',j.bin||'');
+  kvRow(bInst,'Config',j.conf||'–',j.conf||'');
+  kvRow(bInst,'Staged',j.staged&&j.staged.bytes?P.fmtBytes(j.staged.bytes):'none');
+  kvRow(bInst,'Platform',plat||'–');
+  grid.append(bPrev,bInst);w.appendChild(grid);
+  // services / units
+  if(units.length){
+    const actN=units.filter(x=>x.active).length;
+    const ub=el('div','us-box');const uh=el('div','us-bh');uh.append(el('span',null,'Services'),el('span','lab n',actN+' of '+units.length+' active'));ub.appendChild(uh);
+    const ul=el('div','us-ulist');
+    units.forEach(x=>{const r2=el('div','us-u');r2.append(el('i','kdot '+(x.active?'ok':'off')),el('span','vn',x.name),el('span','lab',x.active?'active':'stopped'));ul.appendChild(r2)});
+    ub.appendChild(ul);w.appendChild(ub);
+  }
+  w.appendChild(rawFold('Raw response',JSON.stringify(j,null,2)));
+  info('Update status · '+k.host,w,{wide:true});
+}
+function parseAuditPayload(j){
+  let auditRaw=[],journalRaw=[];
+  const docs=Array.isArray(j&&j.logs)?j.logs:[];
+  docs.forEach(s=>{try{const o=typeof s==='string'?JSON.parse(s):s;
+    if(o&&o.src==='audit'&&Array.isArray(o.entries))auditRaw=o.entries;
+    else if(o&&o.src==='journal'&&Array.isArray(o.entries))journalRaw=o.entries}catch(e){}});
+  if(!auditRaw.length&&Array.isArray(j&&j.entries))auditRaw=j.entries;
+  const parseLine=line=>{
+    const m=/^(\S+)\s+(\S+)(?:\s+(.*))?$/.exec(String(line).trim());
+    if(!m)return {ts:0,cmd:String(line),ok:true,code:0,hb:false,sub:'',raw:String(line)};
+    const ts=Date.parse(m[1])/1000||0,ev=m[2],rest=(m[3]||'').trim();
+    const kv={};rest.split(/\s+/).forEach(tok=>{const i=tok.indexOf('=');if(i>0)kv[tok.slice(0,i)]=tok.slice(i+1)});
+    if(ev==='scepter_cmd'&&kv.cmd){
+      const code=kv.code!=null?Number(kv.code):0;
+      const hb=kv.cmd==='scepter.ping'||kv.cmd==='scepter.hello';
+      const sub=[kv.uuid?'key '+kv.uuid.slice(0,8):'',kv.id?'id '+kv.id:''].filter(Boolean).join(' · ');
+      return {ts,cmd:kv.cmd,ok:code===0,code,hb,kind:code===0?'ok':'bad',sub,raw:String(line)};
+    }
+    return {ts,cmd:ev,ok:true,code:0,hb:false,kind:'warn',sub:rest,raw:String(line)};
+  };
+  const parseJ=line=>{
+    try{const o=typeof line==='string'?JSON.parse(line):line;const resp=o.resp||{};
+      const code=resp.code!=null?Number(resp.code):0;const ok=resp.ok!==false&&code===0;
+      const sub=[resp.err||'',o.id?'id '+o.id:''].filter(Boolean).join(' · ');
+      return {ts:o.ts||0,cmd:o.cmd||'mutation',ok,code,hb:false,kind:ok?'ok':'bad',err:resp.err||'',sub,raw:String(line)}}
+    catch(e){return {ts:0,cmd:String(line),ok:true,code:0,hb:false,kind:'ok',sub:'',raw:String(line)}}
+  };
+  return {audit:auditRaw.map(parseLine).reverse(),journal:journalRaw.map(parseJ).reverse(),rawAudit:auditRaw,rawJournal:journalRaw};
+}
+async function showKharejAudit(k){
+  const r=await api('kharej/'+enc(k.host)+'/audit');
+  const w=el('div','ka-wrap');
+  if(!r.ok){const bx=el('div','us-upd');bx.append(pill('p-down','Unavailable'),el('p','note bad mt8',(r.j&&r.j.error)||'Could not read audit log.'));w.appendChild(bx);info('Audit · '+k.host,w,{wide:true});return}
+  const data=parseAuditPayload(r.j);
+  const errs=data.audit.filter(x=>!x.ok).length+data.journal.filter(x=>!x.ok).length;
+  const nonHb=data.audit.filter(x=>!x.hb).length;
+  // KPI strip
+  const stats=el('div','ka-stats');
+  const st=(lab,val,cls)=>{const d=el('div');d.append(el('div','lab',lab),el('div','v n'+(cls?' '+cls:''),String(val)));return d};
+  stats.append(st('Activity',data.audit.length),st('Changes',data.journal.length),st('Errors',errs,errs?'bad':''));
+  w.appendChild(stats);
+  // tabs + heartbeat filter
+  let tab='audit',hideHb=nonHb>0;
+  const bar=el('div','ka-bar');
+  const sw=el('div','ochips tp-r');sw.setAttribute('role','group');
+  const tBtns=[['audit','Activity ('+data.audit.length+')'],['journal','Changes ('+data.journal.length+')']].map(([id,lab])=>{
+    const b=el('button','och'+(id===tab?' on':''),lab);b.type='button';
+    b.onclick=()=>{tab=id;tBtns.forEach(x=>x.classList.toggle('on',x===b));hbLbl.hidden=tab!=='audit';paint()};
+    sw.appendChild(b);return b});
+  const hbLbl=el('label','tr-gone');const hbCb=el('input');hbCb.type='checkbox';hbCb.checked=hideHb;
+  hbCb.onchange=()=>{hideHb=hbCb.checked;paint()};hbLbl.append(hbCb,' Hide pings & hellos');
+  const cnt=el('span','lab ka-cnt n');
+  bar.append(sw,hbLbl,cnt);w.appendChild(bar);
+  const list=el('div','ka-list');w.appendChild(list);
+  const paint=()=>{
+    list.textContent='';
+    const src=tab==='audit'?data.audit:data.journal;
+    const shown=tab==='audit'&&hideHb?src.filter(x=>!x.hb):src;
+    const hidden=src.length-shown.length;
+    cnt.textContent=shown.length+(hidden?' shown · '+hidden+' heartbeats hidden':' entries');
+    if(!shown.length){list.appendChild(el('div','empty',tab==='journal'?'No configuration changes recorded yet.':'No audit entries match this filter.'));return}
+    shown.forEach(e=>{
+      const row=el('div','ka-row');row.title=e.raw;
+      const dot=el('i','kdot '+e.kind);
+      const m=el('div','ka-m');const top=el('div','ka-top');
+      top.append(el('span','ka-cmd',e.cmd));
+      if(!e.ok){const SC={1:'bad request',2:'denied',3:'expired',4:'rate limited',5:'unknown cmd',6:'not found',7:'internal error',8:'too large',9:'unpaired',10:'name taken',11:'port busy',12:'unsupported carrier',13:'port guarded'};
+        top.append(pill('p-down',e.err||SC[e.code]||('code '+e.code)))}
+      else if(e.kind==='warn')top.append(pill('p-slow','pairing'));
+      else top.append(pill('p-up','ok'));
+      m.appendChild(top);
+      if(e.sub)m.appendChild(el('div','ka-sub',e.sub));
+      const tm=el('span','ka-tm n',e.ts?when(e.ts):'–');
+      row.append(dot,m,tm);list.appendChild(row);
+    });
+  };
+  paint();
+  const rawTxt=[data.rawAudit.length?'--- audit ---\n'+data.rawAudit.join('\n'):'',data.rawJournal.length?'--- journal ---\n'+data.rawJournal.join('\n'):''].filter(Boolean).join('\n\n')||'(empty)';
+  w.appendChild(rawFold('Raw log',rawTxt));
+  info('Audit · '+k.host,w,{wide:true});
+}
 // Iran: pair with one more Kharej from its pairing token (wattun add-kharej as a job; connect-first, no speed test)
 P.addKharej=()=>addKharej();
 function addKharej(){return act('kharej-add',{title:'Add exit server',ok:'Add',fields:[{k:'token',label:'Pairing token from the exit server (wat1:...)',area:true,rows:3,hint:'On the exit server: '+(S.cli||'wattun')+', then t. Or its panel: exit servers.'}]})}
