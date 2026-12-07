@@ -66,6 +66,11 @@ func newTraffic(dir string) *traffic {
 }
 
 func (t *traffic) prune(before int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.file == "" {
+		return
+	}
 	var keep []trafficRow
 	n := 0
 	readJSONL(t.file, func(b []byte) {
@@ -87,7 +92,7 @@ func (t *traffic) prune(before int64) {
 		sb.WriteByte('\n')
 	}
 	if os.WriteFile(t.file+".tmp", []byte(sb.String()), 0o600) == nil {
-		os.Rename(t.file+".tmp", t.file)
+		atomicReplace(t.file+".tmp", t.file)
 	}
 }
 
@@ -491,6 +496,24 @@ type schedState struct {
 	Speed  int64 `json:"speed"`
 	Backup int64 `json:"backup"`
 	ACME   int64 `json:"acme"`
+	Clean  int64 `json:"clean"`
+}
+
+// housekeep enforces retention caps across every append-only panel store so a long-running panel never fills the disk.
+func (s *Server) housekeep(now time.Time) {
+	if s.tr != nil {
+		s.tr.prune(now.AddDate(0, 0, -400).Unix())
+	}
+	if s.wd != nil {
+		s.wd.prune(now)
+	}
+	if s.jobs != nil {
+		s.jobs.prune()
+	}
+	if s.dataDir != "" {
+		trimJSONL(filepath.Join(s.dataDir, "speedtests.jsonl"), jsonlKeepLines)
+		trimJSONL(filepath.Join(s.dataDir, "alerts.jsonl"), jsonlKeepLines)
+	}
 }
 
 func (s *Server) schedule(ctx context.Context) {
@@ -511,6 +534,11 @@ func (s *Server) schedule(ctx context.Context) {
 		}
 		cfg, now := s.conf(), time.Now()
 		s.slowChecks(now)
+		if now.Sub(time.Unix(st.Clean, 0)) >= 24*time.Hour {
+			st.Clean = now.Unix()
+			save()
+			s.housekeep(now)
+		}
 		if cfg.SpeedEvery > 0 && now.Sub(time.Unix(st.Speed, 0)) >= time.Duration(cfg.SpeedEvery)*time.Hour {
 			st.Speed = now.Unix()
 			save()

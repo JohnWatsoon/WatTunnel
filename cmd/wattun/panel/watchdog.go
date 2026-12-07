@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -27,22 +28,82 @@ type outage struct {
 	End    int64  `json:"end"`
 }
 
-const keepOutages = 90 * 24 * 3600
+const (
+	keepOutages   = 90 * 24 * 3600
+	maxOutages    = 5000    // memory + disk cap on flapping routes
+	outageMaxByte = 1 << 20 // rewrite outages.jsonl when it grows past 1 MB
+)
 
 func newWatchdog(file string) *watchdog {
 	w := &watchdog{file: file, open: map[string]int64{}, since: map[string]int64{}}
+	dropped := false
 	if f, err := os.Open(file); err == nil {
 		cut := time.Now().Unix() - keepOutages
 		sc := bufio.NewScanner(f)
 		for sc.Scan() {
 			var o outage
-			if json.Unmarshal(sc.Bytes(), &o) == nil && o.End >= cut {
-				w.past = append(w.past, o)
+			if json.Unmarshal(sc.Bytes(), &o) == nil {
+				if o.End >= cut {
+					w.past = append(w.past, o)
+				} else {
+					dropped = true
+				}
 			}
 		}
 		f.Close()
 	}
+	if len(w.past) > maxOutages {
+		w.past = w.past[len(w.past)-maxOutages:]
+		dropped = true
+	}
+	if dropped && file != "" {
+		w.rewriteLocked()
+	}
 	return w
+}
+
+func (w *watchdog) rewriteLocked() {
+	if w.file == "" {
+		return
+	}
+	var sb strings.Builder
+	for _, o := range w.past {
+		b, _ := json.Marshal(o)
+		sb.Write(b)
+		sb.WriteByte('\n')
+	}
+	tmp := w.file + ".tmp"
+	if os.WriteFile(tmp, []byte(sb.String()), 0o600) == nil {
+		atomicReplace(tmp, w.file)
+	}
+}
+
+// prune drops outages older than keepOutages (or above maxOutages) from both memory and disk.
+func (w *watchdog) prune(now time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	cut := now.Unix() - keepOutages
+	keep := w.past[:0]
+	changed := false
+	for _, o := range w.past {
+		if o.End >= cut {
+			keep = append(keep, o)
+		} else {
+			changed = true
+		}
+	}
+	if len(keep) > maxOutages {
+		keep = keep[len(keep)-maxOutages:]
+		changed = true
+	}
+	w.past = keep
+	if changed {
+		w.rewriteLocked()
+	} else if w.file != "" {
+		if fi, err := os.Stat(w.file); err == nil && fi.Size() > outageMaxByte {
+			w.rewriteLocked()
+		}
+	}
 }
 
 func (w *watchdog) observe(name string, want, up bool, now time.Time) {
@@ -60,10 +121,18 @@ func (w *watchdog) observe(name string, want, up bool, now time.Time) {
 		delete(w.open, name)
 		o := outage{Tunnel: name, Start: start, End: t}
 		w.past = append(w.past, o)
-		if f, err := os.OpenFile(w.file, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-			b, _ := json.Marshal(o)
-			f.Write(append(b, '\n'))
-			f.Close()
+		if len(w.past) > maxOutages {
+			w.past = w.past[len(w.past)-maxOutages:]
+		}
+		if w.file != "" {
+			if f, err := os.OpenFile(w.file, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+				b, _ := json.Marshal(o)
+				f.Write(append(b, '\n'))
+				f.Close()
+			}
+			if fi, err := os.Stat(w.file); err == nil && fi.Size() > outageMaxByte {
+				w.rewriteLocked()
+			}
 		}
 	}
 }

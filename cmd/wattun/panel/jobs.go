@@ -77,6 +77,7 @@ func (j *jobs) writeMeta(m jobMeta) error {
 
 // run starts ARGV as a job. env adds KEY=VALUE pairs (plus every WAT_* of the panel, so a sandbox prefix carries).
 func (j *jobs) run(kind, title, user string, argv []string, env ...string) (string, error) {
+	j.prune()
 	m := j.newMeta(kind, title, user)
 	env = append(env, "NONINTERACTIVE=1", "NO_COLOR=1", "WAT_NO_ANIM=1", "WAT_AT_CTL="+j.path(m.ID, "ctl"))
 	for _, e := range os.Environ() {
@@ -142,6 +143,7 @@ func (j *jobs) do(kind, title, user string, fn func(say func(format string, a ..
 
 // doID is do for a job that passes its ID on (the carrier test's control file is named after it).
 func (j *jobs) doID(kind, title, user string, fn func(id string, say func(format string, a ...any)) error) (string, error) {
+	j.prune()
 	m := j.newMeta(kind, title, user)
 	if err := j.writeMeta(m); err != nil {
 		return "", err
@@ -186,6 +188,13 @@ func (j *jobs) setRunning(id string, on bool) {
 		delete(j.running, id)
 	}
 	j.mu.Unlock()
+}
+
+func (j *jobs) isRunning(id string) bool {
+	j.mu.Lock()
+	on := j.running[id]
+	j.mu.Unlock()
+	return on
 }
 
 // ctl hands a running carrier test one command ("skip LABEL" or "stop"): the manager polls ID.ctl (WAT_AT_CTL)
@@ -343,8 +352,14 @@ func (j *jobs) busy(kind string) bool {
 }
 
 func (j *jobs) prune() {
+	if j == nil || j.dir == "" {
+		return
+	}
 	ids := j.ids()
 	for i := 0; i < len(ids)-jobsKeep; i++ {
+		if j.isRunning(ids[i]) {
+			continue
+		}
 		for _, ext := range []string{"json", "log", "rc", "ctl"} {
 			os.Remove(j.path(ids[i], ext))
 		}

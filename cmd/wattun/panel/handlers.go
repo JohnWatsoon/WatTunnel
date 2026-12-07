@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -88,7 +89,25 @@ type auditRow struct {
 	Result string `json:"result,omitempty"`
 }
 
-var auditMu sync.Mutex
+var (
+	auditMu sync.Mutex
+	jsonlMu sync.Mutex
+)
+
+const (
+	auditRotateBytes = 2 << 20 // 2 MB live + 1 rotated generation (.1) = 4 MB max
+	jsonlMaxBytes    = 1 << 20 // 1 MB trigger before trimming append-only JSONL history
+	jsonlKeepLines   = 500     // kept lines on trim (API surfaces newest 200)
+)
+
+func atomicReplace(tmp, dst string) error {
+	if err := os.Rename(tmp, dst); err != nil {
+		// Windows rejects Rename onto an existing file; remove + retry once.
+		os.Remove(dst)
+		return os.Rename(tmp, dst)
+	}
+	return nil
+}
 
 func (s *Server) audit(c *call, action, target, result string) {
 	if s.dataDir == "" {
@@ -102,8 +121,8 @@ func (s *Server) audit(c *call, action, target, result string) {
 	auditMu.Lock()
 	defer auditMu.Unlock()
 	f := filepath.Join(s.dataDir, "audit.jsonl")
-	if fi, err := os.Stat(f); err == nil && fi.Size() > 5<<20 {
-		os.Rename(f, f+".1")
+	if fi, err := os.Stat(f); err == nil && fi.Size() >= auditRotateBytes {
+		atomicReplace(f, f+".1")
 	}
 	if fh, err := os.OpenFile(f, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
 		fh.Write(append(b, '\n'))
@@ -142,9 +161,55 @@ func readJSONL(file string, fn func([]byte)) {
 }
 
 func appendJSONL(file string, v any) {
+	appendJSONLBounded(file, v, jsonlMaxBytes, jsonlKeepLines)
+}
+
+func appendJSONLBounded(file string, v any, maxBytes int64, keep int) {
+	if file == "" {
+		return
+	}
 	b, _ := json.Marshal(v)
+	jsonlMu.Lock()
+	defer jsonlMu.Unlock()
 	if fh, err := os.OpenFile(file, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
 		fh.Write(append(b, '\n'))
 		fh.Close()
+	}
+	if maxBytes > 0 && keep > 0 {
+		if fi, err := os.Stat(file); err == nil && fi.Size() > maxBytes {
+			trimJSONLLocked(file, keep)
+		}
+	}
+}
+
+// trimJSONL keeps only the newest KEEP non-empty lines of FILE, rewriting atomically when trimmed.
+func trimJSONL(file string, keep int) {
+	if file == "" || keep <= 0 {
+		return
+	}
+	jsonlMu.Lock()
+	defer jsonlMu.Unlock()
+	trimJSONLLocked(file, keep)
+}
+
+func trimJSONLLocked(file string, keep int) {
+	var lines []string
+	readJSONL(file, func(b []byte) {
+		if len(b) > 0 {
+			lines = append(lines, string(b))
+		}
+	})
+	if len(lines) <= keep {
+		return
+	}
+	lines = lines[len(lines)-keep:]
+	var sb strings.Builder
+	for _, l := range lines {
+		sb.WriteString(l)
+		sb.WriteByte('\n')
+	}
+	tmp := file + ".tmp"
+	if os.WriteFile(tmp, []byte(sb.String()), 0o600) == nil {
+		atomicReplace(tmp, file)
 	}
 }

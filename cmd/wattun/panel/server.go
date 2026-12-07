@@ -106,6 +106,8 @@ func New(cfg *Config, be Backend, dataDir string) *Server {
 	if dataDir != "" {
 		s.g.loadSessions(filepath.Join(dataDir, "sessions"))
 		s.jobs = newJobs(filepath.Join(dataDir, "jobs"))
+		trimJSONL(filepath.Join(dataDir, "speedtests.jsonl"), jsonlKeepLines)
+		trimJSONL(filepath.Join(dataDir, "alerts.jsonl"), jsonlKeepLines)
 	}
 	return s
 }
