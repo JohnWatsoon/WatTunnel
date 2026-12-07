@@ -332,7 +332,7 @@ async function openJob(id){
     if(j.kind==='pair'&&j.state==='done'&&j.result&&j.result.LINK){const nx=el('div','kh-next');
       nx.appendChild(el('p','note','Paired.'));
       nx.appendChild(btn('New tunnel','pri',()=>{$('#dlg').close();newTunnel({via:j.result.KHAREJ||''})}));v.res.appendChild(nx)}
-    toast(j.title+(j.state==='done'?': done':': failed'),j.state!=='done');P.loadOverview();if(S.view==='system')loadSystem();loadSpeedCard();
+    toast(j.title+(j.state==='done'?': done':': failed'),j.state!=='done');P.loadOverview();if(S.view==='system')loadSystem(true);loadSpeedCard();
   };
   tick();
 }
@@ -381,30 +381,62 @@ function renderTunnels(still){
     S.ov.tunnels.map(t=>quotaOf(t.name).map(q=>[q.port,Math.round(q.quota_used*100/q.quota_limit),q.exceeded])),(S.ov.watchdog||[]).map(w=>w.hours)]);
   if(still&&v.dataset.sig===sig)return; // nothing on the cards changed; the live numbers update in place
   if(held(v,still,()=>renderTunnels(true)))return;
-  const wd=$('#wdCard');v.dataset.sig=sig;v.textContent='';v.classList.toggle('still',!!still);
   const ts=S.ov.tunnels;const st=ts.map(t=>P.statusOf(t)[0]);
   const up=st.filter(x=>x==='p-up'||x==='p-slow').length,down=st.filter(x=>x==='p-down').length,off=st.filter(x=>x==='p-off').length;
+  const wd=$('#wdCard');v.dataset.sig=sig;v.classList.toggle('still',!!still);
+  // In-place update when the set of tunnels is unchanged: keeps #wdCard, tiles and packet-dot animations untouched.
+  const curTiles=still&&ts.length?[...v.querySelectorAll(':scope>.tgrid>.tile')]:[];
+  if(still&&ts.length&&curTiles.length===ts.length&&curTiles.every((a,i)=>a.dataset.name===ts[i].name)){
+    const seg=v.querySelector(':scope>.tstrip .segbar');
+    if(seg&&seg.children.length===st.length)st.forEach((c,i)=>{seg.children[i].className=c;seg.children[i].title=ts[i].name});
+    const leg=v.querySelector(':scope>.tstrip .ts-leg');
+    if(leg){leg.textContent='';[[up,'up','p-up'],[down,'down','p-down'],[off,'stopped','p-off']].forEach(([n,w,c])=>{if(n||w==='up'){const x=el('span','tl');x.append(el('i',c),el('b',null,String(n)),' '+w);leg.appendChild(x)}})}
+    ts.forEach((t,i)=>patchTile(curTiles[i],t));
+    liveTunnels();loadPorts();return;
+  }
+  // Keep #wdCard attached in place when rebuilding Tunnels so it never flashes or replays its entrance animation.
+  [...v.children].forEach(ch=>{if(ch!==wd)ch.remove()});
   // command strip
   const strip=el('section','card tstrip');
   const sum=el('div','ts-sum');
   const cnt=el('div','ts-cnt');cnt.append(el('span','ts-n',String(ts.length)),el('span','ts-w',ts.length===1?'tunnel':'tunnels'));
-  const seg=el('div','segbar');st.forEach((c,i)=>{const s=el('i',c);s.title=ts[i].name;s.style.animationDelay=(i*40)+'ms';seg.appendChild(s)});
+  const seg=el('div','segbar');st.forEach((c,i)=>{const s=el('i',c);s.title=ts[i].name;if(!still)s.style.animationDelay=(i*40)+'ms';seg.appendChild(s)});
   const leg=el('div','ts-leg');[[up,'up','p-up'],[down,'down','p-down'],[off,'stopped','p-off']].forEach(([n,w,c])=>{if(n||w==='up'){const x=el('span','tl');x.append(el('i',c),el('b',null,String(n)),' '+w);leg.appendChild(x)}});
   sum.append(cnt,seg,leg);
   const rate=el('div','ts-rate');rate.append(el('div','lab','all tunnels, now'));const rv=el('div','big2 n');rv.id='tsRate';rate.appendChild(rv);
   const tools=el('div','ts-tools');
   [['start','Start all'],['restart','Restart all'],['stop','Stop all']].forEach(([a,t])=>tools.appendChild(btn(t,'sec'+(a==='stop'?' danger':''),()=>bulk(a))));
   tools.appendChild(btn('New tunnel','pri',newTunnel));
-  strip.append(sum,rate,tools);v.appendChild(strip);
+  strip.append(sum,rate,tools);
   // tiles
   const g=el('div','tgrid');
   if(!ts.length){const e=el('section','card empty-hero');e.append(el('div','eh-t','No tunnels on this server yet.'),el('p','note','Paste a token from the exit server, or create the tunnel on the exit server and here in one go.'),btn('New tunnel','pri',newTunnel));g.appendChild(e)}
-  ts.forEach((t,i)=>g.appendChild(tile(t,i)));
-  v.appendChild(g);if(ts.length)v.appendChild(wd);else $('#parked').appendChild(wd);liveTunnels();loadPorts();
+  ts.forEach((t,i)=>g.appendChild(tile(t,i,still)));
+  if(ts.length){if(wd.parentNode===v){v.insertBefore(strip,wd);v.insertBefore(g,wd)}else{v.append(strip,g,wd)}}
+  else{v.append(strip,g);$('#parked').appendChild(wd)}
+  liveTunnels();loadPorts();
 }
 function chipTarget(p){let s=String(p).trim(),pr='';if(s.endsWith('/udp')){pr='/udp';s=s.slice(0,-4)}else if(s.endsWith('/tcp'))s=s.slice(0,-4);const m=s.split(/→|->|:/);return m[m.length-1].trim()+pr}
-function tile(t,i){
-  const [cls,word]=P.statusOf(t);const a=el('article','tile '+cls);a.dataset.name=t.name;a.tabIndex=0;a.style.animationDelay=(0.05+i*0.05)+'s';
+function tilePorts(pr,t){
+  pr.textContent='';
+  const blSet=new Set((P.blockedOf(t.name)||'').split(',').filter(Boolean));
+  const ps=t.ports||[];const ord=blSet.size?[...ps.filter(p=>blSet.has(chipTarget(p))),...ps.filter(p=>!blSet.has(chipTarget(p)))]:ps;
+  ord.slice(0,6).forEach(p=>{const bad=blSet.has(chipTarget(p));const c=el('span','pchip'+(bad?' bad':''),p);if(bad)c.title='Not allowed on the exit server';pr.appendChild(c)});
+  if(ord.length>6)pr.appendChild(el('span','pchip','+'+(ord.length-6)));
+}
+function patchTile(a,t){
+  const [cls,word]=P.statusOf(t);a.className='tile '+cls;a.setAttribute('aria-label',t.name+', '+word);
+  const car=a.querySelector('.t-h .chip');if(car)car.textContent=(t.carrier||'–')+(t.reverse?' · reverse':'');
+  const pl=a.querySelector('.t-h .pill');if(pl){pl.className='pill '+cls;pl.lastChild.textContent=word}
+  const ln=a.querySelector('.t-route .t-line');if(ln)ln.classList.toggle('on',cls==='p-up'||cls==='p-slow');
+  const far=a.querySelectorAll('.t-route .t-end')[1];if(far)far.textContent=t.peer||(t.role==='Kharej'?'Entry server clients':'–');
+  const wd=a.querySelector('.t-wd');if(wd){const old=wd.querySelector('.spk');if(old)old.replaceWith(P.sparkCells(t.name))}
+  const pr=a.querySelector('.t-ports');if(pr)tilePorts(pr,t);
+  a.querySelectorAll(':scope>.qbar').forEach(q=>q.remove());
+  quotaOf(t.name).slice(0,2).forEach(q=>a.appendChild(quotaBar(q)));
+}
+function tile(t,i,still){
+  const [cls,word]=P.statusOf(t);const a=el('article','tile '+cls);a.dataset.name=t.name;a.tabIndex=0;if(!still)a.style.animationDelay=(0.05+i*0.05)+'s';
   a.setAttribute('aria-label',t.name+', '+word);
   const h=el('div','t-h');const nm=el('span','t-name',t.name);const car=el('span','chip',t.carrier||'–');if(t.reverse)car.textContent+=' · reverse';h.append(nm,car,pill(cls,word));a.appendChild(h);
   const r=el('div','t-route');const me=el('span','t-end',S.ov.host.name||'here');const ln=el('i','t-line'+(cls==='p-up'||cls==='p-slow'?' on':''));ln.appendChild(el('b'));const far=el('span','t-end',t.peer||(t.role==='Kharej'?'Entry server clients':'–'));r.append(me,ln,far);a.appendChild(r);
@@ -414,9 +446,7 @@ function tile(t,i){
   sv.appendChild(svgEl('path',{'data-k':'area',fill:'url(#'+gid+')'}));sv.appendChild(svgEl('path',{'data-k':'line',fill:'none',stroke:colOf(t.name),'stroke-width':1.6,'vector-effect':'non-scaling-stroke'}));a.appendChild(sv);
   const m=el('div','t-meta');[['latency','rtt'],['loss','loss'],['users','conns']].forEach(([l,k])=>{const d=el('div');d.append(el('span','lab',l),el('span','n',''));d.lastChild.dataset.k=k;m.appendChild(d)});a.appendChild(m);
   const w=el('div','t-wd');w.append(el('span','lab','24 h'),P.sparkCells(t.name));a.appendChild(w);
-  const blSet=new Set((P.blockedOf(t.name)||'').split(',').filter(Boolean));
-  const ps=t.ports||[];const ord=blSet.size?[...ps.filter(p=>blSet.has(chipTarget(p))),...ps.filter(p=>!blSet.has(chipTarget(p)))]:ps;
-  const pr=el('div','t-ports');ord.slice(0,6).forEach(p=>{const bad=blSet.has(chipTarget(p));const c=el('span','pchip'+(bad?' bad':''),p);if(bad)c.title='Not allowed on the exit server';pr.appendChild(c)});if(ord.length>6)pr.appendChild(el('span','pchip','+'+(ord.length-6)));a.appendChild(pr);
+  const pr=el('div','t-ports');tilePorts(pr,t);a.appendChild(pr);
   quotaOf(t.name).slice(0,2).forEach(q=>a.appendChild(quotaBar(q)));
   a.addEventListener('click',()=>P.openDrawer(t.name));a.addEventListener('keydown',e=>{if(e.key==='Enter')P.openDrawer(t.name)});
   return a;
@@ -846,16 +876,30 @@ async function deleteTunnel(name,t){
 /* ================= KHAREJ ================= */
 const TIERS=['tunnel','create','manage','full'];
 function renderKharejPage(still){
-  const v=$('#vKharej');if(!S.ov)return;if(held(v,still,()=>renderKharejPage(true)))return;v.textContent='';v.classList.toggle('still',!!still);const kh=S.ov.kharej;const latest=S.ov.latest;
+  const v=$('#vKharej');if(!S.ov)return;
+  const kh=S.ov.kharej;const latest=S.ov.latest;const geo=S.ov.geo||{};
+  const sig=JSON.stringify([S.ov.host.role,latest,kh.map(k=>[k.host,k.online,k.version,k.caps,k.error,k.via,k.link,!!k.seen,!!k.res,k.res?k.res.cpus:0,k.tunnels,geo[k.host]])]);
+  if(still&&v.dataset.sig===sig){
+    v.querySelectorAll('.ksrv').forEach(c=>{const k=kh.find(x=>x.host===c.dataset.host);if(!k)return;
+      const up=c.querySelector('[data-k=kup]');if(up&&k.res&&k.res.uptime_s)up.textContent='up '+P.fmtDur(k.res.uptime_s);
+      const sn=c.querySelector('[data-k=kseen]');if(sn&&k.seen)sn.textContent='seen '+when(k.seen);
+      if(k.online&&k.res){const r=k.res;
+        setArc(c.querySelector('[data-k=aload]'),r.cpus?Math.min(100,r.load1/r.cpus*100):0,r.load1.toFixed(2),85);
+        setArc(c.querySelector('[data-k=amem]'),r.mem_pct,r.mem_pct.toFixed(0)+'%',90);
+        setArc(c.querySelector('[data-k=adisk]'),r.disk_pct,r.disk_pct.toFixed(0)+'%',90)}});
+    liveKharej();return;
+  }
+  if(held(v,still,()=>renderKharejPage(true)))return;
+  v.dataset.sig=sig;v.textContent='';v.classList.toggle('still',!!still);
   if(S.ov.host.role==='kharej'){pairingCard(v);return}
   const bar=el('div','k-bar');bar.append(el('span','lab grow',kh.length?kh.length+' paired':''),btn('Add exit server','pri',addKharej));v.appendChild(bar);
   if(!kh.length){const e=el('section','card empty-hero');e.append(el('div','eh-t','No exit server is paired with this one.'),el('p','note','On the exit server run '+(S.cli||'wattun')+' and press t, or open its panel: it shows the pairing token. Then press Add the exit server here and paste it.'));v.appendChild(e);return}
   const g=el('div','kgrid');
   kh.forEach((k,i)=>{
-    const re=P.kReconn(k);const c=el('section','card ksrv'+(k.online||re?'':' off'));c.style.animationDelay=(0.1+i*0.08)+'s';c.dataset.host=k.host;
+    const re=P.kReconn(k);const c=el('section','card ksrv'+(k.online||re?'':' off'));if(!still)c.style.animationDelay=(0.1+i*0.08)+'s';c.dataset.host=k.host;
     const top=el('div','k-top');top.appendChild(pill(k.online?'p-up':re?'p-slow':'p-down',k.online?'online':re?'reconnecting':'unreachable'));
     if(k.version){const vc=el('span','chip n','v'+k.version);top.appendChild(vc);if(latest&&newer(latest,k.version))top.appendChild(el('span','chip upd','v'+latest+' is out'))}
-    top.appendChild(el('span','grow'));if(k.res&&k.res.uptime_s)top.appendChild(el('span','lab','up '+P.fmtDur(k.res.uptime_s)));
+    top.appendChild(el('span','grow'));if(k.res&&k.res.uptime_s){const up=el('span','lab','up '+P.fmtDur(k.res.uptime_s));up.dataset.k='kup';top.appendChild(up)}
     if(k.caps)top.title='This pairing may: '+TIERS.slice(0,TIERS.indexOf(k.caps)+1).join(', ');c.appendChild(top);
     const fl=P.flaps(k,'big',24,0.04);c.appendChild(fl);
     // the link: this server to Kharej, packets at the live rate
@@ -863,10 +907,14 @@ function renderKharejPage(still){
     const mid=el('div','kl-mid');const line=el('i','t-line wide'+(k.online?' on':''));line.appendChild(el('b'));const st=el('div','kl-st');st.dataset.k='kst';mid.append(line,st);
     const a2=el('div','kl-end r');a2.append(el('span',null,k.host),el('span','kl-dot '+(k.online?'ok':'bad')));link.append(a1,mid,a2);c.appendChild(link);
     // load, memory and disk of that server (Kharej 3.6.1+ sends them with its hello)
-    if(k.online&&k.res){const r=k.res,ar=el('div','arcs sm');ar.append(arc('load · '+r.cpus+(r.cpus===1?' core':' cores'),r.cpus?Math.min(100,r.load1/r.cpus*100):0,r.load1.toFixed(2),85),arc('memory',r.mem_pct,r.mem_pct.toFixed(0)+'%',90),arc('disk',r.disk_pct,r.disk_pct.toFixed(0)+'%',90));c.appendChild(ar)}
+    if(k.online&&k.res){const r=k.res,ar=el('div','arcs sm');
+      const aL=arc('load · '+r.cpus+(r.cpus===1?' core':' cores'),r.cpus?Math.min(100,r.load1/r.cpus*100):0,r.load1.toFixed(2),85);aL.dataset.k='aload';
+      const aM=arc('memory',r.mem_pct,r.mem_pct.toFixed(0)+'%',90);aM.dataset.k='amem';
+      const aD=arc('disk',r.disk_pct,r.disk_pct.toFixed(0)+'%',90);aD.dataset.k='adisk';
+      ar.append(aL,aM,aD);c.appendChild(ar)}
     // the tunnels here that lead to it (the pairing link stays out of sight: it is not a tunnel to manage)
     const via=el('div','k-via');const mine=k.via.filter(n=>n!==k.link);if(mine.length)via.appendChild(el('span','lab','tunnels here'));mine.forEach(n=>{const b=el('button','pchip lnk',n);b.type='button';b.onclick=()=>P.openDrawer(n);via.appendChild(b)});
-    if(re)via.appendChild(el('span','lab','Management channel reconnecting by itself; the tunnels keep forwarding.'));else if(!k.online&&k.error)via.appendChild(el('span','lab bad',k.error));if(k.seen)via.appendChild(el('span','lab grow r','seen '+when(k.seen)));c.appendChild(via);
+    if(re)via.appendChild(el('span','lab','Management channel reconnecting by itself; the tunnels keep forwarding.'));else if(!k.online&&k.error)via.appendChild(el('span','lab bad',k.error));if(k.seen){const sn=el('span','lab grow r','seen '+when(k.seen));sn.dataset.k='kseen';via.appendChild(sn)}c.appendChild(via);
     const list=el('div','k-tuns');
     (k.tunnels||[]).forEach(rt=>{const row=el('div','ktr');const ok=rt.health==='ok',act2=rt.state==='active';
       const rawP=(rt.ports||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -1019,10 +1067,14 @@ function arc(label,pct,text,warn){
   for(let i=0;i<N;i++){const a=Math.PI*(1-i/(N-1));const on=i/(N-1)<=pct/100+1e-9;const col=!on?'var(--line)':i/(N-1)>=warn/100?'var(--orange)':'var(--fg)';
     svg.appendChild(svgEl('line',{x1:60+52*Math.cos(a),y1:62-52*Math.sin(a),x2:60+43*Math.cos(a),y2:62-43*Math.sin(a),stroke:col,'stroke-width':2.6,'stroke-linecap':'round'}))}
   const t=el('div','arc-t');t.append(el('div','mid n',text),el('div','lab',label));w.append(svg,t);return w}
-async function loadSystem(){
+function setArc(w,pct,text,warn){
+  if(!w)return;const ls=w.querySelectorAll('svg line');const N=ls.length;
+  ls.forEach((l,i)=>{const on=i/(N-1)<=pct/100+1e-9;l.setAttribute('stroke',!on?'var(--line)':i/(N-1)>=warn/100?'var(--orange)':'var(--fg)')});
+  const m=w.querySelector('.mid');if(m)m.textContent=text}
+async function loadSystem(still){
   const v=$('#vSystem');if(!v.childElementCount)loading(v,'radar');
   const [b,al,jb,au,ov]=await Promise.all([api('backups'),api('alerts'),api('jobs'),api('audit'),api('overview')]);if(S.view!=='system')return;
-  if(ov.ok)S.ov=ov.j;const h=S.ov.host;const latest=S.ov.latest;const stc=$('#stCard');v.textContent='';const g=el('div','grid sysg');
+  if(ov.ok)S.ov=ov.j;const h=S.ov.host;const latest=S.ov.latest;const stc=$('#stCard');v.classList.toggle('still',!!still);v.textContent='';const g=el('div','grid sysg');
   // vitals
   const vc=card('s2','This server',h.uptime_s?'up '+P.fmtDur(h.uptime_s):'');const arcs=el('div','arcs');
   arcs.append(arc('load · '+h.cpus+' cores',h.cpus?Math.min(100,h.load1/h.cpus*100):0,h.load1.toFixed(2),85),arc('memory',h.mem_pct,h.mem_pct.toFixed(0)+'%',90),arc('disk',h.disk_pct,h.disk_pct.toFixed(0)+'%',90));
@@ -1035,7 +1087,7 @@ async function loadSystem(){
   const vt=el('div','tools vfoot');
   vt.append(btn(behind?'Update all ('+behind+')':'Update all','pri',()=>P.updateAll()),
     btn('Update this server','sec',()=>act('update',{title:'Update this server',confirm:'Downloads the latest release, checks its signature, swaps the binary and restarts the tunnels and this panel. Open connections drop for a few seconds.'})),
-    btn('Check for updates','sec push',()=>act('update-check').then(r=>{if(!r)return;toast(newer(r.latest,r.here)?'v'+r.latest+' is out':'Up to date: v'+r.latest+' is the newest');loadSystem()})));
+    btn('Check for updates','sec push',()=>act('update-check').then(r=>{if(!r)return;toast(newer(r.latest,r.here)?'v'+r.latest+' is out':'Up to date: v'+r.latest+' is the newest');loadSystem(true)})));
   vr.append(el('p','note',behind?'Update all does the exit servers first, then this one; the page reconnects by itself.':'Every server runs the newest release.'),vt);g.appendChild(vr);
   // the manager's server tools (4.0.3)
   // each tool is a row that says what it does, grouped like the tunnel page's actions
@@ -1051,11 +1103,11 @@ async function loadSystem(){
       tool('fw-off','Allow every address','Remove the Iran-only rule from the client ports','Removes Iran-only rule from the client ports.')]));
   st.appendChild(sw);g.appendChild(st);stc.classList.add('s2');g.appendChild(stc);
   // backups
-  const bk=card('s2','Backups','settings and keys of this server',btn('Back up now','pri',async()=>{if(await act('backups'))setTimeout(loadSystem,1500)}));
+  const bk=card('s2','Backups','settings and keys of this server',btn('Back up now','pri',async()=>{if(await act('backups'))setTimeout(()=>loadSystem(true),1500)}));
   const tl=el('div','btl');const list=b.ok?b.j.backups:[];
   if(!list.length)tl.appendChild(el('div','empty','No backups yet. Schedule them in Settings, or back up now.'));
   list.forEach(x=>{const r=el('div','bt');r.append(el('i','bt-dot'+(x.auto?' auto':'')));const m=el('div','bt-m');m.append(el('span',null,when(x.t)),el('span','lab',(x.auto?'scheduled · ':x.name.startsWith('restore-')?'uploaded · ':'by hand · ')+P.fmtBytes(x.size)));
-    const a=el('div','bt-a');a.append(btn('Download','sec',()=>askDownload('Download this backup','backups/'+enc(x.name)+'/download','It holds every tunnel key of this server.')),btn('Delete','sec danger',async()=>{if(await act('backups/'+enc(x.name)+'/delete',{confirm:'Delete this backup file?',danger:true,title:'Delete backup'}))loadSystem()}));
+    const a=el('div','bt-a');a.append(btn('Download','sec',()=>askDownload('Download this backup','backups/'+enc(x.name)+'/download','It holds every tunnel key of this server.')),btn('Delete','sec danger',async()=>{if(await act('backups/'+enc(x.name)+'/delete',{confirm:'Delete this backup file?',danger:true,title:'Delete backup'}))loadSystem(true)}));
     r.append(m,a);tl.appendChild(r)});
   bk.appendChild(tl);
   const drop=el('label','drop');const fi=el('input');fi.type='file';fi.accept='.gz,.tgz,.wbk,application/gzip';const dt=el('div',null);dt.append(el('b',null,'Restore from a file'),el('span','lab','drop a .tar.gz or encrypted .wbk here, or click'));drop.append(fi,dt);

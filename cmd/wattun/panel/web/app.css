@@ -700,7 +700,7 @@ dialog#dlg[open]::backdrop{background:rgba(var(--lo),.55);backdrop-filter:blur(1
   .ktr .kt-p{display:none}
   .ktr .kt-sub>.chip{max-width:100%}
 }
-.still .tile,.still .card,.still .segbar i,.still .q-tr i{animation:none}
+.still .tile,.still .card,.still .segbar i,.still .q-tr i,.still .hr i,.still .trbars rect,.still .hfield i,.still .sh-bar i,.still .dc-h line,#hm.still .hr i{animation:none}
 .fld>.btn{align-self:flex-start;margin-top:8px}
 #dlgB .chk{margin-bottom:18px}
 

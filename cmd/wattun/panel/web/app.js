@@ -426,8 +426,20 @@ function sparkCells(name){if(!S.ov)return el('div','spk');
 }
 function renderTables(){
   const ov=S.ov;
+  const sig=JSON.stringify(ov.tunnels.map(t=>{const w=(ov.watchdog||[]).find(x=>x.name===t.name);
+    return [t.name,statusOf(t),t.role,t.peer,t.carrier,t.reverse,t.ports,t.active,w?w.hours:null]}));
   [['#rows','#tunN']].forEach(([tb,cnt])=>{
-    $(cnt).textContent=ov.tunnels.length;const body=$(tb);body.textContent='';
+    $(cnt).textContent=ov.tunnels.length;const body=$(tb);
+    if(body.dataset.sig===sig){
+      body.querySelectorAll('tr[data-name]').forEach(tr=>{const l=S.live[tr.dataset.name]||{};
+        const d=tr.querySelector('[data-k=down]'),u=tr.querySelector('[data-k=up]'),r=tr.querySelector('[data-k=rtt]'),lo=tr.querySelector('[data-k=loss]');
+        if(d)d.textContent=l.metrics?fmtRate(l.down)+' MB/s':'–';
+        if(u)u.textContent=l.metrics?fmtRate(l.up)+' MB/s':'–';
+        if(r)r.textContent=l.metrics&&l.rtt?l.rtt.toFixed(0)+' ms':'–';
+        if(lo)lo.textContent=l.metrics?l.loss.toFixed(1)+'%':'–'});
+      return;
+    }
+    body.dataset.sig=sig;body.textContent='';
     if(!ov.tunnels.length){const tr=el('tr');const td=el('td','empty','No tunnels on this server yet.');td.colSpan=10;tr.appendChild(td);body.appendChild(tr);return}
     ov.tunnels.forEach(t=>{
       const l=S.live[t.name]||{};const [cls,word]=statusOf(t);const tr=el('tr');tr.dataset.name=t.name;tr.tabIndex=0;
@@ -438,8 +450,8 @@ function renderTables(){
       const st=td();const p=el('span','pill '+cls);p.append(el('i'),word);st.appendChild(p);
       td('r n',l.metrics?fmtRate(l.down)+' MB/s':'–').dataset.k='down';
       td('r n',l.metrics?fmtRate(l.up)+' MB/s':'–').dataset.k='up';
-      td('r n',l.metrics&&l.rtt?l.rtt.toFixed(0)+' ms':'–');
-      const lo=td('r n',l.metrics?l.loss.toFixed(1)+'%':'–');if(cls==='p-slow')lo.classList.add('warnc');
+      td('r n',l.metrics&&l.rtt?l.rtt.toFixed(0)+' ms':'–').dataset.k='rtt';
+      const lo=td('r n',l.metrics?l.loss.toFixed(1)+'%':'–');lo.dataset.k='loss';if(cls==='p-slow')lo.classList.add('warnc');
       td().appendChild(sparkCells(t.name));
       td('ports n',portRuns(t.ports)||'–').title=(t.ports||[]).join(', ');
       const ta=td('r ta');const P=window.PANEL,enc=encodeURIComponent;
@@ -453,20 +465,35 @@ function renderTables(){
   });
 }
 function renderWatchdog(){
-  const wd=S.ov.watchdog||[];const hm=$('#hm');hm.textContent='';
-  if(!wd.length){hm.appendChild(el('div','empty','Nothing to watch yet.'));}
-  let up=0,n=0,outs=0,longest=0,ongoing=0,longestName='';
-  wd.forEach((w,r)=>{
-    hm.appendChild(el('span','nm',w.name));const row=el('div','hr');
-    w.hours.forEach((v,h)=>{const c=el('i','h'+v);c.style.animationDelay=(0.3+(r*24+h)*0.004).toFixed(3)+'s';c.tabIndex=-1;
-      c.addEventListener('pointerenter',()=>wdTip(c,w,h,v));c.addEventListener('pointerleave',()=>{$('#wdTip').hidden=true});row.appendChild(c)});
-    hm.appendChild(row);up+=w.uptime_pct;n++;outs+=w.outages;if(w.longest_s>longest){longest=w.longest_s;longestName=w.name}if(w.ongoing_since)ongoing++;
-  });
-  $('#hmPad').textContent=wd.reduce((a,w)=>w.name.length>a.length?w.name:a,'');
+  const wd=S.ov.watchdog||[];const hm=$('#hm');
+  const namesSig=JSON.stringify(wd.map(w=>w.name));
+  let up=0,n=0,outs=0,longest=0,ongoing=0;
+  wd.forEach(w=>{up+=w.uptime_pct;n++;outs+=w.outages;if(w.longest_s>longest)longest=w.longest_s;if(w.ongoing_since)ongoing++});
+  if(hm.dataset.names===namesSig&&wd.length){
+    const rows=hm.querySelectorAll('.hr');
+    wd.forEach((w,r)=>{const cells=rows[r]?rows[r].children:null;if(!cells)return;
+      w.hours.forEach((v,h)=>{const c=cells[h];if(c&&c.className!=='h'+v)c.className='h'+v})});
+  }else{
+    const first=!hm.dataset.painted;hm.dataset.painted='1';hm.dataset.names=namesSig;
+    hm.classList.toggle('still',!first);
+    hm.textContent='';
+    if(!wd.length){hm.appendChild(el('div','empty','Nothing to watch yet.'));}
+    wd.forEach((w,r)=>{
+      const nm=w.name;hm.appendChild(el('span','nm',nm));const row=el('div','hr');
+      w.hours.forEach((v,h)=>{const c=el('i','h'+v);if(first)c.style.animationDelay=(0.3+(r*24+h)*0.004).toFixed(3)+'s';c.tabIndex=-1;
+        c.addEventListener('pointerenter',()=>{const cur=(S.ov&&S.ov.watchdog||[]).find(x=>x.name===nm);if(cur)wdTip(c,cur,h,cur.hours[h])});
+        c.addEventListener('pointerleave',()=>{$('#wdTip').hidden=true});row.appendChild(c)});
+      hm.appendChild(row);
+    });
+    $('#hmPad').textContent=wd.reduce((a,w)=>w.name.length>a.length?w.name:a,'');
+  }
   // the axis in clock time: the start of cells 0, 6, 12 and 18, then now
-  const from=wd.length&&wd[0].from?wd[0].from:Date.now()/1000-86400;const hx=$('#hx');hx.textContent='';
-  [0,6,12,18].forEach(h=>{const sp=el('span',null,hhmm(from+h*3600));sp.style.left=(h/24*100)+'%';hx.appendChild(sp)});hx.appendChild(el('span','nw','now'));
-  const pct=n?up/n:100;const u=$('#wdUp');u.textContent='';u.append(String(Math.floor(pct)));const dec=el('span','dim','.'+(pct%1).toFixed(1).slice(2)+'%');u.appendChild(dec);u.appendChild(el('span','unit','uptime'));
+  const from=wd.length&&wd[0].from?wd[0].from:Date.now()/1000-86400;const hx=$('#hx');
+  const hxLabs=[0,6,12,18].map(h=>hhmm(from+h*3600));const hxSig=hxLabs.join('|');
+  if(hx.dataset.sig!==hxSig){hx.dataset.sig=hxSig;hx.textContent='';
+    [0,6,12,18].forEach((h,i)=>{const sp=el('span',null,hxLabs[i]);sp.style.left=(h/24*100)+'%';hx.appendChild(sp)});hx.appendChild(el('span','nw','now'))}
+  const pct=n?up/n:100;const u=$('#wdUp');const uTxt=pct.toFixed(1);
+  if(u.dataset.v!==uTxt){u.dataset.v=uTxt;u.textContent='';u.append(String(Math.floor(pct)));const dec=el('span','dim','.'+(pct%1).toFixed(1).slice(2)+'%');u.appendChild(dec);u.appendChild(el('span','unit','uptime'))}
   $('#wdN').textContent=outs;$('#wdL').textContent=fmtDur(longest);$('#wdO').textContent=ongoing;$('#wdO').classList.toggle('bad',ongoing>0);
 }
 // a port list for one line: plain ports in runs (10000–10012), mappings and udp ports as they are
@@ -528,7 +555,10 @@ function khCard(k){
 }
 function renderKharej(){
   const kh=S.ov.kharej;$('#khSub').textContent=kh.length?kh.length+' paired':'';
-  const l=$('#khList');l.textContent='';
+  const l=$('#khList');const geo=S.ov.geo||{};
+  const sig=JSON.stringify(kh.map(k=>[k.host,k.online,k.version,k.caps,k.error,k.via,k.link,k.tunnels,geo[k.host]]));
+  if(l.dataset.sig===sig)return;
+  l.dataset.sig=sig;l.textContent='';
   if(!kh.length){l.appendChild(el('div','empty','No exit server is paired yet. Exit servers, then Add the exit server, with the pairing token the exit server shows.'));return}
   kh.forEach(k=>l.appendChild(khCard(k)));
 }
@@ -539,13 +569,22 @@ function hostRate(k){let d=0;k.via.forEach(n=>{const l=S.live[n];if(l)d+=l.down}
 function renderRoutes(){
   const ov=S.ov;const kh=ov.kharej;
   $('#mapSub').textContent=ov.tunnels.length+' tunnels · '+kh.length+' exit';
-  const chips=$('#mapChips');chips.textContent='';
-  const ch=(cls,t)=>{const c=el('span','chip');const i=el('i');i.style.background=cls;c.append(i,t);chips.appendChild(c)};
-  ch('var(--violet)','this server');if(kh.length)ch('var(--green)','Exit server, up');if(kh.some(k=>!k.online))ch('var(--red)','unreachable');
-  const r=$('#routes');r.textContent='';
   const geo=ov.geo||{};const busy=kh.slice().sort((a,b)=>hostRate(b)-hostRate(a));
-  busy.slice(0,2).forEach(k=>{const g=geo[k.host];const b=el('div','rt');b.appendChild(el('div','lab','to '+(g&&g.city||k.host)));const v=el('div','mid n');v.dataset.host=k.host;v.append(fmtRate(hostRate(k)));v.appendChild(el('span','unit','MB/s'));b.appendChild(v);r.appendChild(b)});
-  const mv=el('div','rt');mv.appendChild(el('div','lab','moved, last 24 h'));const v=el('div','mid n');v.id='movedNum';v.textContent=fmtBytes(S.day.moved);mv.appendChild(v);r.appendChild(mv);
+  const top2=busy.slice(0,2);
+  const sig=JSON.stringify([kh.length,kh.some(k=>!k.online),top2.map(k=>[k.host,(geo[k.host]&&geo[k.host].city)||''])]);
+  const r=$('#routes');
+  if(r.dataset.sig!==sig){
+    r.dataset.sig=sig;
+    const chips=$('#mapChips');chips.textContent='';
+    const ch=(cls,t)=>{const c=el('span','chip');const i=el('i');i.style.background=cls;c.append(i,t);chips.appendChild(c)};
+    ch('var(--violet)','this server');if(kh.length)ch('var(--green)','Exit server, up');if(kh.some(k=>!k.online))ch('var(--red)','unreachable');
+    r.textContent='';
+    top2.forEach(k=>{const g=geo[k.host];const b=el('div','rt');b.appendChild(el('div','lab','to '+(g&&g.city||k.host)));const v=el('div','mid n');v.dataset.host=k.host;v.append(fmtRate(hostRate(k)));v.appendChild(el('span','unit','MB/s'));b.appendChild(v);r.appendChild(b)});
+    const mv=el('div','rt');mv.appendChild(el('div','lab','moved, last 24 h'));const v=el('div','mid n');v.id='movedNum';v.textContent=fmtBytes(S.day.moved);mv.appendChild(v);r.appendChild(mv);
+  }else{
+    r.querySelectorAll('[data-host]').forEach(v=>{const k=kh.find(x=>x.host===v.dataset.host);if(k)v.firstChild.textContent=fmtRate(hostRate(k))});
+    const mv=$('#movedNum');if(mv)mv.textContent=fmtBytes(S.day.moved);
+  }
   if(S.mapStarted)mapPlaces();
 }
 
@@ -671,11 +710,16 @@ function buildMap(w,h){
 }
 function mapPlaces(){
   if(!S.ov)return;const pl=places();const sig=JSON.stringify([pl.me.ll,pl.kh.map(x=>x.ll)]);map.pl=pl;
-  if(sig!==map.sig&&map.g){map.sig=sig;buildMap(map.g.w,map.g.h);map.t0=performance.now()}
+  if(sig!==map.sig&&map.g){map.sig=sig;buildMap(map.g.w,map.g.h);if(!map.introDone){map.introDone=true;map.t0=performance.now()}}
   placeTips();
 }
-function placeTips(){
-  const c=$('#map');const w=c.clientWidth,h=c.clientHeight;const wrap=$('#mapw');wrap.querySelectorAll('.tip').forEach(t=>t.remove());if(!S.ov||!map.pl)return;
+function placeTips(force){
+  const c=$('#map');const w=c.clientWidth,h=c.clientHeight;const wrap=$('#mapw');if(!S.ov||!map.pl){wrap.querySelectorAll('.tip').forEach(t=>t.remove());wrap.dataset.tsig='';return}
+  const me=map.pl.me;
+  const tsig=JSON.stringify([w,h,me.ll,me.city,S.ov.host.name,map.pl.kh.map(x=>[x.ll,x.city,x.k.host,x.k.online,kTun(x.k)])]);
+  if(!force&&wrap.dataset.tsig===tsig)return;
+  wrap.dataset.tsig=tsig;
+  wrap.querySelectorAll('.tip').forEach(t=>t.remove());
   const tip=(ll,dot,name,sub)=>{const p=projM(ll,w,h);const cls=p[0]>w*0.72?'lf':p[1]<h*0.3?'dn':'up';
     const t=el('div','tip '+cls+(S.mapShown?' on':''));const i=el('i');i.style.background=dot;t.append(i,el('b',null,name),el('span','lab',sub));t.style.left=p[0]+'px';t.style.top=p[1]+'px';wrap.appendChild(t);
     // close places (Amsterdam/Nuremberg): try the other sides until the label overlaps no earlier one and stays inside
@@ -683,13 +727,13 @@ function placeTips(){
     for(const k of [cls,'up','dn','rt','lf']){t.className='tip '+k+(S.mapShown?' on':'');if(!hit(t.getBoundingClientRect()))break}
     if(hit(t.getBoundingClientRect()))t.className='tip '+cls+(S.mapShown?' on':'');put.push(t.getBoundingClientRect())};
   const put=[];
-  const me=map.pl.me;tip(me.ll,'var(--violet)',me.city||(S.ov.host.name||'this server'),me.city?'this server':'this server · place unknown');
+  tip(me.ll,'var(--violet)',me.city||(S.ov.host.name||'this server'),me.city?'this server':'this server · place unknown');
   map.pl.kh.forEach(x=>tip(x.ll,x.k.online?'var(--green)':'var(--red)',x.city||x.k.host,x.k.online?kTun(x.k):'unreachable'));
 }
 function startMap(){
-  S.mapStarted=true;const c=$('#map');map.g=fitCanvas(c);map.sig='';mapPlaces();
-  new ResizeObserver(()=>{map.g=fitCanvas(c);if(map.pl){buildMap(map.g.w,map.g.h);placeTips()}}).observe(c);
-  map.t0=performance.now();setTimeout(()=>{S.mapShown=true;document.querySelectorAll('.tip').forEach(t=>t.classList.add('on'))},RM?0:2100);
+  S.mapStarted=true;const c=$('#map');map.g=fitCanvas(c);map.sig='';map.introDone=false;map.t0=performance.now();mapPlaces();
+  new ResizeObserver(()=>{if(!c.clientWidth||!c.clientHeight)return;map.g=fitCanvas(c);if(map.pl){buildMap(map.g.w,map.g.h);placeTips(true)}}).observe(c);
+  setTimeout(()=>{S.mapShown=true;document.querySelectorAll('.tip').forEach(t=>t.classList.add('on'))},RM?0:2100);
   const draw=(now)=>{
     requestAnimationFrame(draw);
     if(document.hidden||$('#vOverview').hidden||!map.pts||modal())return;
