@@ -221,10 +221,9 @@ across restarts), not from the time the page has been open.
 server cards in place without replaying load animations; newly paired exit servers, parallel VPS geo lookups and
 release checks sync live over SSE with no refresh; the Overview Throughput chart is a two-band halftone dot matrix
 with a smooth scrub cursor, the Traffic Speed tests chart uses smooth monotone curves with interactive tunnel filtering
-and hover tooltips, the Routes map and Login screen feature coastline-highlighted halftone cartography and a 3D dot
-globe, Exit server *Update status* and *Audit* open as structured cards instead of raw JSON, refused ports have a
-one-click **Allow on exit server** button that hot-reloads ports with zero restart, and all panel logs, history files
-and job records are automatically capped and pruned daily so disk usage stays bounded.
+and hover tooltips, Exit server *Update status* and *Audit* open as structured cards instead of raw JSON, refused ports
+have a one-click **Allow on exit server** button that hot-reloads ports with zero restart, and all panel logs, history
+files and job records are automatically capped and pruned daily so disk usage stays bounded.
 Details: [TECHNICAL.md](docs/TECHNICAL.md#web-panel-360).
 
 ## What it does

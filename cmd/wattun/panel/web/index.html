@@ -21,27 +21,29 @@
     </div>
     <div class="lg-side">
       <div class="lg-card">
-        <div class="lg-top"><div class="prog" aria-hidden="true"><i class="on"></i><i id="p2"></i></div><span class="lg-tls"><i aria-hidden="true"></i>TLS</span></div>
+        <div class="lg-top"><div class="prog" aria-hidden="true"><i class="on"></i><i id="p2"></i></div><span class="lab">TLS</span></div>
         <div class="lg-body">
           <form id="f1" class="step" novalidate>
             <h1 class="lg-h">Sign in</h1>
             <p class="lg-p">The panel for this server and the servers paired with it.</p>
-            <div class="fld"><label for="user">Username</label><input id="user" name="user" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Enter username"></div>
-            <div class="fld"><label for="pass">Password</label><div class="pw-w"><input id="pass" name="pass" type="password" autocomplete="current-password" placeholder="Enter password"><button class="pw-t" id="pwEye" type="button" aria-label="Show password"></button></div></div>
+            <div class="fld"><label for="user">Username</label><input id="user" name="user" autocomplete="username" autocapitalize="none" spellcheck="false"></div>
+            <div class="fld"><label for="pass">Password</label><input id="pass" name="pass" type="password" autocomplete="current-password"></div>
             <div class="err" id="e1" role="alert"></div>
-            <button class="go" type="submit"><span>Sign in</span><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
-            <div class="lg-hint lab">5 tries, then a 15 min wait</div>
+            <div class="lg-row">
+              <span class="lab">5 tries, then a 15 min wait</span>
+              <button class="go" type="submit" aria-label="Continue"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+            </div>
           </form>
           <form id="f2" class="step" hidden novalidate>
             <h2 class="lg-h">Two-step code</h2>
             <p class="lg-p" id="f2p">Enter the 6 digits from your authenticator app.</p>
             <div class="otp" role="group" aria-label="6-digit code"></div>
-            <div class="fld" id="recWrap" hidden><label for="rec">Recovery code</label><input id="rec" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="xxxx-xxxx"></div>
+            <div class="fld" id="recWrap" hidden><label for="rec">Recovery code</label><input id="rec" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
             <div class="err" id="e2" role="alert"></div>
             <button class="txt" type="button" id="useRec">Use a recovery code instead</button>
             <div class="lg-row">
               <button class="txt" type="button" id="back">← Back</button>
-              <button class="go sm" type="submit"><span>Verify</span><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>
+              <button class="go" type="submit" aria-label="Verify and open the panel"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>
             </div>
           </form>
         </div>
