@@ -73,19 +73,56 @@ func AllowMissingOnKharej(n string) error {
 	return allowOnKharej(n, YmlMaps(n))
 }
 
+// hostLink returns an active pairing link tunnel to the same Kharej host as N ("" if none). Routing
+// allowOnKharej through the host link edits the parent tunnel (which propagates to -r and -e-* siblings even
+// on older < 4.6.1 exit servers) and matches the exact tunnel list the web panel checks for "Ports refused".
+func hostLink(n string) string {
+	host := PairHost(n)
+	if host == "" {
+		return ""
+	}
+	for _, l := range IranLinks() {
+		if l != n && PairHost(l) == host && IsActive(Unit(l)) {
+			return l
+		}
+	}
+	return ""
+}
+
 // allowOnKharej makes sure Kharej's side of tunnel N allows the target ports of MAPS.
 func allowOnKharej(n string, maps []string) error {
-	cur, paired, twin := "", IsPaired(n), n
+	cur, paired, twin, via := "", IsPaired(n), n, n
 	if paired {
-		doc, err := scepterFetchDocOr(n)
-		if err != nil {
-			return fmt.Errorf("cannot reach the exit server for %s: %v", n, err)
+		// Prefer the host's pairing link so we edit the parent tunnel (and stay in sync with tunnels.list),
+		// falling back to tunnel N's own channel when there is no link or the link does not list N's twin.
+		var doc scepterDoc
+		var err error
+		if lk := hostLink(n); lk != "" {
+			if d, lerr := scepterFetchDocOr(lk); lerr == nil {
+				var lnames []string
+				for _, r := range d.Tunnels {
+					lnames = append(lnames, r.Name)
+				}
+				ltwin := KharejTwin(n, lnames)
+				for _, r := range d.Tunnels {
+					if r.Name == ltwin {
+						doc, via, twin = d, lk, ltwin
+						break
+					}
+				}
+			}
 		}
-		names := []string{}
-		for _, r := range doc.Tunnels {
-			names = append(names, r.Name)
+		if via == n {
+			doc, err = scepterFetchDocOr(n)
+			if err != nil {
+				return fmt.Errorf("cannot reach the exit server for %s: %v", n, err)
+			}
+			names := []string{}
+			for _, r := range doc.Tunnels {
+				names = append(names, r.Name)
+			}
+			twin = KharejTwin(n, names)
 		}
-		twin = KharejTwin(n, names)
 		found := false
 		for _, r := range doc.Tunnels {
 			if r.Name == twin {
@@ -110,7 +147,7 @@ func allowOnKharej(n string, maps []string) error {
 	}
 	var add []string
 	for _, t := range strings.Split(MapsAllowStr(maps), ",") {
-		if !allowHas(cur, t) {
+		if t != "" && !allowHas(cur, t) {
 			add = append(add, t)
 		}
 	}
@@ -120,11 +157,17 @@ func allowOnKharej(n string, maps []string) error {
 	if !paired {
 		return fmt.Errorf("The exit server's side of %s does not allow port %s; add it there first (the exit console: the tunnel's ports)", n, strings.Join(add, ", "))
 	}
-	next := strings.Join(add, ",")
-	if c := strings.Trim(cur, ", "); c != "" {
-		next = c + "," + next
+	var cleanCur []string
+	for _, e := range strings.Split(cur, ",") {
+		if i := strings.Index(e, "#"); i >= 0 {
+			e = e[:i]
+		}
+		if e = strings.Trim(strings.TrimSpace(e), `"'`); e != "" {
+			cleanCur = append(cleanCur, e)
+		}
 	}
-	_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin, "ports": next})
+	next := strings.Join(append(cleanCur, add...), ",")
+	_, refused, err := KharejCall(via, "tunnel.edit", map[string]any{"name": twin, "ports": next})
 	if err != nil {
 		return err
 	}
@@ -135,24 +178,54 @@ func allowOnKharej(n string, maps []string) error {
 }
 
 // allowHas: does the Kharej allowlist LIST ("443,2000-2010,53/udp"; empty = every port) admit target T ("443",
-// "53/udp")?
+// "53/udp")? Accepts every server-valid form: /tcp (same as bare), /udp, /both, listen:target mappings,
+// target ranges, quotes, case variations and inline # comments (4.6.1).
 func allowHas(list, t string) bool {
 	if strings.TrimSpace(list) == "" {
 		return true
 	}
-	port, proto, _ := strings.Cut(t, "/")
-	p, _ := strconv.Atoi(port)
+	port, proto, _ := strings.Cut(strings.ToLower(strings.TrimSpace(t)), "/")
+	if proto == "tcp" {
+		proto = ""
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 1 || p > 65535 {
+		return false
+	}
 	for _, e := range strings.Split(list, ",") {
-		e = strings.TrimSpace(e)
-		ep, eproto, _ := strings.Cut(e, "/")
-		if eproto != proto {
+		if i := strings.Index(e, "#"); i >= 0 {
+			e = e[:i]
+		}
+		e = strings.ToLower(strings.Trim(strings.TrimSpace(e), `"'`))
+		if e == "" {
 			continue
 		}
+		ep, eproto, _ := strings.Cut(e, "/")
+		both := eproto == "both" || eproto == "tcp+udp" || eproto == "udp+tcp" || eproto == "tcpudp" || eproto == "udptcp"
+		if !both {
+			if eproto == "tcp" {
+				eproto = ""
+			}
+			if eproto != proto {
+				continue
+			}
+		}
+		// listen:target (or listenLo-listenHi:targetLo-targetHi): server allowlist checks the target side
+		if _, tgt, mapped := strings.Cut(ep, ":"); mapped {
+			ep = strings.TrimSpace(tgt)
+		}
 		lo, hi, isRange := strings.Cut(ep, "-")
-		l, _ := strconv.Atoi(lo)
+		l, err1 := strconv.Atoi(strings.TrimSpace(lo))
+		if err1 != nil || l < 1 {
+			continue
+		}
 		h := l
 		if isRange {
-			h, _ = strconv.Atoi(hi)
+			var err2 error
+			h, err2 = strconv.Atoi(strings.TrimSpace(hi))
+			if err2 != nil || h < l {
+				continue
+			}
 		}
 		if p >= l && p <= h {
 			return true
@@ -223,6 +296,10 @@ func twinOf(hello string, names []string, rev bool) string {
 		return hello
 	case slices.Contains(names, hello+"-r"):
 		return hello + "-r"
+	}
+	// an older exit server reporting a shaped helper (NAME-e-l2tpv3) maps to parent NAME when listed
+	if i := strings.Index(hello, "-e-"); i > 0 && slices.Contains(names, hello[:i]) {
+		return hello[:i]
 	}
 	var fam []string
 	for _, x := range names {

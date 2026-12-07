@@ -1034,14 +1034,19 @@ func (o *fileScepterOps) applyEdit(name string, patch wat.ScepterPatch, linkVeri
 	return p, wat.CodeOK
 }
 
-// siblingPorts gives an auto tunnel's other halves (NAME-r, NAME-e-SHAPE) the same port list (4.0.11). The Iran
-// side may be on any of them; before, only NAME.yml changed and the half in use kept refusing the new ports.
+// siblingPorts gives an auto tunnel's other halves (NAME, NAME-r, NAME-e-SHAPE) the same port list (4.0.11).
+// The Iran side may be on any of them; before 4.6.1 editing a shaped helper (NAME-e-l2tpv3, etc.) never
+// updated parent NAME.yml, leaving tunnels.list and the web panel stuck on "Ports refused".
 // Ports hot-reload, so no restart.
 func (o *fileScepterOps) siblingPorts(name, ports string) {
-	base := name // an edit of NAME-r (what a reverse pairing lists) reaches NAME and NAME-e-* too (4.0.12)
+	base := name // an edit of NAME-r or NAME-e-SHAPE reaches NAME and every sibling too (4.0.12 / 4.6.1)
 	if p, ok := strings.CutSuffix(name, "-r"); ok {
 		if _, err := os.Stat(o.path(p, "yml")); err == nil {
 			base = p
+		}
+	} else if i := strings.Index(name, "-e-"); i > 0 {
+		if _, err := os.Stat(o.path(name[:i], "yml")); err == nil {
+			base = name[:i]
 		}
 	}
 	sib, _ := filepath.Glob(o.path(base+"-e-*", "yml"))

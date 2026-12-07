@@ -643,3 +643,28 @@ func TestLegacyPair(t *testing.T) {
 		t.Fatal("pairing: false opts a legacy tunnel out")
 	}
 }
+
+// 4.6.1: ymlPorts uses parseConfig so blank lines, comments, /tcp suffixes, listen:target mappings, ranges
+// and allow: fallbacks match what the server actually enforces instead of causing false "Ports refused".
+func TestYmlPortsMatchesEngine(t *testing.T) {
+	yml := `mode: server
+carrier: udp
+ports:
+  - 10000-10003
+  # panel port below a comment and blank line
+
+  - "8089/tcp" # x-ui
+  - 9000:8088
+  - 53/udp
+`
+	if got := ymlPorts(yml); got != "10000-10003,8089,8088,53/udp" {
+		t.Fatalf("ymlPorts = %q, want %q", got, "10000-10003,8089,8088,53/udp")
+	}
+	allowOnly := "mode: server\ncarrier: tcp\nallow: 8088,10000\n"
+	if got := ymlPorts(allowOnly); got != "8088,10000" {
+		t.Fatalf("ymlPorts(allow:) = %q, want 8088,10000", got)
+	}
+	if got := ymlPorts("mode: server\ncarrier: tcp\n"); got != "" {
+		t.Fatalf("ymlPorts(empty) = %q, want empty", got)
+	}
+}

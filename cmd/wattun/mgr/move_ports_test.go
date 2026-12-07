@@ -37,7 +37,23 @@ func TestAllowHas(t *testing.T) {
 	for _, c := range []struct {
 		list, t string
 		want    bool
-	}{{"", "443", true}, {"443,2000-2010", "2005", true}, {"443", "443/udp", false}, {"53/udp", "53/udp", true}, {"18999", "443", false}} {
+	}{
+		{"", "443", true},
+		{"443,2000-2010", "2005", true},
+		{"443", "443/udp", false},
+		{"53/udp", "53/udp", true},
+		{"18999", "443", false},
+		// 4.6.1: server-valid forms that previously triggered false "Ports refused"
+		{"8089/tcp,10011", "8089", true},
+		{"8089:8089,10011", "8089", true},
+		{"9000:8088/tcp,10000", "8088", true},
+		{"8089/both,10011", "8089", true},
+		{"8089/both,10011", "8089/udp", true},
+		{"8089 # panel,10011", "8089", true},
+		{"8000-8010:9000-9010", "9005", true},
+		{"53/UDP", "53/udp", true},
+		{"8089/udp", "8089", false},
+	} {
 		if allowHas(c.list, c.t) != c.want {
 			t.Errorf("allowHas(%q, %q) != %v", c.list, c.t, c.want)
 		}
@@ -83,6 +99,9 @@ func TestTwinOf(t *testing.T) {
 	}
 	if got := twinOf("tunnel", []string{"tunnel", "tunnel-r"}, false); got != "tunnel" {
 		t.Fatalf("forward: %q want tunnel", got)
+	}
+	if got := twinOf("kharej-e-l2tpv3", []string{"kharej", "Gaming"}, false); got != "kharej" {
+		t.Fatalf("shaped helper: %q want kharej", got)
 	}
 }
 

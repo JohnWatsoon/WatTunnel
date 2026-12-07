@@ -518,19 +518,80 @@ func (u *unitSource) Tunnels() []wat.ScepterTunnelInfo {
 	return []wat.ScepterTunnelInfo{t}
 }
 
-// ymlPorts is a config's ports: list as "443,8443:443,53/udp".
+// ymlPorts returns a server config's effective allowlist as "443,2000-2010,53/udp" using the engine's own
+// parseConfig so blank lines, comments, quotes, /tcp suffixes, listen:target mappings and allow: keys match
+// exactly what the server enforces (4.6.1).
 func ymlPorts(raw string) string {
+	if cfg, err := parseConfig(raw, nil); err == nil {
+		return cfgAllowPorts(cfg)
+	}
+	// fallback for a partially hand-edited file that parseConfig rejected
 	var ports []string
 	inPorts := false
 	for _, l := range strings.Split(raw, "\n") {
-		if inPorts && strings.HasPrefix(strings.TrimSpace(l), "- ") {
-			ports = append(ports, strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- ")), `"'`))
+		t := strings.TrimSpace(stripComment(strings.TrimRight(l, "\r")))
+		if t == "" {
 			continue
 		}
-		k, _, _ := strings.Cut(l, ":")
-		inPorts = k == "ports"
+		if inPorts && strings.HasPrefix(t, "- ") {
+			if p := unquote(strings.TrimSpace(t[2:])); p != "" {
+				ports = append(ports, p)
+			}
+			continue
+		}
+		k, _, _ := strings.Cut(t, ":")
+		inPorts = strings.TrimSpace(k) == "ports"
 	}
 	return strings.Join(ports, ",")
+}
+
+// cfgAllowPorts formats a parsed config's target allowlist in config order, deduplicating targets and
+// coalescing runs of 3+ consecutive ascending ports of the same protocol into lo-hi ranges so a wide port
+// range never bloats tunnels.list.
+func cfgAllowPorts(cfg *fileConfig) string {
+	if !cfg.PortsSet {
+		if v, _ := cfg.get("allow"); v != "" {
+			return v
+		}
+		return ""
+	}
+	type entry struct {
+		p   int
+		udp bool
+	}
+	var list []entry
+	seen := map[entry]bool{}
+	for _, ps := range cfg.Ports {
+		e := entry{p: ps.Target, udp: ps.UDP}
+		if !seen[e] {
+			seen[e] = true
+			list = append(list, e)
+		}
+	}
+	var out []string
+	for i := 0; i < len(list); {
+		lo := list[i].p
+		hi := lo
+		udp := list[i].udp
+		for i+1 < len(list) && list[i+1].udp == udp && list[i+1].p == hi+1 {
+			hi = list[i+1].p
+			i++
+		}
+		i++
+		suf := ""
+		if udp {
+			suf = "/udp"
+		}
+		switch {
+		case hi-lo >= 2:
+			out = append(out, fmt.Sprintf("%d-%d%s", lo, hi, suf))
+		case hi > lo:
+			out = append(out, fmt.Sprintf("%d%s", lo, suf), fmt.Sprintf("%d%s", hi, suf))
+		default:
+			out = append(out, fmt.Sprintf("%d%s", lo, suf))
+		}
+	}
+	return strings.Join(out, ",")
 }
 
 func (u *unitSource) TunnelStats(name string) (map[string]any, bool) {
@@ -650,23 +711,23 @@ func (u *unitSource) sibling(n string) (wat.ScepterTunnelInfo, bool) {
 		return wat.ScepterTunnelInfo{}, false
 	}
 	t := wat.ScepterTunnelInfo{Name: n, State: "inactive", Health: "down"}
-	var ports []string
-	inPorts := false
-	for _, l := range strings.Split(string(raw), "\n") {
-		k, v, _ := strings.Cut(l, ":")
-		v = strings.Trim(strings.TrimSpace(v), `"'`)
-		switch {
-		case inPorts && strings.HasPrefix(strings.TrimSpace(l), "- "):
-			ports = append(ports, strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- ")), `"'`))
-			continue
-		case k == "carrier":
-			t.Carrier = v
-		case k == "metrics":
-			t.Metrics = v
+	if cfg, err := parseConfig(string(raw), nil); err == nil {
+		t.Carrier, _ = cfg.get("carrier")
+		t.Metrics, _ = cfg.get("metrics")
+		t.Ports = cfgAllowPorts(cfg)
+	} else {
+		for _, l := range strings.Split(string(raw), "\n") {
+			k, v, _ := strings.Cut(strings.TrimSpace(stripComment(l)), ":")
+			v = unquote(strings.TrimSpace(v))
+			switch strings.TrimSpace(k) {
+			case "carrier":
+				t.Carrier = v
+			case "metrics":
+				t.Metrics = v
+			}
 		}
-		inPorts = k == "ports"
+		t.Ports = ymlPorts(string(raw))
 	}
-	t.Ports = strings.Join(ports, ",")
 	if exec.Command("systemctl", "is-active", "--quiet", unitPrefix()+"@"+n).Run() == nil {
 		t.State, t.Health = "active", "ok"
 	}

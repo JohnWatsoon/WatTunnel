@@ -1990,6 +1990,14 @@ func TestSiblingPorts(t *testing.T) {
 			t.Fatalf("%s: %q", n, b)
 		}
 	}
+	// 4.6.1: editing a shaped helper (-e-l2tpv3 / -e-gre) must propagate back to parent k.yml and siblings too
+	o.siblingPorts("k-e-gre", "1000,8088")
+	for n, want := range map[string]bool{"k": true, "k-r": true, "kk": false} {
+		b, _ := os.ReadFile(filepath.Join(dir, n+".yml"))
+		if strings.Contains(string(b), "8088") != want {
+			t.Fatalf("from k-e-gre, %s: %q", n, b)
+		}
+	}
 }
 
 // Deleting an auto tunnel takes its hidden units with it (4.1.2): a rolled-back panel create left 15 shaped
