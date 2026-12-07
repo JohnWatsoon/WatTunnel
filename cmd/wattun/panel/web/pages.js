@@ -494,7 +494,7 @@ const CARS_REV=[
   ['HTTP',5,[['reverse-wss','wss','CDN'],['reverse-grpc','grpc','CDN'],['reverse-h2','h2'],['reverse-ws','ws'],['reverse-h2c','h2c']]]
 ];
 const REV_OK=new Set(['tcp','tls','udp','wss','grpc','h2','ws','h2c']);
-const CDN_DIR=new Set(['wss','grpc','ws','h2c','h2']);
+const CDN_DIR=new Set(['wss','grpc','ws']);
 const carLabel=c=>c==='udp-hop'?'udp hop':c.startsWith('reverse-')?c.slice(8)+' · reverse':c;
 async function newTunnel(pre){
   const ov=S.ov||{tunnels:[],kharej:[]},vias=(ov.kharej||[]).filter(k=>k.online),here=(ov.host&&ov.host.ip)||'this server';
@@ -626,7 +626,8 @@ async function newTunnel(pre){
       });
       if(!rev&&CDN_DIR.has(st.carrier)){const dm=el('details','nt-dom');dm.open=!!st.domain;dm.appendChild(el('summary',null,'Cloudflare domain (optional)'));
         const di=el('input');di.placeholder='cdn.example.com';di.value=st.domain;di.spellcheck=false;di.setAttribute('aria-label','Cloudflare domain');di.oninput=()=>{st.domain=di.value.trim()};
-        dm.append(di,el('div','cap mt4','Proxied to the exit server (orange cloud, SSL Full). The exit server opens a Cloudflare port and the entry server dials through Cloudflare instead of the raw IP.'));wrap.appendChild(dm)}
+        const modeNote=st.carrier==='ws'?'orange cloud, HTTP / Flexible':'orange cloud, SSL Full';
+        dm.append(di,el('div','cap mt4','Proxied to the exit server ('+modeNote+'). The exit server opens a Cloudflare port and the entry server dials through Cloudflare instead of the raw IP.'));wrap.appendChild(dm)}
     };
     paint();
   }

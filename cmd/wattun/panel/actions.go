@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
 var nameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
@@ -743,9 +745,9 @@ func (s *Server) apiNew(c *call) {
 		}
 	}
 	in.Domain = strings.ToLower(strings.TrimSpace(in.Domain))
-	domainOK := in.Carrier == "auto" || in.Carrier == "wss" || in.Carrier == "grpc" || in.Carrier == "ws" || in.Carrier == "h2c" || in.Carrier == "h2"
+	domainOK := in.Carrier == "auto" || in.Carrier == "wss" || in.Carrier == "grpc" || in.Carrier == "ws"
 	if in.Domain != "" && (!domainOK || !domainRe.MatchString(in.Domain)) {
-		c.fail(http.StatusBadRequest, "Cloudflare domain: a name like cdn.example.com, for an auto or direct CDN tunnel (wss, grpc, ws, h2c, h2).")
+		c.fail(http.StatusBadRequest, "Cloudflare domain: a name like cdn.example.com, for an auto or direct CDN tunnel (wss, grpc, ws).")
 		return
 	}
 	iranArgs := func(tok string) []string {
@@ -1004,8 +1006,13 @@ func (s *Server) apiUpdateHere(c *call) {
 var (
 	updateWaitInitial = 12 * time.Second
 	updateWaitPoll    = 5 * time.Second
-	updateWaitMax     = 90 * time.Second
+	updateWaitMax     = 120 * time.Second
 )
+
+type updateWaitTarget struct {
+	to  string // normalized version without leading "v"
+	run string // update.run id, so an older failed/rolled_back mailbox record is never mistaken for this run
+}
 
 // apiUpdateAll updates every server that runs an older version than the newest release: the reachable Kharej
 // servers first (each updates itself and rolls back on failure), waiting for them to come back on the new
@@ -1017,20 +1024,21 @@ func (s *Server) apiUpdateAll(c *call) {
 		return
 	}
 	id, err := s.jobs.do("update-all", "Update every server", c.sess.User, func(say func(string, ...any)) error {
-		latest := s.refreshLatest(time.Now()) // fresh, not the 6-hourly cache: that cache kept a stale release here
+		latest := strings.TrimPrefix(s.refreshLatest(time.Now()), "v") // fresh, not the 6-hourly cache
 		if latest == "" {
 			return fmt.Errorf("the newest version is not known: GitHub did not answer and no exit server reported one")
 		}
-		here := s.be.Host().Version
+		here := strings.TrimPrefix(s.be.Host().Version, "v")
 		say("Newest release: %s.", latest)
-		waiting := map[string]string{}
+		waiting := map[string]updateWaitTarget{}
 		for _, k := range s.kharejSnap() {
+			kver := strings.TrimPrefix(k.Version, "v")
 			switch {
 			case !k.Online:
 				say("%s: unreachable, skipped. Update it from its own console.", k.Host)
 				continue
-			case k.Version != "" && !newer(latest, k.Version):
-				say("%s: already on %s.", k.Host, k.Version)
+			case kver != "" && !newer(latest, kver):
+				say("%s: already on %s.", k.Host, kver)
 				continue
 			}
 			via, _, msg := s.viaOf(k.Host)
@@ -1045,9 +1053,10 @@ func (s *Server) apiUpdateAll(c *call) {
 			case refused != "":
 				say("%s: refused: %s", k.Host, refused)
 			default:
-				target := fmt.Sprint(orAny(p["to"], latest))
+				target := strings.TrimPrefix(fmt.Sprint(orAny(p["to"], latest)), "v")
+				runID, _ := p["run"].(string)
 				say("%s: updating to %s. Its tunnels restart; waiting for it to come back before updating here.", k.Host, target)
-				waiting[k.Host] = target
+				waiting[k.Host] = updateWaitTarget{to: target, run: runID}
 			}
 		}
 		if !newer(latest, here) {
@@ -1065,8 +1074,9 @@ func (s *Server) apiUpdateAll(c *call) {
 }
 
 // waitKharejUpdated polls update.status on every exit server that accepted update.run until each reports the
-// target version (or a failed/rolled-back phase) or updateWaitMax elapses.
-func (s *Server) waitKharejUpdated(waiting map[string]string, say func(string, ...any)) {
+// target version with a finished mailbox phase (applied or no mailbox) — or a terminal failed/rolled_back for
+// this run — or updateWaitMax elapses.
+func (s *Server) waitKharejUpdated(waiting map[string]updateWaitTarget, say func(string, ...any)) {
 	deadline := time.Now().Add(updateWaitMax)
 	if updateWaitInitial > 0 {
 		time.Sleep(updateWaitInitial)
@@ -1078,7 +1088,7 @@ func (s *Server) waitKharejUpdated(waiting map[string]string, say func(string, .
 		}
 		sort.Strings(hosts)
 		for _, h := range hosts {
-			target := waiting[h]
+			want := waiting[h]
 			via, _, _ := s.viaOf(h)
 			if via == "" {
 				continue
@@ -1087,21 +1097,23 @@ func (s *Server) waitKharejUpdated(waiting map[string]string, say func(string, .
 			if err != nil || refused != "" {
 				continue
 			}
-			ver, _ := p["ver"].(string)
-			phase, uerr := "", ""
+			ver := strings.TrimPrefix(fmt.Sprint(orAny(p["ver"], "")), "v")
+			phase, detail, updRun := "", "", ""
 			if upd, ok := p["update"].(map[string]any); ok {
 				phase, _ = upd["phase"].(string)
-				uerr, _ = upd["err"].(string)
+				detail, _ = upd["detail"].(string)
+				updRun, _ = upd["run"].(string)
 			}
-			if phase == "failed" || phase == "rolled_back" {
-				if uerr == "" {
-					uerr = "see update status"
+			sameRun := want.run == "" || updRun == "" || updRun == want.run
+			if sameRun && (phase == wat.UpdatePhaseFailed || phase == wat.UpdatePhaseRolledBack) {
+				if detail == "" {
+					detail = "see update status"
 				}
-				say("%s: update %s (%s). Continuing.", h, phase, uerr)
+				say("%s: update %s (%s). Continuing.", h, phase, detail)
 				delete(waiting, h)
 				continue
 			}
-			if ver != "" && !newer(target, ver) && (phase == "" || phase == "committed" || phase == "done") {
+			if ver != "" && !newer(want.to, ver) && (phase == "" || (sameRun && phase == wat.UpdatePhaseApplied)) {
 				say("%s: back on %s.", h, ver)
 				delete(waiting, h)
 			}

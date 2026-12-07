@@ -155,8 +155,9 @@ func parseHTTPSRecord(s string) (ips []string, echB64 string) {
 }
 
 // cdnHTTPSRecord fetches the IPv4 hints and ECHConfigList from dom's HTTPS DNS record: local `dig` first
-// (uses the VPS's own resolver even when public DoH IPs are blocked), then Google DNS-JSON, then Cloudflare's
-// `cloudflare-dns.com` over 104.16.248.249 (avoids 1.1.1.1 IP blocks while keeping standard TLS verification).
+// (uses the VPS's own resolver even when public DoH IPs are blocked); if either field is still missing,
+// races Google DNS-JSON and Cloudflare's `cloudflare-dns.com` over 104.16.248.249 in parallel under one 3 s
+// budget (cancelling the slower peer as soon as both fields arrive).
 func cdnHTTPSRecord(dom string) (ips []string, echB64 string) {
 	merge := func(s string) {
 		gotIPs, gotECH := parseHTTPSRecord(s)
@@ -175,39 +176,51 @@ func cdnHTTPSRecord(dom string) (ips []string, echB64 string) {
 		}
 	}
 	if _, err := exec.LookPath("dig"); err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		out, _ := exec.CommandContext(ctx, "dig", "+short", "+time=2", "+tries=1", "HTTPS", dom).Output()
 		cancel()
 		merge(string(out))
 	}
-	if len(ips) == 0 || echB64 == "" {
-		c := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{Proxy: nil}}
-		req, _ := http.NewRequest("GET", "https://8.8.8.8/resolve?name="+dom+"&type=HTTPS", nil)
-		req.Header.Set("accept", "application/dns-json")
-		if resp, err := c.Do(req); err == nil {
-			b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-			resp.Body.Close()
-			merge(string(b))
-		}
+	if len(ips) > 0 && echB64 != "" {
+		return ips, echB64
 	}
-	if len(ips) == 0 || echB64 == "" {
-		d := &net.Dialer{Timeout: 3 * time.Second}
-		tr := &http.Transport{
-			Proxy: nil,
-			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return d.DialContext(ctx, "tcp", "104.16.248.249:443")
-			},
-			TLSClientConfig: &tls.Config{ServerName: "cloudflare-dns.com", MinVersion: tls.VersionTLS12},
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	ch := make(chan string, 2)
+	fetch := func(url string, tr *http.Transport) {
+		defer tr.CloseIdleConnections()
+		req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+		if err != nil {
+			ch <- ""
+			return
 		}
-		c := &http.Client{Timeout: 4 * time.Second, Transport: tr}
-		req, _ := http.NewRequest("GET", "https://cloudflare-dns.com/dns-query?name="+dom+"&type=HTTPS", nil)
 		req.Header.Set("accept", "application/dns-json")
-		if resp, err := c.Do(req); err == nil {
-			b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-			resp.Body.Close()
-			merge(string(b))
+		resp, err := (&http.Client{Transport: tr}).Do(req)
+		if err != nil {
+			ch <- ""
+			return
 		}
-		tr.CloseIdleConnections()
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+		resp.Body.Close()
+		ch <- string(b)
+	}
+	go fetch("https://8.8.8.8/resolve?name="+dom+"&type=HTTPS", &http.Transport{Proxy: nil})
+	d := &net.Dialer{Timeout: 3 * time.Second}
+	go fetch("https://cloudflare-dns.com/dns-query?name="+dom+"&type=HTTPS", &http.Transport{
+		Proxy: nil,
+		DialContext: func(dctx context.Context, network, _ string) (net.Conn, error) {
+			return d.DialContext(dctx, "tcp", "104.16.248.249:443")
+		},
+		TLSClientConfig: &tls.Config{ServerName: "cloudflare-dns.com", MinVersion: tls.VersionTLS12},
+	})
+	for i := 0; i < 2; i++ {
+		if body := <-ch; body != "" {
+			merge(body)
+			if len(ips) > 0 && echB64 != "" {
+				cancel()
+				break
+			}
+		}
 	}
 	return ips, echB64
 }
@@ -779,9 +792,7 @@ func cdnExtra(n string, v variant, ech *string) []string {
 	if v.ECH != "" && v.ECH != "off" {
 		*ech = v.ECH
 		if isDynamicECH(v.ECH) && binVerOK("2.2.3") {
-			cp := filepath.Join(P.Conf, n+".ech")
-			l = append(l, "ech-cache: "+cp)
-			cdnSeedECHCache(cp, v.SNI, csLast.ECH)
+			l = append(l, "ech-cache: "+filepath.Join(P.Conf, n+".ech"))
 		}
 	}
 	if v.Frag != "" && v.Frag != "0" {

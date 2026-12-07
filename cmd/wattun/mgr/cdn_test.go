@@ -72,7 +72,7 @@ func TestParseHTTPSRecordAndSeedECHCache(t *testing.T) {
 		t.Fatalf("json parse = (%v, %q), want (%v, %q)", ips2, gotECH2, want, ech)
 	}
 
-	// cdnExtra writes ech-cache for ladder too and seeds <conf>/<name>.ech when csLast.ECH is set
+	// cdnExtra writes ech-cache for ladder too (without hidden disk side effects); cdnSeedECHCache writes the cache file
 	oldConf, oldLast, oldVer := P.Conf, csLast, engineVer
 	P.Conf = t.TempDir()
 	csLast = cdnScanRes{ECH: ech}
@@ -87,6 +87,12 @@ func TestParseHTTPSRecordAndSeedECHCache(t *testing.T) {
 	wantCache := filepath.Join(P.Conf, "cf1.ech")
 	if !strings.Contains(strings.Join(lines, "\n"), "ech-cache: "+wantCache) {
 		t.Fatalf("cdnExtra missing ech-cache for ladder: %v", lines)
+	}
+	if _, err := os.Stat(wantCache); err == nil {
+		t.Fatal("cdnExtra must stay pure and not write files itself")
+	}
+	if !cdnSeedECHCache(wantCache, "CDN.Example.com", csLast.ECH) {
+		t.Fatal("cdnSeedECHCache returned false")
 	}
 	raw, err := os.ReadFile(wantCache)
 	if err != nil {

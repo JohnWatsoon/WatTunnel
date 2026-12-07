@@ -112,8 +112,8 @@ func TestRouteTable(t *testing.T) {
 	}
 }
 
-// Update all: the behind Kharej first, through its link, waiting for it to settle before starting this server's
-// update as its own job; an up-to-date or unreachable Kharej is skipped.
+// Update all: the behind Kharej first, through its link, waiting for it to settle (v-prefixed target, real
+// wat.UpdatePhaseApplied mailbox, ignoring an older run's failed mailbox) before starting this server's update.
 func TestUpdateAll(t *testing.T) {
 	fakeCalls = nil
 	oldInit, oldPoll, oldMax := updateWaitInitial, updateWaitPoll, updateWaitMax
@@ -122,12 +122,17 @@ func TestUpdateAll(t *testing.T) {
 	fakeKharejCall = func(via, cmd string, args map[string]any) (map[string]any, string, error) {
 		if cmd == "update.status" {
 			polls++
-			if polls == 1 {
-				return map[string]any{"ver": "1.0.0", "update": map[string]any{"phase": "restarting"}}, "", nil
+			switch polls {
+			case 1:
+				// Stale failure from an earlier run ID must NOT stop the wait
+				return map[string]any{"ver": "1.0.0", "update": map[string]any{"phase": "failed", "run": "old-run", "detail": "old"}}, "", nil
+			case 2:
+				return map[string]any{"ver": "1.0.0", "update": map[string]any{"phase": "started", "run": "upd-7"}}, "", nil
+			default:
+				return map[string]any{"ver": "9.9.9", "update": map[string]any{"phase": "applied", "run": "upd-7"}}, "", nil
 			}
-			return map[string]any{"ver": "9.9.9", "update": map[string]any{"phase": "committed"}}, "", nil
 		}
-		return map[string]any{"to": "9.9.9"}, "", nil
+		return map[string]any{"to": "v9.9.9", "run": "upd-7", "phase": "started"}, "", nil
 	}
 	defer func() {
 		updateWaitInitial, updateWaitPoll, updateWaitMax = oldInit, oldPoll, oldMax
@@ -147,7 +152,7 @@ func TestUpdateAll(t *testing.T) {
 	for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if got := strings.Join(fakeCalls, ","); got != "kharej update.run,kharej update.status,kharej update.status,mgr update" {
+	if got := strings.Join(fakeCalls, ","); got != "kharej update.run,kharej update.status,kharej update.status,kharej update.status,mgr update" {
 		t.Fatalf("calls: %s", got)
 	}
 }
@@ -422,8 +427,10 @@ func TestApiNewDirectCDNDomain(t *testing.T) {
 	s.kh = fakeBE{}.Kharej()
 	ck := signIn(t, s, "")
 
-	if w := do(s, "POST", api+"new", `{"where":"both","via":"1.2.3.4","carrier":"tcp","map":"443","domain":"cdn.example.com"}`, xr, ck); w.Code != 400 {
-		t.Fatalf("tcp + domain should fail 400, got %d %s", w.Code, w.Body)
+	for _, bad := range []string{"tcp", "h2", "h2c"} {
+		if w := do(s, "POST", api+"new", fmt.Sprintf(`{"where":"both","via":"1.2.3.4","carrier":%q,"map":"443","domain":"cdn.example.com"}`, bad), xr, ck); w.Code != 400 {
+			t.Fatalf("%s + domain should fail 400, got %d %s", bad, w.Code, w.Body)
+		}
 	}
 	w := do(s, "POST", api+"new", `{"where":"both","via":"1.2.3.4","carrier":"wss","map":"443","domain":"CDN.Example.com"}`, xr, ck)
 	if w.Code != 200 {

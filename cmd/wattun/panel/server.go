@@ -650,14 +650,23 @@ func (s *Server) pollLive(ctx context.Context) {
 
 func (s *Server) sample(now time.Time) {
 	tun := s.be.Tunnels()
+	// Fetch stats before taking liveMu so a slow loopback metrics call never stalls /api/overview or /api/live.
+	type statRes struct {
+		c  Counters
+		ok bool
+	}
+	fetched := make([]statRes, len(tun))
+	for i, t := range tun {
+		fetched[i].c, fetched[i].ok = s.be.Stats(t.Name)
+	}
 	rows := make([]*liveRow, 0, len(tun))
 	s.liveMu.Lock()
 	dt := now.Sub(s.lastAt).Seconds()
 	seen := map[string]bool{}
-	for _, t := range tun {
+	for i, t := range tun {
 		seen[t.Name] = true
 		row := &liveRow{Name: t.Name}
-		c, ok := s.be.Stats(t.Name)
+		c, ok := fetched[i].c, fetched[i].ok
 		row.Metrics = ok
 		if ok {
 			row.Alive, row.RTT, row.Streams, row.Conns = c.Alive, c.RTTms, c.Streams, c.Conns

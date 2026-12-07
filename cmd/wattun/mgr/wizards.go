@@ -424,7 +424,7 @@ func wizardKharej() bool {
 			return false
 		}
 		addr = ReplyV
-		if NI.CDN != "" || (addr != "" && !ipOK(addr)) {
+		if addr != "" && !ipOK(addr) {
 			cdnMode = true
 		}
 	}
@@ -1288,7 +1288,8 @@ func wizardIranBuild(tok string, t Token, name string) bool {
 		p.Extra = append(p.Extra, "udp-hop: "+strconv.Itoa(NI.UDPHop))
 	}
 	p.Extra = append(p.Extra, autoExtra...)
-	if !extraHas(p.Extra, "ech-cache") && binVerOK("2.2.3") {
+	echCachePath := ""
+	if binVerOK("2.2.3") {
 		echVal := p.ECH
 		if echVal == "" {
 			for _, l := range p.Extra {
@@ -1299,13 +1300,17 @@ func wizardIranBuild(tok string, t Token, name string) bool {
 			}
 		}
 		if isDynamicECH(echVal) {
-			cp := filepath.Join(P.Conf, name+".ech")
-			p.Extra = append(p.Extra, "ech-cache: "+cp)
-			cdnSeedECHCache(cp, p.SNI, csLast.ECH)
+			echCachePath = filepath.Join(P.Conf, name+".ech")
+			if !extraHas(p.Extra, "ech-cache") {
+				p.Extra = append(p.Extra, "ech-cache: "+echCachePath)
+			}
 		}
 	}
 	atomicWrite(filepath.Join(P.Conf, name+".key"), []byte(t.Key+"\n"), 0o600)
 	atomicWrite(filepath.Join(P.Conf, name+".yml"), []byte(iranYML(p)), 0o600)
+	if echCachePath != "" {
+		cdnSeedECHCache(echCachePath, p.SNI, csLast.ECH)
+	}
 	if autoTok != "" { // kept so auto-test / auto-heal can test again later (bash 3704)
 		atomicWrite(filepath.Join(P.Conf, name+".auto"), []byte(autoTok+"\n"), 0o600)
 		atSaveResults(name)

@@ -199,12 +199,23 @@ func (mgrBackend) Tunnels() []panel.Tunnel {
 		return tunCache
 	}
 	names := mgr.Tunnels()
-	units := make([]string, len(names))
-	for i, n := range names {
-		units[i] = mgr.Unit(n)
+	unitMap := make(map[string][]string, len(names))
+	seenUnit := map[string]bool{}
+	units := make([]string, 0, len(names))
+	for _, n := range names {
+		su := statsUnits(n)
+		unitMap[n] = su
+		for _, u := range su {
+			un := mgr.Unit(u)
+			if !seenUnit[un] {
+				seenUnit[un] = true
+				units = append(units, un)
+			}
+		}
 	}
 	st := mgr.UnitStates(units)
-	var out []panel.Tunnel
+	out := make([]panel.Tunnel, 0, len(names))
+	metrics := make(map[string][]string, len(names))
 	for _, n := range names {
 		u := st[mgr.Unit(n)]
 		t := panel.Tunnel{
@@ -219,22 +230,36 @@ func (mgrBackend) Tunnels() []panel.Tunnel {
 			t.Ports = append(t.Ports, mgr.SpecHuman(m))
 		}
 		out = append(out, t)
+		// Cache only active unit metrics endpoints (parent + active helpers) so the 1 s sampler never
+		// globs disk or polls stopped helpers.
+		var addrs []string
+		for _, su := range unitMap[n] {
+			if !st[mgr.Unit(su)].Active {
+				continue
+			}
+			if a := mgr.Cfg(su, "metrics"); a != "" {
+				addrs = append(addrs, a)
+			}
+		}
+		metrics[n] = addrs
 	}
-	tunCache, tunAt = out, time.Now()
+	tunCache, tunMetrics, tunAt = out, metrics, time.Now()
 	return out
 }
 
 const tunnelsTTL = 3 * time.Second
 
 var (
-	tunMu    sync.Mutex
-	tunAt    time.Time
-	tunCache []panel.Tunnel
+	tunMu      sync.Mutex
+	tunAt      time.Time
+	tunCache   []panel.Tunnel
+	tunMetrics map[string][]string
 )
 
 func dropTunnels() {
 	tunMu.Lock()
 	tunAt = time.Time{}
+	tunMetrics = nil
 	tunMu.Unlock()
 }
 
@@ -251,20 +276,59 @@ func statsUnits(name string) []string {
 	return units
 }
 
-// aggregateStats polls every unit in units that exposes a metrics endpoint and folds their counters together:
-// Alive is OR'd, throughput/packet/stream/conn counters are summed, and RTT/loss come from an alive unit
-// (lowest positive RTT when several legs are up; first answering unit when none are up).
-func aggregateStats(units []string, cfg func(string, string) string, fetch func(string) (*mgr.Stats, error)) (panel.Counters, bool) {
+// activeMetricsAddrs returns the cached metrics endpoints of name and any active helpers (falling back to a
+// direct config lookup if Tunnels() has not populated the cache yet).
+func activeMetricsAddrs(name string) []string {
+	tunMu.Lock()
+	if time.Since(tunAt) < tunnelsTTL && tunMetrics != nil {
+		addrs, ok := tunMetrics[name]
+		tunMu.Unlock()
+		if ok {
+			return addrs
+		}
+	} else {
+		tunMu.Unlock()
+	}
+	var addrs []string
+	for _, u := range statsUnits(name) {
+		if a := mgr.Cfg(u, "metrics"); a != "" {
+			addrs = append(addrs, a)
+		}
+	}
+	return addrs
+}
+
+// aggregateStats polls every metrics endpoint in addrs (concurrently when multiple helpers are active) and
+// folds their counters together: Alive is OR'd, throughput/packet/stream/conn counters are summed, and
+// RTT/loss come from an alive unit (lowest positive RTT when several legs are up; first answering unit when
+// none are up).
+func aggregateStats(addrs []string, fetch func(string) (*mgr.Stats, error)) (panel.Counters, bool) {
+	if len(addrs) == 0 {
+		return panel.Counters{}, false
+	}
+	results := make([]*mgr.Stats, len(addrs))
+	if len(addrs) == 1 {
+		if st, err := fetch(addrs[0]); err == nil {
+			results[0] = st
+		}
+	} else {
+		var wg sync.WaitGroup
+		for i, a := range addrs {
+			wg.Add(1)
+			go func(i int, a string) {
+				defer wg.Done()
+				if st, err := fetch(a); err == nil {
+					results[i] = st
+				}
+			}(i, a)
+		}
+		wg.Wait()
+	}
 	var agg panel.Counters
 	var got, gotAlive bool
 	var fallbackRTT, fallbackLoss float64
-	for _, u := range units {
-		addr := cfg(u, "metrics")
-		if addr == "" {
-			continue
-		}
-		st, err := fetch(addr)
-		if err != nil || st == nil {
+	for _, st := range results {
+		if st == nil {
 			continue
 		}
 		if !got {
@@ -298,35 +362,28 @@ func aggregateStats(units []string, cfg func(string, string) string, fetch func(
 }
 
 func (mgrBackend) Stats(name string) (panel.Counters, bool) {
-	return aggregateStats(statsUnits(name), mgr.Cfg, mgr.FetchStats)
+	return aggregateStats(activeMetricsAddrs(name), mgr.FetchStats)
 }
 
 var panelHTTP = &http.Client{Timeout: 2 * time.Second}
 
 func (mgrBackend) History(name string) []byte {
-	addr := mgr.Cfg(name, "metrics")
+	addrs := activeMetricsAddrs(name)
+	if len(addrs) == 0 {
+		return nil
+	}
+	addr := addrs[0]
 	// 4.6.1: on an auto Kharej tunnel whose traffic rides a hidden helper (-r or -e-*), pull the history from
 	// the active helper when the main unit has no live link.
-	if units := statsUnits(name); len(units) > 1 {
-		mainAlive := false
-		if addr != "" {
-			if st, err := mgr.FetchStats(addr); err == nil && st.Alive {
-				mainAlive = true
-			}
-		}
-		if !mainAlive {
-			for _, u := range units[1:] {
-				if ha := mgr.Cfg(u, "metrics"); ha != "" {
-					if st, err := mgr.FetchStats(ha); err == nil && st.Alive {
-						addr = ha
-						break
-					}
+	if len(addrs) > 1 {
+		if st, err := mgr.FetchStats(addr); err != nil || !st.Alive {
+			for _, ha := range addrs[1:] {
+				if hst, err := mgr.FetchStats(ha); err == nil && hst.Alive {
+					addr = ha
+					break
 				}
 			}
 		}
-	}
-	if addr == "" {
-		return nil
 	}
 	r, err := panelHTTP.Get("http://" + addr + "/stats/history")
 	if err != nil {
