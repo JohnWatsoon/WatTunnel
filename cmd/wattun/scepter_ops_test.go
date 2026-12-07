@@ -2069,3 +2069,46 @@ func TestFileScepterOpsRandomPortFirewallAndRawSwitch(t *testing.T) {
 		t.Fatalf("checkLink(spray) should skip kernel UDP bind check: %v", err)
 	}
 }
+
+// 4.6.1: Create with a direct CDN carrier and params["sni"] picks a Cloudflare-proxyable port (HTTPS pool for
+// wss/grpc/h2, HTTP pool for ws/h2c), whereas without sni it still picks a random high port >= 10000.
+func TestFileScepterOpsDirectCDNUsesCFPort(t *testing.T) {
+	o, _, _ := testOps2(t)
+	o.fwOpen = func(...string) {}
+	o.linkCheck = func(string, map[int]string) error { return nil }
+
+	isIn := func(p int, pool []int) bool {
+		for _, q := range pool {
+			if p == q {
+				return true
+			}
+		}
+		return false
+	}
+
+	p, code := o.Create(wat.ScepterTunnelSpec{Name: "cdn-wss", Carrier: "wss", Ports: "443", Key: "kk",
+		Params: map[string]string{"sni": "cdn.example.com"}})
+	if code != wat.CodeOK {
+		t.Fatalf("cdn-wss create: %d %v", code, p)
+	}
+	if lp, _ := p["listen_port"].(int); !isIn(lp, []int{2053, 2083, 2087, 2096, 8443}) {
+		t.Fatalf("cdn-wss listen_port = %d, want Cloudflare HTTPS port", lp)
+	}
+
+	p2, code := o.Create(wat.ScepterTunnelSpec{Name: "cdn-ws", Carrier: "ws", Ports: "443", Key: "kk",
+		Params: map[string]string{"sni": "cdn.example.com"}})
+	if code != wat.CodeOK {
+		t.Fatalf("cdn-ws create: %d %v", code, p2)
+	}
+	if lp, _ := p2["listen_port"].(int); !isIn(lp, []int{2052, 2082, 2086, 2095, 8880, 8080}) {
+		t.Fatalf("cdn-ws listen_port = %d, want Cloudflare HTTP port", lp)
+	}
+
+	p3, code := o.Create(wat.ScepterTunnelSpec{Name: "direct-wss", Carrier: "wss", Ports: "443", Key: "kk"})
+	if code != wat.CodeOK {
+		t.Fatalf("direct-wss create: %d %v", code, p3)
+	}
+	if lp, _ := p3["listen_port"].(int); lp < 10000 {
+		t.Fatalf("direct-wss without sni listen_port = %d, want random high port >= 10000", lp)
+	}
+}

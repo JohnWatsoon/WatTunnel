@@ -2,11 +2,14 @@ package mgr
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -15,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
 // The Cloudflare side of a CDN tunnel (ws, wss, h2, h2c, grpc through a proxied domain):
@@ -37,6 +42,7 @@ var (
 // Edges are then the domain's own addresses.
 type cdnScanRes struct {
 	Edges, Reach []string
+	ECH          string // base64 ECHConfigList bootstrapped from the HTTPS record (4.6.1)
 	Total        int
 	Fallback     bool
 	Ran          bool
@@ -110,36 +116,146 @@ func cdnParseEdges(raw string) []string {
 	return out
 }
 
-var reV4Hint = regexp.MustCompile(`(?i)ipv4hint=([0-9.,]+)`)
+var (
+	reV4Hint   = regexp.MustCompile(`(?i)ipv4hint=([0-9.,]+)`)
+	reECHParam = regexp.MustCompile(`(?i)\bech=\\?"?([A-Za-z0-9+/=_-]{16,})\\?"?`)
+)
 
-// cdnIPv4Hints: the IPv4 addresses in the domain's HTTPS record (dig, else DoH); silent on failure.
-func cdnIPv4Hints(dom string) []string {
-	s := ""
+// isDynamicECH reports whether mode fetches/caches ECHConfigList dynamically.
+func isDynamicECH(m string) bool { return m == "auto" || m == "ladder" }
+
+// cdnECHMode prefers "ladder" (falls back to the tunnel's built-in port-53 DNS relay when public DoH IPs are
+// blocked) on 2.9.0+ binaries and "auto" on older ones.
+func cdnECHMode() string {
+	if binVerOK("2.9.0") {
+		return "ladder"
+	}
+	return "auto"
+}
+
+// parseHTTPSRecord extracts deduplicated IPv4 hints and a validated base64 ECHConfigList from either
+// `dig +short HTTPS` output or a DNS-JSON body.
+func parseHTTPSRecord(s string) (ips []string, echB64 string) {
+	seen := map[string]bool{}
+	for _, m := range reV4Hint.FindAllStringSubmatch(s, -1) {
+		for _, ip := range strings.Split(m[1], ",") {
+			if isIPv4(ip) && !seen[ip] {
+				seen[ip] = true
+				ips = append(ips, ip)
+			}
+		}
+	}
+	for _, m := range reECHParam.FindAllStringSubmatch(s, -1) {
+		if mode, list, err := wat.ParseECHFlag(m[1]); err == nil && mode == "static" {
+			echB64 = base64.StdEncoding.EncodeToString(list)
+			break
+		}
+	}
+	return ips, echB64
+}
+
+// cdnHTTPSRecord fetches the IPv4 hints and ECHConfigList from dom's HTTPS DNS record: local `dig` first
+// (uses the VPS's own resolver even when public DoH IPs are blocked), then Google DNS-JSON, then Cloudflare's
+// `cloudflare-dns.com` over 104.16.248.249 (avoids 1.1.1.1 IP blocks while keeping standard TLS verification).
+func cdnHTTPSRecord(dom string) (ips []string, echB64 string) {
+	merge := func(s string) {
+		gotIPs, gotECH := parseHTTPSRecord(s)
+		seen := map[string]bool{}
+		for _, ip := range ips {
+			seen[ip] = true
+		}
+		for _, ip := range gotIPs {
+			if !seen[ip] {
+				seen[ip] = true
+				ips = append(ips, ip)
+			}
+		}
+		if echB64 == "" && gotECH != "" {
+			echB64 = gotECH
+		}
+	}
 	if _, err := exec.LookPath("dig"); err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		out, _ := exec.CommandContext(ctx, "dig", "+short", "+time=2", "+tries=1", "HTTPS", dom).Output()
 		cancel()
-		s = string(out)
+		merge(string(out))
 	}
-	if !reV4Hint.MatchString(s) {
+	if len(ips) == 0 || echB64 == "" {
 		c := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{Proxy: nil}}
 		req, _ := http.NewRequest("GET", "https://8.8.8.8/resolve?name="+dom+"&type=HTTPS", nil)
 		req.Header.Set("accept", "application/dns-json")
 		if resp, err := c.Do(req); err == nil {
 			b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 			resp.Body.Close()
-			s = string(b)
+			merge(string(b))
 		}
 	}
-	var out []string
-	for _, m := range reV4Hint.FindAllStringSubmatch(s, -1) {
-		for _, ip := range strings.Split(m[1], ",") {
-			if isIPv4(ip) {
-				out = append(out, ip)
-			}
+	if len(ips) == 0 || echB64 == "" {
+		d := &net.Dialer{Timeout: 3 * time.Second}
+		tr := &http.Transport{
+			Proxy: nil,
+			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return d.DialContext(ctx, "tcp", "104.16.248.249:443")
+			},
+			TLSClientConfig: &tls.Config{ServerName: "cloudflare-dns.com", MinVersion: tls.VersionTLS12},
 		}
+		c := &http.Client{Timeout: 4 * time.Second, Transport: tr}
+		req, _ := http.NewRequest("GET", "https://cloudflare-dns.com/dns-query?name="+dom+"&type=HTTPS", nil)
+		req.Header.Set("accept", "application/dns-json")
+		if resp, err := c.Do(req); err == nil {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+			resp.Body.Close()
+			merge(string(b))
+		}
+		tr.CloseIdleConnections()
 	}
-	return out
+	return ips, echB64
+}
+
+// cdnIPv4Hints: the IPv4 addresses in the domain's HTTPS record (dig, else DoH); silent on failure.
+func cdnIPv4Hints(dom string) []string {
+	ips, _ := cdnHTTPSRecord(dom)
+	return ips
+}
+
+// cdnSeedECHCache writes dom's bootstrapped ECHConfigList to path in wat/ech.go's cache format so the very
+// first connection uses ECH even when public DoH IPs (1.1.1.1/8.8.8.8/9.9.9.9) are blocked.
+func cdnSeedECHCache(path, dom, echB64 string) bool {
+	dom = strings.ToLower(strings.TrimSpace(dom))
+	if path == "" || dom == "" || echB64 == "" {
+		return false
+	}
+	mode, list, err := wat.ParseECHFlag(echB64)
+	if err != nil || mode != "static" {
+		return false
+	}
+	line := dom + " " + base64.StdEncoding.EncodeToString(list) + "\n"
+	return atomicWrite(path, []byte(line), 0o600) == nil
+}
+
+// cdnTempECHCache creates a temporary ech-cache file pre-seeded for dom (caller removes it).
+func cdnTempECHCache(dom, echB64 string) string {
+	dom = strings.ToLower(strings.TrimSpace(dom))
+	if dom == "" || echB64 == "" {
+		return ""
+	}
+	mode, list, err := wat.ParseECHFlag(echB64)
+	if err != nil || mode != "static" {
+		return ""
+	}
+	f, err := os.CreateTemp("", "wattun-ech-*")
+	if err != nil {
+		return ""
+	}
+	name := f.Name()
+	_ = f.Chmod(0o600)
+	_, werr := f.WriteString(dom + " " + base64.StdEncoding.EncodeToString(list) + "\n")
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(name)
+		return ""
+	}
+	return name
 }
 
 // cdnScan picks the Cloudflare edges that serve dom, judged by the tunnel engine itself:
@@ -163,8 +279,11 @@ func cdnScan(dom, port, path, car string) (r cdnScanRes, ok bool) {
 			cand = append(cand, ip)
 		}
 	}
-	// the HTTPS record's ipv4hint first: the edges the zone advertises to browsers; then its A (and AAAA) records
-	for _, ip := range cdnIPv4Hints(dom) {
+	// the HTTPS record's ipv4hint first: the edges the zone advertises to browsers; also harvest its ech= config
+	// so the scan and initial connection still use ECH when 1.1.1.1/8.8.8.8/9.9.9.9 DoH is blocked (4.6.1)
+	hints, echB64 := cdnHTTPSRecord(dom)
+	r.ECH = echB64
+	for _, ip := range hints {
 		addOwn(ip)
 	}
 	if ips, err := net.LookupIP(dom); err == nil {
@@ -240,6 +359,12 @@ func cdnScan(dom, port, path, car string) (r cdnScanRes, ok bool) {
 				"-path", path, "-sni", dom, "-host", dom, "-map", fmt.Sprintf("%d:1@127.0.0.1", dmap)}
 			if car == "wss" || car == "grpc" || car == "h2" {
 				a = append(a, "-fp", "chrome", "-ech", "auto")
+				if echB64 != "" && binVerOK("2.2.3") {
+					if tmp := cdnTempECHCache(dom, echB64); tmp != "" {
+						defer os.Remove(tmp)
+						a = append(a, "-ech-cache", tmp)
+					}
+				}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 			cmd := exec.CommandContext(ctx, P.Bin, a...)
@@ -316,7 +441,7 @@ func cdnVariants(car, pa, pd string, skip bool, ci int) {
 		eok = ci >= 0 && ar[ci].OK
 	} else {
 		// ECH is what works against an SNI filter: every non-ECH variant failed through Cloudflare from Iran
-		eok = ar[cdnTry(car, car+" · chrome+ech", pa, "chrome", "auto", "", 12)].OK
+		eok = ar[cdnTry(car, car+" · chrome+ech", pa, "chrome", cdnECHMode(), "", 12)].OK
 	}
 	if eok && !ctFull {
 		return
@@ -466,8 +591,10 @@ func cdnApply(n string, v variant, quiet bool) bool {
 	}
 	if v.ECH != "" && v.ECH != "off" {
 		SetValue(n, "ech", v.ECH)
-		if v.ECH == "auto" && binVerOK("2.2.3") { // older engines reject unknown keys
-			SetValue(n, "ech-cache", filepath.Join(P.Conf, n+".ech"))
+		if isDynamicECH(v.ECH) && binVerOK("2.2.3") { // older engines reject unknown keys
+			cp := filepath.Join(P.Conf, n+".ech")
+			SetValue(n, "ech-cache", cp)
+			cdnSeedECHCache(cp, orStr(v.SNI, Cfg(n, "sni")), csLast.ECH)
 		}
 	}
 	if v.Frag != "" && v.Frag != "0" {
@@ -651,8 +778,10 @@ func cdnExtra(n string, v variant, ech *string) []string {
 	}
 	if v.ECH != "" && v.ECH != "off" {
 		*ech = v.ECH
-		if v.ECH == "auto" && binVerOK("2.2.3") {
-			l = append(l, "ech-cache: "+filepath.Join(P.Conf, n+".ech"))
+		if isDynamicECH(v.ECH) && binVerOK("2.2.3") {
+			cp := filepath.Join(P.Conf, n+".ech")
+			l = append(l, "ech-cache: "+cp)
+			cdnSeedECHCache(cp, v.SNI, csLast.ECH)
 		}
 	}
 	if v.Frag != "" && v.Frag != "0" {

@@ -755,6 +755,9 @@ func isIPv4(s string) bool {
 // auto helpers enumeration
 // =====================================================================================
 
+// AutoHelpers returns parent's hidden internal helper units ($parent-r and $parent-e-*).
+func AutoHelpers(parent string) []string { return autoHelpers(parent) }
+
 // auto_helpers — parent's hidden internal helper units ($parent-r and $parent-e-*).
 func autoHelpers(parent string) []string {
 	var out []string
@@ -1755,10 +1758,11 @@ func autoVariants(tok Token) {
 					continue
 				}
 				if binVerOK("2.2.0") {
+					em := cdnECHMode()
 					if e := csLast.Edges; len(e) > 0 { // the best Cloudflare edges, from autoTest's scan
-						avAdd(fmt.Sprintf("%s · chrome+ech · %d edges", c, len(e)), c, "c", cdnPeerList(e, p), "", tok.SNI, "chrome", "auto", "", "", "", "")
+						avAdd(fmt.Sprintf("%s · chrome+ech · %d edges", c, len(e)), c, "c", cdnPeerList(e, p), "", tok.SNI, "chrome", em, "", "", "", "")
 					} else {
-						avAdd(c+" · chrome+ech", c, "c", tok.SNI+":"+p, "", tok.SNI, "chrome", "auto", "", "", "", "")
+						avAdd(c+" · chrome+ech", c, "c", tok.SNI+":"+p, "", tok.SNI, "chrome", em, "", "", "", "")
 					}
 				} else {
 					avAdd(c+" via CDN", c, "c", tok.SNI+":"+p, "", tok.SNI, "", "", "", "", "", "")
@@ -2392,6 +2396,12 @@ func atProbeRun(i, waitSecs int, measure bool) {
 		args = append(args, "-icmp-type", atTok.Icmp)
 	}
 	args = append(args, probeArgs(av[i])...)
+	if isDynamicECH(av[i].ECH) && csLast.ECH != "" && av[i].SNI != "" && binVerOK("2.2.3") {
+		if tmp := cdnTempECHCache(av[i].SNI, csLast.ECH); tmp != "" {
+			defer os.Remove(tmp)
+			args = append(args, "-ech-cache", tmp)
+		}
+	}
 	mp := envFreeMetricsPort()
 	dmap, ok := atFreePort(mp+1, map[int]bool{mp: true})
 	if !ok {
@@ -3176,6 +3186,11 @@ func autoApply(name string, ch atChoice, tuneKeys []string) error {
 		}
 		k, v, _ := strings.Cut(l, ": ")
 		_ = SetValue(name, k, v)
+	}
+	if isDynamicECH(Cfg(name, "ech")) && binVerOK("2.2.3") {
+		cp := filepath.Join(P.Conf, name+".ech")
+		_ = SetValue(name, "ech-cache", cp)
+		cdnSeedECHCache(cp, orStr(ch.SNI, Cfg(name, "sni")), csLast.ECH)
 	}
 	for _, k := range tuneKeys {
 		_ = UnsetValue(name, k)

@@ -743,8 +743,9 @@ func (s *Server) apiNew(c *call) {
 		}
 	}
 	in.Domain = strings.ToLower(strings.TrimSpace(in.Domain))
-	if in.Domain != "" && (in.Carrier != "auto" || !domainRe.MatchString(in.Domain)) {
-		c.fail(http.StatusBadRequest, "Cloudflare domain: a name like cdn.example.com, for an auto tunnel.")
+	domainOK := in.Carrier == "auto" || in.Carrier == "wss" || in.Carrier == "grpc" || in.Carrier == "ws" || in.Carrier == "h2c" || in.Carrier == "h2"
+	if in.Domain != "" && (!domainOK || !domainRe.MatchString(in.Domain)) {
+		c.fail(http.StatusBadRequest, "Cloudflare domain: a name like cdn.example.com, for an auto or direct CDN tunnel (wss, grpc, ws, h2c, h2).")
 		return
 	}
 	iranArgs := func(tok string) []string {
@@ -999,9 +1000,17 @@ func (s *Server) apiUpdateHere(c *call) {
 	s.jobReply(c, "update", "here", id, err)
 }
 
+// Timing for apiUpdateAll's settle wait (vars so tests run in milliseconds).
+var (
+	updateWaitInitial = 12 * time.Second
+	updateWaitPoll    = 5 * time.Second
+	updateWaitMax     = 90 * time.Second
+)
+
 // apiUpdateAll updates every server that runs an older version than the newest release: the reachable Kharej
-// servers first (each updates itself and rolls back on failure), then this one as its own job, since it restarts
-// this panel.
+// servers first (each updates itself and rolls back on failure), waiting for them to come back on the new
+// version before starting this server's update (4.6.1: restarting both ends simultaneously interrupted Kharej's
+// rollback watchdog and dropped tunnels mid-swap).
 func (s *Server) apiUpdateAll(c *call) {
 	if s.jobs.busy("update") {
 		c.fail(http.StatusConflict, "An update is already running.")
@@ -1014,6 +1023,7 @@ func (s *Server) apiUpdateAll(c *call) {
 		}
 		here := s.be.Host().Version
 		say("Newest release: %s.", latest)
+		waiting := map[string]string{}
 		for _, k := range s.kharejSnap() {
 			switch {
 			case !k.Online:
@@ -1035,18 +1045,81 @@ func (s *Server) apiUpdateAll(c *call) {
 			case refused != "":
 				say("%s: refused: %s", k.Host, refused)
 			default:
-				say("%s: updating to %v. Its tunnels restart; it is back in about two minutes.", k.Host, orAny(p["to"], latest))
+				target := fmt.Sprint(orAny(p["to"], latest))
+				say("%s: updating to %s. Its tunnels restart; waiting for it to come back before updating here.", k.Host, target)
+				waiting[k.Host] = target
 			}
 		}
 		if !newer(latest, here) {
 			say("This server is already on %s.", here)
 			return nil
 		}
+		if len(waiting) > 0 && updateWaitMax > 0 {
+			s.waitKharejUpdated(waiting, say)
+		}
 		say("This server updates now; the page reconnects by itself.")
 		_, err := s.jobs.run("update", "Update this server", c.sess.User, s.be.ManagerArgv("update"))
 		return err
 	})
 	s.jobReply(c, "update all", "every server", id, err)
+}
+
+// waitKharejUpdated polls update.status on every exit server that accepted update.run until each reports the
+// target version (or a failed/rolled-back phase) or updateWaitMax elapses.
+func (s *Server) waitKharejUpdated(waiting map[string]string, say func(string, ...any)) {
+	deadline := time.Now().Add(updateWaitMax)
+	if updateWaitInitial > 0 {
+		time.Sleep(updateWaitInitial)
+	}
+	for len(waiting) > 0 {
+		hosts := make([]string, 0, len(waiting))
+		for h := range waiting {
+			hosts = append(hosts, h)
+		}
+		sort.Strings(hosts)
+		for _, h := range hosts {
+			target := waiting[h]
+			via, _, _ := s.viaOf(h)
+			if via == "" {
+				continue
+			}
+			p, refused, err := s.be.KharejCall(via, "update.status", nil)
+			if err != nil || refused != "" {
+				continue
+			}
+			ver, _ := p["ver"].(string)
+			phase, uerr := "", ""
+			if upd, ok := p["update"].(map[string]any); ok {
+				phase, _ = upd["phase"].(string)
+				uerr, _ = upd["err"].(string)
+			}
+			if phase == "failed" || phase == "rolled_back" {
+				if uerr == "" {
+					uerr = "see update status"
+				}
+				say("%s: update %s (%s). Continuing.", h, phase, uerr)
+				delete(waiting, h)
+				continue
+			}
+			if ver != "" && !newer(target, ver) && (phase == "" || phase == "committed" || phase == "done") {
+				say("%s: back on %s.", h, ver)
+				delete(waiting, h)
+			}
+		}
+		if len(waiting) == 0 || !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(updateWaitPoll)
+	}
+	if len(waiting) > 0 {
+		rem := make([]string, 0, len(waiting))
+		for h := range waiting {
+			rem = append(rem, h)
+		}
+		sort.Strings(rem)
+		say("Still waiting on %s after %s — proceeding with this server's update.", strings.Join(rem, ", "), updateWaitMax.Round(time.Second))
+	}
+	s.refreshKharej()
 }
 
 func orAny(v any, def string) any {

@@ -95,12 +95,22 @@ func (fakeBE) ManagerArgv(a ...string) []string {
 	fakeCalls = append(fakeCalls, "mgr "+strings.Join(a, " "))
 	return append([]string{os.Args[0], "-test.run=TestHelperNothing", "--"}, a...)
 }
+
+var fakeKharejCall func(via, cmd string, args map[string]any) (map[string]any, string, error)
+
 func (fakeBE) KharejCall(via, cmd string, args map[string]any) (map[string]any, string, error) {
 	fakeCalls = append(fakeCalls, "kharej "+cmd)
+	if fakeKharejCall != nil {
+		return fakeKharejCall(via, cmd, args)
+	}
 	return map[string]any{}, "", nil
 }
 func (fakeBE) KharejCreate(via, n, c, p, d string) (string, error) {
-	fakeCalls = append(fakeCalls, "create "+c+" "+p)
+	if d != "" {
+		fakeCalls = append(fakeCalls, "create "+c+" "+p+" "+d)
+	} else {
+		fakeCalls = append(fakeCalls, "create "+c+" "+p)
+	}
 	return "wat1:new", nil
 }
 func (fakeBE) KharejKeyRotate(via, n string) (string, string, error) {

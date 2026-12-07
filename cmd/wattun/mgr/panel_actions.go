@@ -225,11 +225,30 @@ func randRemotePort(tried map[int]bool) int {
 	return 10000 + randU16()%22768
 }
 
+// cfRemotePorts returns a shuffled copy of the Cloudflare-proxyable port pool for CDN carrier c (nil if not CDN).
+func cfRemotePorts(c string) []int {
+	var src []int
+	switch c {
+	case "wss", "grpc", "h2":
+		src = cfHTTPSPorts
+	case "ws", "h2c":
+		src = cfHTTPPorts
+	default:
+		return nil
+	}
+	out := make([]int, len(src))
+	off := randU16() % len(src)
+	for i := range src {
+		out[i] = src[(off+i)%len(src)]
+	}
+	return out
+}
+
 // kharejCreateNamed is KharejCreate plus the tunnel name Kharej actually created (needed when NAME is empty and
 // Kharej picked one, so rollback deletes the right remote tunnel).
 func kharejCreateNamed(via, name, carrier, ports, domain string) (string, string, error) {
 	var params map[string]string
-	if domain != "" && carrier == "auto" { // 4.0.3: Kharej opens wss/grpc on Cloudflare ports; an older Kharej ignores it
+	if domain != "" && (carrier == "auto" || isCDNCar(carrier)) { // 4.0.3 / 4.6.1: Kharej opens CDN ports; an older Kharej ignores sni on server
 		params = map[string]string{"sni": domain}
 	}
 	if carrier == "auto" {
@@ -263,17 +282,32 @@ func kharejCreateNamed(via, name, carrier, ports, domain string) (string, string
 	}
 	// 4.5.5: direct port-binding carriers get a random high port (never hardcoded :4443) and retry automatically if
 	// that port happens to be busy on the exit server (works against both 4.5.5+ and older exit servers).
+	// 4.6.1: when a Cloudflare domain is given on a direct CDN carrier, try Cloudflare-proxyable ports first so
+	// Cloudflare's orange cloud can reach Kharej even when the exit server is older than 4.6.1.
 	autoPort := carrier != "auto" && !isRev && carrierWriteListen(carrier) && params["listen"] == ""
+	var cfPorts []int
+	if autoPort && domain != "" && isCDNCar(carrier) {
+		cfPorts = cfRemotePorts(carrier)
+	}
 	tried := map[int]bool{}
 	var p map[string]any
 	var refused string
 	var err error
-	for attempt := 0; attempt < 6; attempt++ {
+	maxAttempts := 6
+	if len(cfPorts)+3 > maxAttempts {
+		maxAttempts = len(cfPorts) + 3
+	}
+	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if autoPort {
 			if params == nil {
 				params = map[string]string{}
 			}
-			rp := randRemotePort(tried)
+			var rp int
+			if attempt < len(cfPorts) {
+				rp = cfPorts[attempt]
+			} else {
+				rp = randRemotePort(tried)
+			}
 			tried[rp] = true
 			params["listen"] = ":" + strconv.Itoa(rp)
 		}
@@ -293,7 +327,11 @@ func kharejCreateNamed(via, name, carrier, ports, domain string) (string, string
 	if rname == "" {
 		rname = name
 	}
-	tok := scepterCreatedToken(via, p, params)
+	cdnHost := ""
+	if domain != "" && isCDNCar(carrier) && !isRev {
+		cdnHost = domain
+	}
+	tok := scepterCreatedTokenHost(via, p, params, cdnHost)
 	if tok == "" {
 		// take Kharej's half back, or it keeps the name and the next try is refused as "already used"
 		if rname != "" {

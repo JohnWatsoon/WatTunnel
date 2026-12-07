@@ -1092,10 +1092,21 @@ func scepterShowCreated(pair string, p map[string]any, params map[string]string)
 // host, the carrier port Kharej bound and the shape params. "" when it
 // cannot be built (a bond's several ports, no host, an older Kharej).
 func scepterCreatedToken(pair string, p map[string]any, params map[string]string) string {
+	return scepterCreatedTokenHost(pair, p, params, "")
+}
+
+// scepterCreatedTokenHost is scepterCreatedToken with an optional explicit peer
+// host override (used for direct Cloudflare CDN tunnels so Iran dials the CDN
+// domain instead of Kharej's raw IP, while leaving spoofed TLS SNI on direct
+// IP tunnels untouched).
+func scepterCreatedTokenHost(pair string, p map[string]any, params map[string]string, overrideHost string) string {
 	if tok, _ := p["token"].(string); tok != "" {
 		return tok
 	}
-	host := scepterPeerHost(pair) // a reverse pair: the Kharej that dials in (4.0.8)
+	host := strings.TrimSpace(overrideHost)
+	if host == "" {
+		host = scepterPeerHost(pair) // a reverse pair: the Kharej that dials in (4.0.8)
+	}
 	cr, _ := p["carrier"].(string)
 	key, _ := p["key"].(string)
 	if host == "" || cr == "" || key == "" {

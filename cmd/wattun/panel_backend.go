@@ -238,25 +238,93 @@ func dropTunnels() {
 	tunMu.Unlock()
 }
 
+// statsUnits returns name followed by any hidden helper units carrying its traffic (auto Kharej's NAME-r and
+// NAME-e-* units, or a standalone NAME-r companion), so the panel reports live link and throughput whichever
+// leg the entry server chose (4.6.1).
+func statsUnits(name string) []string {
+	units := []string{name}
+	if mgr.IsAutoKharej(name) {
+		units = append(units, mgr.AutoHelpers(name)...)
+	} else if mgr.CompanionOf(name+"-r") == name {
+		units = append(units, name+"-r")
+	}
+	return units
+}
+
+// aggregateStats polls every unit in units that exposes a metrics endpoint and folds their counters together:
+// Alive is OR'd, throughput/packet/stream/conn counters are summed, and RTT/loss come from an alive unit
+// (lowest positive RTT when several legs are up; first answering unit when none are up).
+func aggregateStats(units []string, cfg func(string, string) string, fetch func(string) (*mgr.Stats, error)) (panel.Counters, bool) {
+	var agg panel.Counters
+	var got, gotAlive bool
+	var fallbackRTT, fallbackLoss float64
+	for _, u := range units {
+		addr := cfg(u, "metrics")
+		if addr == "" {
+			continue
+		}
+		st, err := fetch(addr)
+		if err != nil || st == nil {
+			continue
+		}
+		if !got {
+			fallbackRTT, fallbackLoss = st.RTTms, st.LossPct
+		}
+		got = true
+		in, _ := strconv.ParseFloat(st.BytesIn, 64)
+		out, _ := strconv.ParseFloat(st.BytesOut, 64)
+		agg.BytesIn += in
+		agg.BytesOut += out
+		agg.Streams += st.Streams
+		agg.Conns += st.ConnsActive
+		agg.PktsOut += float64(st.PktsOut)
+		agg.Retrans += float64(st.Retrans)
+		if st.Alive {
+			if !gotAlive || (st.RTTms > 0 && (agg.RTTms == 0 || st.RTTms < agg.RTTms)) {
+				agg.RTTms = st.RTTms
+				agg.LossPct = st.LossPct
+			}
+			agg.Alive = true
+			gotAlive = true
+		}
+	}
+	if !got {
+		return panel.Counters{}, false
+	}
+	if !gotAlive {
+		agg.RTTms, agg.LossPct = fallbackRTT, fallbackLoss
+	}
+	return agg, true
+}
+
 func (mgrBackend) Stats(name string) (panel.Counters, bool) {
-	addr := mgr.Cfg(name, "metrics")
-	if addr == "" {
-		return panel.Counters{}, false
-	}
-	st, err := mgr.FetchStats(addr)
-	if err != nil {
-		return panel.Counters{}, false
-	}
-	in, _ := strconv.ParseFloat(st.BytesIn, 64)
-	out, _ := strconv.ParseFloat(st.BytesOut, 64)
-	return panel.Counters{Alive: st.Alive, RTTms: st.RTTms, LossPct: st.LossPct, BytesIn: in, BytesOut: out,
-		Streams: st.Streams, Conns: st.ConnsActive, PktsOut: float64(st.PktsOut), Retrans: float64(st.Retrans)}, true
+	return aggregateStats(statsUnits(name), mgr.Cfg, mgr.FetchStats)
 }
 
 var panelHTTP = &http.Client{Timeout: 2 * time.Second}
 
 func (mgrBackend) History(name string) []byte {
 	addr := mgr.Cfg(name, "metrics")
+	// 4.6.1: on an auto Kharej tunnel whose traffic rides a hidden helper (-r or -e-*), pull the history from
+	// the active helper when the main unit has no live link.
+	if units := statsUnits(name); len(units) > 1 {
+		mainAlive := false
+		if addr != "" {
+			if st, err := mgr.FetchStats(addr); err == nil && st.Alive {
+				mainAlive = true
+			}
+		}
+		if !mainAlive {
+			for _, u := range units[1:] {
+				if ha := mgr.Cfg(u, "metrics"); ha != "" {
+					if st, err := mgr.FetchStats(ha); err == nil && st.Alive {
+						addr = ha
+						break
+					}
+				}
+			}
+		}
+	}
 	if addr == "" {
 		return nil
 	}

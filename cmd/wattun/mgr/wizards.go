@@ -413,12 +413,20 @@ func wizardKharej() bool {
 	} else {
 		Ok("Public address  " + addr)
 	}
+	cdnMode := false
 	switch cr {
 	case "wss", "grpc", "h2", "ws", "h2c": // behind a CDN, Iran dials the domain
-		if !AskOK("CDN domain (Enter to keep "+addr+")", addr, vHost) {
+		defDom := addr
+		if NI.CDN != "" {
+			defDom = NI.CDN
+		}
+		if !AskOK("CDN domain (Enter to keep "+defDom+")", defDom, vHost) {
 			return false
 		}
 		addr = ReplyV
+		if NI.CDN != "" || (addr != "" && !ipOK(addr)) {
+			cdnMode = true
+		}
 	}
 	if carrierWriteListen(cr) && NI.Listen != "" {
 		if listenBlocked(p2Rproto(cr), atoi(NI.Listen)) {
@@ -428,10 +436,22 @@ func wizardKharej() bool {
 		listen = NI.Listen
 	}
 	if carrierWriteListen(cr) && listen == "" {
-		listen = p2DefaultListen(cr)
-		if listen == "" {
-			Err("Could not find a free open port on this server.")
-			return false
+		if cdnMode { // Cloudflare only proxies its HTTPS/HTTP ports; random high ports fail behind orange cloud (4.6.1)
+			p, fb, err := envPickCFPort(cr, nil)
+			if err != nil {
+				Err("Could not find a free open port on this server.")
+				return false
+			}
+			listen = strconv.Itoa(p)
+			if fb {
+				Warn("Every non-443/80 Cloudflare port is busy; using :" + listen + " (add a Cloudflare Origin Rule).")
+			}
+		} else {
+			listen = p2DefaultListen(cr)
+			if listen == "" {
+				Err("Could not find a free open port on this server.")
+				return false
+			}
 		}
 	}
 
@@ -1268,6 +1288,22 @@ func wizardIranBuild(tok string, t Token, name string) bool {
 		p.Extra = append(p.Extra, "udp-hop: "+strconv.Itoa(NI.UDPHop))
 	}
 	p.Extra = append(p.Extra, autoExtra...)
+	if !extraHas(p.Extra, "ech-cache") && binVerOK("2.2.3") {
+		echVal := p.ECH
+		if echVal == "" {
+			for _, l := range p.Extra {
+				if k, v, ok := strings.Cut(l, ": "); ok && k == "ech" {
+					echVal = strings.TrimSpace(v)
+					break
+				}
+			}
+		}
+		if isDynamicECH(echVal) {
+			cp := filepath.Join(P.Conf, name+".ech")
+			p.Extra = append(p.Extra, "ech-cache: "+cp)
+			cdnSeedECHCache(cp, p.SNI, csLast.ECH)
+		}
+	}
 	atomicWrite(filepath.Join(P.Conf, name+".key"), []byte(t.Key+"\n"), 0o600)
 	atomicWrite(filepath.Join(P.Conf, name+".yml"), []byte(iranYML(p)), 0o600)
 	if autoTok != "" { // kept so auto-test / auto-heal can test again later (bash 3704)

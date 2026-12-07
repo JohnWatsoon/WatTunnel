@@ -762,7 +762,16 @@ func (o *fileScepterOps) fillCreateDefaults(name string, spec wat.ScepterTunnelS
 		if params["listen-"+base] != "" || params["listen"] != "" {
 			continue
 		}
-		p, err := o.pickListenPort(name, base, extraTaken)
+		var p int
+		var err error
+		// 4.6.1: a single direct CDN carrier created with a domain (params["sni"]) needs a Cloudflare-proxyable
+		// port (2053/2083/2087/2096/8443 for HTTPS, 2052/2082/2086/2095/8880/8080 for HTTP), falling back to a
+		// random high port only when every CF port is already bound.
+		if params["sni"] != "" && len(legs) == 1 && scepterIsCDNCarrier(base) {
+			p, err = o.pickCFListenPort(name, base, extraTaken)
+		} else {
+			p, err = o.pickListenPort(name, base, extraTaken)
+		}
 		if err != nil {
 			return spec, err
 		}
@@ -805,6 +814,47 @@ func scepterPortReserved(p int) bool {
 		return true
 	}
 	return false
+}
+
+// scepterIsCDNCarrier reports whether base is a carrier Cloudflare can proxy.
+func scepterIsCDNCarrier(base string) bool {
+	switch base {
+	case "wss", "grpc", "h2", "ws", "h2c":
+		return true
+	}
+	return false
+}
+
+// pickCFListenPort picks a free non-443/80 Cloudflare-proxyable TCP port for a direct CDN carrier, falling back
+// to pickListenPort only when every Cloudflare port is already bound on this host.
+func (o *fileScepterOps) pickCFListenPort(name, base string, extra map[int]bool) (int, error) {
+	var pool []int
+	switch base {
+	case "wss", "grpc", "h2":
+		pool = []int{2053, 2083, 2087, 2096, 8443}
+	case "ws", "h2c":
+		pool = []int{2052, 2082, 2086, 2095, 8880, 8080}
+	default:
+		return o.pickListenPort(name, base, extra)
+	}
+	taken := o.portUsers(name)
+	off := scepterRandU16() % len(pool)
+	for i := range pool {
+		p := pool[(off+i)%len(pool)]
+		if extra[p] {
+			continue
+		}
+		if _, busy := taken[p]; busy {
+			continue
+		}
+		ln, err := net.Listen("tcp", fmt.Sprintf(":%d", p))
+		if err != nil {
+			continue
+		}
+		ln.Close()
+		return p, nil
+	}
+	return o.pickListenPort(name, base, extra)
 }
 
 // pickListenPort picks a random free high port for carrier BASE on this host (10000..32767, fallback 40000..60000),

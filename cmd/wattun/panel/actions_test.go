@@ -112,10 +112,27 @@ func TestRouteTable(t *testing.T) {
 	}
 }
 
-// Update all: the behind Kharej first, through its link, then this server as its own job; an up-to-date or
-// unreachable Kharej is skipped.
+// Update all: the behind Kharej first, through its link, waiting for it to settle before starting this server's
+// update as its own job; an up-to-date or unreachable Kharej is skipped.
 func TestUpdateAll(t *testing.T) {
 	fakeCalls = nil
+	oldInit, oldPoll, oldMax := updateWaitInitial, updateWaitPoll, updateWaitMax
+	updateWaitInitial, updateWaitPoll, updateWaitMax = 0, 5*time.Millisecond, 500*time.Millisecond
+	polls := 0
+	fakeKharejCall = func(via, cmd string, args map[string]any) (map[string]any, string, error) {
+		if cmd == "update.status" {
+			polls++
+			if polls == 1 {
+				return map[string]any{"ver": "1.0.0", "update": map[string]any{"phase": "restarting"}}, "", nil
+			}
+			return map[string]any{"ver": "9.9.9", "update": map[string]any{"phase": "committed"}}, "", nil
+		}
+		return map[string]any{"to": "9.9.9"}, "", nil
+	}
+	defer func() {
+		updateWaitInitial, updateWaitPoll, updateWaitMax = oldInit, oldPoll, oldMax
+		fakeKharejCall = nil
+	}()
 	setFakeKharej([]Kharej{{Host: "1.2.3.4", Via: []string{"t1"}, Online: true, Version: "1.0.0"},
 		{Host: "5.6.7.8", Via: []string{"t1"}, Online: true, Version: "9.9.9"}, {Host: "9.9.9.9", Via: []string{"t1"}}})
 	defer setFakeKharej(nil)
@@ -130,7 +147,7 @@ func TestUpdateAll(t *testing.T) {
 	for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if got := strings.Join(fakeCalls, ","); got != "kharej update.run,mgr update" {
+	if got := strings.Join(fakeCalls, ","); got != "kharej update.run,kharej update.status,kharej update.status,mgr update" {
 		t.Fatalf("calls: %s", got)
 	}
 }
@@ -392,5 +409,30 @@ func TestApiNewUDPHop(t *testing.T) {
 	}
 	if !slices.ContainsFunc(fakeCalls, func(c string) bool { return strings.Contains(c, "--udp-hop 12") }) {
 		t.Fatalf("udp-hop must pass --udp-hop 12 to iran manager: calls=%v", fakeCalls)
+	}
+}
+
+// TestApiNewDirectCDNDomain: direct CDN carriers (wss/grpc/ws/h2c/h2) accept a Cloudflare domain and forward it
+// to KharejCreate, whereas non-CDN carriers (tcp) reject it (4.6.1).
+func TestApiNewDirectCDNDomain(t *testing.T) {
+	fakeCalls = nil
+	setFakeKharej([]Kharej{{Host: "1.2.3.4", Via: []string{"t1"}, Online: true}})
+	defer setFakeKharej(nil)
+	s, _ := newTestServer(t, "")
+	s.kh = fakeBE{}.Kharej()
+	ck := signIn(t, s, "")
+
+	if w := do(s, "POST", api+"new", `{"where":"both","via":"1.2.3.4","carrier":"tcp","map":"443","domain":"cdn.example.com"}`, xr, ck); w.Code != 400 {
+		t.Fatalf("tcp + domain should fail 400, got %d %s", w.Code, w.Body)
+	}
+	w := do(s, "POST", api+"new", `{"where":"both","via":"1.2.3.4","carrier":"wss","map":"443","domain":"CDN.Example.com"}`, xr, ck)
+	if w.Code != 200 {
+		t.Fatalf("wss + domain: %d %s", w.Code, w.Body)
+	}
+	for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !slices.Contains(fakeCalls, "create wss 443 cdn.example.com") {
+		t.Fatalf("wss + domain did not pass domain to KharejCreate: calls=%v", fakeCalls)
 	}
 }
