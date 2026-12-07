@@ -566,6 +566,8 @@ function renderKharej(){
 /* routes: per Kharej host, the summed live rate of the local tunnels paired with it */
 function kTun(k){const n=k.via.filter(v=>v!==k.link).length;return n?n+' tunnel'+(n>1?'s':''):'paired, no tunnel yet'}
 function hostRate(k){let d=0;k.via.forEach(n=>{const l=S.live[n];if(l)d+=l.down});return d}
+function hostUp(k){let u=0;k.via.forEach(n=>{const l=S.live[n];if(l)u+=l.up});return u}
+function hostRtt(k){let r=0,c=0;k.via.forEach(n=>{const l=S.live[n];if(l&&l.metrics&&l.alive&&l.rtt){r+=l.rtt;c++}});return c?r/c:0}
 function renderRoutes(){
   const ov=S.ov;const kh=ov.kharej;
   $('#mapSub').textContent=ov.tunnels.length+' tunnels · '+kh.length+' exit';
@@ -613,6 +615,10 @@ function renderLive(down,up){
   $('#kvConns').textContent=Object.values(S.live).reduce((a,l)=>a+(l.conns||0),0).toLocaleString('en-US');
   document.querySelectorAll('#rows tr').forEach(tr=>{const l=S.live[tr.dataset.name];if(!l||!l.metrics)return;tr.querySelector('[data-k=down]').textContent=fmtRate(l.down)+' MB/s';tr.querySelector('[data-k=up]').textContent=fmtRate(l.up)+' MB/s'});
   document.querySelectorAll('#routes [data-host]').forEach(v=>{const k=S.ov.kharej.find(x=>x.host===v.dataset.host);if(k)v.firstChild.textContent=fmtRate(hostRate(k))});
+  document.querySelectorAll('#mapw .tip[data-mhost]').forEach(t=>{const k=S.ov.kharej.find(x=>x.host===t.dataset.mhost);if(!k)return;
+    const sub=t.querySelector('.lab');if(!sub)return;
+    if(!k.online){sub.textContent='unreachable';return}
+    const rtt=hostRtt(k);sub.textContent=kTun(k)+(rtt?' · '+rtt.toFixed(0)+' ms':'')});
   if(S.drawer)drawerLive();
   if(window.PANEL&&PANEL.onLive)PANEL.onLive(down,up);
 }
@@ -747,34 +753,116 @@ function chart(){
 new ResizeObserver(()=>{if(S.tp&&S.tp.pts&&$('#tsvg').parentNode.clientWidth)chart()}).observe($('#tsvg').parentNode);
 
 /* ---------- map ---------- */
-// Equirectangular, fitted around every server: Iran and Germany fill the card, a US server zooms it out to the
-// Atlantic. shortcut: no wrap at the date line, fine until a server sits east of 150 E with one west of 150 W.
+// Equirectangular network atlas with coastline-highlighted halftone dots, subtle lat/lon graticule,
+// atmospheric hub glows, bidirectional luminous route comets and live hub beacons.
 let MAPB={L0:-11,L1:66,A0:25.5,A1:66};const map={sig:''};
 function fitBounds(lls,w,h){
   const lo=lls.map(p=>p[0]),la=lls.map(p=>p[1]);const l0=Math.min(...lo),l1=Math.max(...lo),a0=Math.min(...la),a1=Math.max(...la);
   const k=Math.max(0.35,Math.cos((a0+a1)/2*Math.PI/180));const A=w/h;
-  let dl=Math.max((l1-l0)*1.45,38),da=Math.max((a1-a0)*1.6,18);
+  let dl=Math.max((l1-l0)*1.55,48),da=Math.max((a1-a0)*2.1,28);
   if(dl*k/da<A)dl=A*da/k;else da=dl*k/A;
   if(da>142){da=142;dl=Math.min(360,A*da/k)}
-  let ca=(a0+a1)/2+da*0.04;const cl=(l0+l1)/2;
+  let ca=(a0+a1)/2+da*0.03;const cl=(l0+l1)/2;
   if(ca+da/2>84)ca=84-da/2;if(ca-da/2<-62)ca=-62+da/2;
   return {L0:cl-dl/2,L1:cl+dl/2,A0:ca-da/2,A1:ca+da/2};
 }
 function projM(ll,w,h){return [(ll[0]-MAPB.L0)/(MAPB.L1-MAPB.L0)*w,(MAPB.A1-ll[1])/(MAPB.A1-MAPB.A0)*h]}
+function edgeFade(sx,sy,w,h){
+  const fx=Math.min(1,sx/(w*0.09),(w-sx)/(w*0.09)),fy=Math.min(1,sy/(h*0.12),(h-sy)/(h*0.12));
+  const f=Math.max(0,fx*fy);return f*f*(3-2*f);
+}
+function drawGraticule(x,w,h,ic,lt){
+  const step=MAPB.L1-MAPB.L0>150?30:15;
+  const gA=lt?0.055:0.045,tA=lt?0.12:0.1;
+  x.save();x.lineWidth=0.6;
+  const lStart=Math.ceil(MAPB.L0/step)*step,aStart=Math.ceil(MAPB.A0/step)*step;
+  for(let lon=lStart;lon<=MAPB.L1;lon+=step){
+    const sx=projM([lon,0],w,h)[0],ef=Math.min(1,sx/(w*0.12),(w-sx)/(w*0.12));if(ef<=0)continue;
+    const g=x.createLinearGradient(0,0,0,h);
+    g.addColorStop(0,`rgba(${ic},0)`);g.addColorStop(0.15,`rgba(${ic},${(gA*ef).toFixed(3)})`);
+    g.addColorStop(0.85,`rgba(${ic},${(gA*ef).toFixed(3)})`);g.addColorStop(1,`rgba(${ic},0)`);
+    x.strokeStyle=g;x.beginPath();x.moveTo(sx,0);x.lineTo(sx,h);x.stroke();
+  }
+  for(let lat=aStart;lat<=MAPB.A1;lat+=step){
+    const sy=projM([0,lat],w,h)[1],ef=Math.min(1,sy/(h*0.15),(h-sy)/(h*0.15));if(ef<=0)continue;
+    const g=x.createLinearGradient(0,0,w,0);
+    g.addColorStop(0,`rgba(${ic},0)`);g.addColorStop(0.12,`rgba(${ic},${(gA*ef).toFixed(3)})`);
+    g.addColorStop(0.88,`rgba(${ic},${(gA*ef).toFixed(3)})`);g.addColorStop(1,`rgba(${ic},0)`);
+    x.strokeStyle=g;x.beginPath();x.moveTo(0,sy);x.lineTo(w,sy);x.stroke();
+  }
+  // crisp tiny crosshairs at lat/lon intersections
+  x.strokeStyle=`rgba(${ic},${tA})`;x.lineWidth=0.7;
+  for(let lon=lStart;lon<=MAPB.L1;lon+=step)for(let lat=aStart;lat<=MAPB.A1;lat+=step){
+    const [sx,sy]=projM([lon,lat],w,h),ef=edgeFade(sx,sy,w,h);if(ef<0.35)continue;
+    x.beginPath();x.moveTo(sx-2.5,sy);x.lineTo(sx+2.5,sy);x.moveTo(sx,sy-2.5);x.lineTo(sx,sy+2.5);x.stroke();
+  }
+  x.restore();
+}
+function drawHubAuras(x,w,h,pl,lt){
+  const a=projM(pl.me.ll,w,h),rad=Math.max(70,Math.min(w,h)*0.38);
+  const aura=(pt,rgb,al)=>{const g=x.createRadialGradient(pt[0],pt[1],0,pt[0],pt[1],rad);
+    g.addColorStop(0,`rgba(${rgb},${al})`);g.addColorStop(0.45,`rgba(${rgb},${(al*0.35).toFixed(3)})`);g.addColorStop(1,`rgba(${rgb},0)`);
+    x.fillStyle=g;x.beginPath();x.arc(pt[0],pt[1],rad,0,6.283);x.fill()};
+  aura(a,C_IR,lt?0.16:0.18);
+  pl.kh.forEach(pk=>aura(projM(pk.ll,w,h),pk.k.online?C_OK:C_BAD,lt?0.14:0.16));
+}
 function buildMap(w,h){
   const pl=map.pl;MAPB=fitBounds([pl.me.ll,...pl.kh.map(x=>x.ll)],w,h);
-  const span=MAPB.L1-MAPB.L0;const pitch=w<520?4.6:5.4,cols=Math.floor(w/pitch),rows=Math.floor(h/pitch),ox=(w-cols*pitch)/2+pitch/2,oy=(h-rows*pitch)/2+pitch/2;
-  const glow=Math.max(1.4,span*0.03);const iran=pl.me.cc==='IR'||pl.me.cc==='IR?';
-  const pts=[];const ir=projM(pl.me.ll,w,h);let md=1;
-  for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){const sx=ox+i*pitch,sy=oy+j*pitch;const lon=MAPB.L0+sx/w*(MAPB.L1-MAPB.L0),lat=MAPB.A1-sy/h*(MAPB.A1-MAPB.A0);
-    const land=isLand(lon,lat);const d=Math.hypot(sx-ir[0],sy-ir[1]);if(d>md)md=d;
-    // which endpoint lights this dot: -1 this server, n = kharej n, null none
-    let hit=null;if(land){if(iran?regionOf(lon,lat):Math.hypot(lon-pl.me.ll[0],(lat-pl.me.ll[1])*1.4)<glow)hit=-1;else for(let n=0;n<pl.kh.length;n++)if(Math.hypot(lon-pl.kh[n].ll[0],(lat-pl.kh[n].ll[1])*1.4)<glow){hit=n;break}}
-    pts.push([sx,sy,land?1:0,hit,hash(i,j),d])}
+  const pitch=w<520?4.4:5.0,cols=Math.floor(w/pitch),rows=Math.floor(h/pitch),ox=(w-cols*pitch)/2+pitch/2,oy=(h-rows*pitch)/2+pitch/2;
+  const iran=pl.me.cc==='IR'||pl.me.cc==='IR?';
+  const ir=projM(pl.me.ll,w,h),kPts=pl.kh.map(pk=>projM(pk.ll,w,h));
+  const haloR=Math.max(46,Math.min(w,h)*0.24);
+  const landG=new Uint8Array(rows*cols);
+  for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){
+    const sx=ox+i*pitch,sy=oy+j*pitch;
+    const lon=MAPB.L0+sx/w*(MAPB.L1-MAPB.L0),lat=MAPB.A1-sy/h*(MAPB.A1-MAPB.A0);
+    if(isLand(lon,lat))landG[j*cols+i]=1;
+  }
+  const pts=[];let md=1;
+  for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){
+    if(!landG[j*cols+i])continue;
+    const sx=ox+i*pitch,sy=oy+j*pitch;
+    const ef=edgeFade(sx,sy,w,h);if(ef<=0.02)continue;
+    const lon=MAPB.L0+sx/w*(MAPB.L1-MAPB.L0),lat=MAPB.A1-sy/h*(MAPB.A1-MAPB.A0);
+    const coast=(i>0&&!landG[j*cols+i-1])||(i+1<cols&&!landG[j*cols+i+1])||(j>0&&!landG[(j-1)*cols+i])||(j+1<rows&&!landG[(j+1)*cols+i]);
+    const d=Math.hypot(sx-ir[0],sy-ir[1]);if(d>md)md=d;
+    // soft radial hub tinting: Iran polygon or smooth radial falloff around each server
+    let hit=null,tint=0;
+    const dMe=d;
+    if(iran&&regionOf(lon,lat)){hit=-1;tint=0.82}
+    else if(dMe<haloR){hit=-1;tint=Math.pow(1-dMe/haloR,1.6)*0.92}
+    for(let n=0;n<kPts.length;n++){
+      const dk=Math.hypot(sx-kPts[n][0],sy-kPts[n][1]);
+      if(dk<haloR){const t2=Math.pow(1-dk/haloR,1.6)*0.92;if(t2>tint){hit=n;tint=t2}}
+    }
+    pts.push([sx,sy,coast?1:0,hit,tint,hash(i,j),d,ef]);
+  }
   map.pts=pts;map.md=md;map.pitch=pitch;
+  // pre-render settled static cartography onto an offscreen canvas so steady-state 60fps draws cost ~0.1 ms
+  const dpr=Math.min(2,window.devicePixelRatio||1);
+  const bg=document.createElement('canvas');bg.width=Math.max(1,Math.round(w*dpr));bg.height=Math.max(1,Math.round(h*dpr));
+  const bx=bg.getContext('2d');bx.setTransform(dpr,0,0,dpr,0,0);
+  const ic=ink(),lt=document.documentElement.dataset.theme==='light';
+  drawGraticule(bx,w,h,ic,lt);
+  drawHubAuras(bx,w,h,pl,lt);
+  const r=pitch*0.24,kh=pl.kh;
+  for(const p of pts){
+    const ef=p[7],coast=p[2],hit=p[3],tint=p[4];
+    const baseA=(coast?(lt?0.52:0.56):(lt?0.18:0.22)+0.16*p[5])*ef;
+    if(hit!==null&&tint>0.06){
+      const rgb=hit<0?C_IR:(kh[hit]&&kh[hit].k.online?C_OK:C_BAD);
+      bx.fillStyle=`rgba(${rgb},${Math.min(0.95,(baseA+tint*0.58)*ef).toFixed(3)})`;
+      bx.beginPath();bx.arc(p[0],p[1],r*(coast?1.18:0.95+tint*0.2),0,6.283);bx.fill();
+    }else{
+      bx.fillStyle=`rgba(${ic},${baseA.toFixed(3)})`;
+      bx.beginPath();bx.arc(p[0],p[1],r*(coast?1.14:0.86),0,6.283);bx.fill();
+    }
+  }
+  map.bg=bg;
 }
 function mapPlaces(){
-  if(!S.ov)return;const pl=places();const sig=JSON.stringify([pl.me.ll,pl.kh.map(x=>x.ll)]);map.pl=pl;
+  if(!S.ov)return;const pl=places();
+  const sig=JSON.stringify([ink(),pl.me.ll,pl.kh.map(x=>[x.ll,x.k.online])]);map.pl=pl;
   if(sig!==map.sig&&map.g){map.sig=sig;buildMap(map.g.w,map.g.h);if(!map.introDone){map.introDone=true;map.t0=performance.now()}}
   placeTips();
 }
@@ -785,51 +873,138 @@ function placeTips(force){
   if(!force&&wrap.dataset.tsig===tsig)return;
   wrap.dataset.tsig=tsig;
   wrap.querySelectorAll('.tip').forEach(t=>t.remove());
-  const tip=(ll,dot,name,sub)=>{const p=projM(ll,w,h);const cls=p[0]>w*0.72?'lf':p[1]<h*0.3?'dn':'up';
-    const t=el('div','tip '+cls+(S.mapShown?' on':''));const i=el('i');i.style.background=dot;t.append(i,el('b',null,name),el('span','lab',sub));t.style.left=p[0]+'px';t.style.top=p[1]+'px';wrap.appendChild(t);
-    // close places (Amsterdam/Nuremberg): try the other sides until the label overlaps no earlier one and stays inside
-    const W=wrap.getBoundingClientRect();const hit=r=>r.left<W.left||r.right>W.right||r.top<W.top||r.bottom>W.bottom||put.some(q=>r.left<q.right&&r.right>q.left&&r.top<q.bottom&&r.bottom>q.top);
-    for(const k of [cls,'up','dn','rt','lf']){t.className='tip '+k+(S.mapShown?' on':'');if(!hit(t.getBoundingClientRect()))break}
-    if(hit(t.getBoundingClientRect()))t.className='tip '+cls+(S.mapShown?' on':'');put.push(t.getBoundingClientRect())};
+  const meP=projM(me.ll,w,h);
+  const khPs=map.pl.kh.map(x=>projM(x.ll,w,h));
+  const avgKx=khPs.length?khPs.reduce((a,p)=>a+p[0],0)/khPs.length:meP[0]-100;
+  const tip=(ll,dot,name,sub,pref,mhost)=>{const p=projM(ll,w,h);
+    const t=el('div','tip '+pref[0]+(S.mapShown?' on':''));const i=el('i');i.style.background=dot;i.style.boxShadow=`0 0 8px ${dot}`;
+    if(mhost)t.dataset.mhost=mhost;
+    t.append(i,el('b',null,name),el('span','lab',sub));t.style.left=p[0]+'px';t.style.top=p[1]+'px';wrap.appendChild(t);
+    // keep labels clear of the route arc and inside the map frame
+    const W=wrap.getBoundingClientRect();const hit=r=>r.left<W.left+6||r.right>W.right-6||r.top<W.top+6||r.bottom>W.bottom-6||put.some(q=>r.left<q.right+4&&r.right>q.left-4&&r.top<q.bottom+4&&r.bottom>q.top-4);
+    let ok=false;
+    for(const k of pref){t.className='tip '+k+(S.mapShown?' on':'');if(!hit(t.getBoundingClientRect())){ok=true;break}}
+    if(!ok){t.className='tip '+pref[0]+(S.mapShown?' on':'');
+      for(const dy of [-26,26,-52,52]){t.style.top=(p[1]+dy)+'px';if(!hit(t.getBoundingClientRect())){ok=true;break}}
+      if(!ok)t.style.top=p[1]+'px'}
+    put.push(t.getBoundingClientRect())};
   const put=[];
-  tip(me.ll,'var(--violet)',me.city||(S.ov.host.name||'this server'),me.city?'this server':'this server · place unknown');
-  map.pl.kh.forEach(x=>tip(x.ll,x.k.online?'var(--green)':'var(--red)',x.city||x.k.host,x.k.online?kTun(x.k):'unreachable'));
+  // entry server: place outward/below so it stays clear of the northern route arc
+  const mePref=meP[0]>=avgKx?['dn','rt','up','lf']:['dn','lf','up','rt'];
+  tip(me.ll,'var(--violet)',me.city||(S.ov.host.name||'this server'),me.city?'this server':'this server · place unknown',mePref,null);
+  map.pl.kh.forEach((x,idx)=>{
+    const p=khPs[idx],k=x.k,rtt=hostRtt(k);
+    const pref=p[0]<=meP[0]?['lf','dn','up','rt']:['rt','dn','up','lf'];
+    const sub=k.online?kTun(k)+(rtt?' · '+rtt.toFixed(0)+' ms':''):'unreachable';
+    tip(x.ll,k.online?'var(--green)':'var(--red)',x.city||k.host,sub,pref,k.host);
+  });
 }
 function startMap(){
   S.mapStarted=true;const c=$('#map');map.g=fitCanvas(c);map.sig='';map.introDone=false;map.t0=performance.now();mapPlaces();
   new ResizeObserver(()=>{if(!c.clientWidth||!c.clientHeight)return;map.g=fitCanvas(c);if(map.pl){buildMap(map.g.w,map.g.h);placeTips(true)}}).observe(c);
-  setTimeout(()=>{S.mapShown=true;document.querySelectorAll('.tip').forEach(t=>t.classList.add('on'))},RM?0:2100);
+  setTimeout(()=>{S.mapShown=true;document.querySelectorAll('.tip').forEach(t=>t.classList.add('on'))},RM?0:1600);
   const draw=(now)=>{
     requestAnimationFrame(draw);
     if(document.hidden||$('#vOverview').hidden||!map.pts||modal())return;
-    const {x,w,h}=map.g;const t=(now-map.t0)/1000;x.clearRect(0,0,w,h);const fdt=Math.min(0.1,(now-(map.last||now))/1000);map.last=now;map.ph=map.ph||{};
-    const kh=map.pl.kh;
-    const intro=RM?1:Math.min(1,t/1.5);const r=map.pitch*0.24;
-    for(const p of map.pts){
-      const f=Math.max(0,Math.min(1,(intro*1.25*map.md-p[5])/(map.md*0.18)));if(f<=0)continue;
-      const kc=p[3]===null?null:p[3]<0?C_IR:(kh[p[3]]&&kh[p[3]].k.online?C_OK:C_BAD);
-      if(kc){x.fillStyle=`rgba(${kc},${(0.92*f).toFixed(3)})`;x.beginPath();x.arc(p[0],p[1],r*1.08,0,6.283);x.fill()}
-      else if(p[2]){x.fillStyle=`rgba(${ink()},${((0.36+0.2*p[4])*f).toFixed(3)})`;x.beginPath();x.arc(p[0],p[1],r,0,6.283);x.fill()}
-      else{x.fillStyle=`rgba(${ink()},${(0.06*f).toFixed(3)})`;x.beginPath();x.arc(p[0],p[1],r*0.75,0,6.283);x.fill()}
+    const {x,w,h}=map.g;const t=(now-map.t0)/1000;x.clearRect(0,0,w,h);
+    const fdt=Math.min(0.1,(now-(map.last||now))/1000);map.last=now;map.ph=map.ph||{};map.uph=map.uph||{};
+    const kh=map.pl.kh,ic=ink(),lt=document.documentElement.dataset.theme==='light';
+    const intro=RM?1:Math.min(1,t/1.35);
+    if(intro>=1&&map.bg){
+      x.drawImage(map.bg,0,0,w,h);
+    }else{
+      x.save();x.globalAlpha=intro;drawGraticule(x,w,h,ic,lt);drawHubAuras(x,w,h,map.pl,lt);x.restore();
+      const r=map.pitch*0.24;
+      for(const p of map.pts){
+        const f=Math.max(0,Math.min(1,(intro*1.25*map.md-p[6])/(map.md*0.18)));if(f<=0)continue;
+        const ef=p[7]*f,coast=p[2],hit=p[3],tint=p[4];
+        const baseA=(coast?(lt?0.52:0.56):(lt?0.18:0.22)+0.16*p[5])*ef;
+        if(hit!==null&&tint>0.06){
+          const rgb=hit<0?C_IR:(kh[hit]&&kh[hit].k.online?C_OK:C_BAD);
+          x.fillStyle=`rgba(${rgb},${Math.min(0.95,(baseA+tint*0.58)*f).toFixed(3)})`;
+          x.beginPath();x.arc(p[0],p[1],r*(coast?1.18:0.95+tint*0.2),0,6.283);x.fill();
+        }else{
+          x.fillStyle=`rgba(${ic},${baseA.toFixed(3)})`;
+          x.beginPath();x.arc(p[0],p[1],r*(coast?1.14:0.86),0,6.283);x.fill();
+        }
+      }
     }
-    const a=projM(map.pl.me.ll,w,h);const ar=RM?1:Math.max(0,Math.min(1,(t-1.1)/1.0));
+    const a=projM(map.pl.me.ll,w,h);
+    const ar=RM?1:Math.max(0,Math.min(1,(t-0.75)/0.85));
+    const easeAr=1-Math.pow(1-ar,3);
+    const comet=(B,head,dir,rgb,tailLen,steps,headR,bright)=>{
+      for(let j=0;j<steps;j++){
+        const s=head-dir*j*(tailLen/steps);if(s<0||s>1)continue;
+        const q=B(s),al=Math.pow(1-j/steps,1.7);
+        x.fillStyle=`rgba(${rgb},${(al*bright).toFixed(3)})`;
+        x.beginPath();x.arc(q[0],q[1],0.55+(headR-0.55)*al,0,6.283);x.fill();
+      }
+      if(head>=0&&head<=1){
+        const q=B(head);
+        const g=x.createRadialGradient(q[0],q[1],0,q[0],q[1],headR*4.2);
+        g.addColorStop(0,`rgba(${rgb},${(bright*0.7).toFixed(3)})`);g.addColorStop(1,`rgba(${rgb},0)`);
+        x.fillStyle=g;x.beginPath();x.arc(q[0],q[1],headR*4.2,0,6.283);x.fill();
+        x.fillStyle=lt?`rgb(${rgb})`:'#ffffff';
+        x.beginPath();x.arc(q[0],q[1],headR*0.72,0,6.283);x.fill();
+      }
+    };
+    const beacon=(pt,rgb,phaseOff,rad)=>{
+      // two staggered radar pulse rings + soft breathing core + crisp pin
+      for(let r2=0;r2<2;r2++){
+        const ph=(t*0.38+phaseOff+r2*0.5)%1;
+        x.strokeStyle=`rgba(${rgb},${((1-ph)*(1-ph)*0.55).toFixed(3)})`;
+        x.lineWidth=1.1;x.beginPath();x.arc(pt[0],pt[1],rad+ph*20,0,6.283);x.stroke();
+      }
+      const br=0.85+0.15*Math.sin(t*2.4+phaseOff*6);
+      const gl=x.createRadialGradient(pt[0],pt[1],0,pt[0],pt[1],rad*4.2);
+      gl.addColorStop(0,`rgba(${rgb},${(0.45*br).toFixed(3)})`);gl.addColorStop(1,`rgba(${rgb},0)`);
+      x.fillStyle=gl;x.beginPath();x.arc(pt[0],pt[1],rad*4.2,0,6.283);x.fill();
+      x.fillStyle=lt?'#ffffff':'#141416';x.beginPath();x.arc(pt[0],pt[1],rad+1.8,0,6.283);x.fill();
+      x.fillStyle=`rgb(${rgb})`;x.beginPath();x.arc(pt[0],pt[1],rad,0,6.283);x.fill();
+      x.fillStyle=lt?'#ffffff':'rgba(255,255,255,.92)';x.beginPath();x.arc(pt[0],pt[1],rad*0.42,0,6.283);x.fill();
+    };
     kh.forEach((pk,i)=>{const k=pk.k;
       const b=projM(pk.ll,w,h);const col=k.online?C_OK:C_BAD;
       const mx=(a[0]+b[0])/2,my=(a[1]+b[1])/2,lx=b[0]-a[0],ly=b[1]-a[1],len=Math.hypot(lx,ly)||1;
-      let nx=-ly/len,ny=lx/len;if(ny>0){nx=-nx;ny=-ny}const qx=mx+nx*len*.14,qy=my+ny*len*.14;
+      let nx=-ly/len,ny=lx/len;if(ny>0){nx=-nx;ny=-ny}
+      const lift=Math.min(h*0.36,Math.max(26,len*0.17));
+      const qx=mx+nx*lift,qy=my+ny*lift;
       const B=(s)=>{const v=1-s;return [v*v*b[0]+2*v*s*qx+s*s*a[0],v*v*b[1]+2*v*s*qy+s*s*a[1]]};
-      const n=Math.floor(len/4);
-      for(let j=0;j<=n*ar;j++){const q=B(j/n);x.fillStyle=`rgba(${ink()},0.28)`;x.beginPath();x.arc(q[0],q[1],0.8,0,6.283);x.fill()}
-      // packets: speed follows the live rate to this host; none when unreachable
-      const rate=mb(hostRate(k));
-      // the phase advances by speed x frame time, so a new live rate changes the pace, never the position
-      if(ar>=1&&k.online&&rate>0.01){const sp=0.05+Math.min(0.3,rate/120);const ph0=map.ph[k.host]=((map.ph[k.host]??i*0.27)+sp*fdt)%1;
-        for(let m=0;m<2;m++){const head=(ph0+m*0.5)%1;for(let j=0;j<26;j++){const s=head-j*0.007;if(s<0)break;const q=B(s);const al=1-j/26;x.fillStyle=`rgba(${col},${(al*0.95).toFixed(3)})`;x.beginPath();x.arc(q[0],q[1],j===0?2.2:0.6+1.2*al,0,6.283);x.fill()}}}
-      const ph=(t*0.5+i*0.3)%1;x.strokeStyle=`rgba(${col},${((1-ph)*0.55).toFixed(3)})`;x.lineWidth=1;x.beginPath();x.arc(b[0],b[1],3+ph*18,0,6.283);x.stroke();
-      x.fillStyle=`rgb(${ink()})`;x.beginPath();x.arc(b[0],b[1],2.6,0,6.283);x.fill();
+      if(easeAr>0){
+        // clip draw progress during intro via subdivided polyline up to easeAr
+        const steps=Math.max(16,Math.floor(len/6));
+        const grad=x.createLinearGradient(b[0],b[1],a[0],a[1]);
+        grad.addColorStop(0,`rgba(${col},${k.online?(lt?0.7:0.65):0.55})`);
+        grad.addColorStop(0.55,`rgba(${k.online?'91,147,255':col},${k.online?(lt?0.45:0.42):0.35})`);
+        grad.addColorStop(1,`rgba(${C_IR},${lt?0.68:0.62})`);
+        const trace=()=>{x.beginPath();const p0=B(0);x.moveTo(p0[0],p0[1]);
+          for(let j=1;j<=steps;j++){const s=j/steps*easeAr;const q=B(s);x.lineTo(q[0],q[1])}};
+        // soft atmospheric glow ribbon
+        x.save();trace();x.strokeStyle=grad;x.globalAlpha=k.online?(lt?0.14:0.16):0.1;x.lineWidth=7;x.lineCap='round';x.stroke();x.restore();
+        // crisp core curve
+        x.save();trace();x.strokeStyle=grad;x.lineWidth=k.online?1.45:1.2;if(!k.online)x.setLineDash([4,5]);x.stroke();x.restore();
+        // subtle drifting energy dashes along live route
+        if(k.online&&!RM){
+          x.save();trace();x.strokeStyle=`rgba(${col},${lt?0.35:0.32})`;x.lineWidth=1.4;
+          x.setLineDash([3,13]);x.lineDashOffset=-(t*22+i*9);x.stroke();x.restore();
+        }
+      }
+      // live bidirectional comets: download (exit -> entry, green), upload (entry -> exit, violet-blue)
+      if(easeAr>=0.98&&k.online&&!RM){
+        const dn=mb(hostRate(k)),up=mb(hostUp(k));
+        const dnSp=0.14+Math.min(0.42,Math.sqrt(dn)*0.08);
+        const ph0=map.ph[k.host]=((map.ph[k.host]??i*0.31)+dnSp*fdt)%1;
+        const nC=dn>5?3:dn>0.2?2:1;
+        for(let m=0;m<nC;m++)comet(B,(ph0+m/nC)%1,1,col,0.16,24,dn>0.1?2.3:1.8,dn>0.02?0.95:0.55);
+        if(up>0.005){
+          const upSp=0.12+Math.min(0.32,Math.sqrt(up)*0.07);
+          const up0=map.uph[k.host]=((map.uph[k.host]??(0.5+i*0.23))+upSp*fdt)%1;
+          comet(B,1-up0,-1,'154,140,255',0.11,16,1.75,0.75);
+        }
+      }
+      beacon(b,col,i*0.33,3.2);
     });
-    const ph=(t*0.5+.5)%1;x.strokeStyle=`rgba(${C_IR},${((1-ph)*0.6).toFixed(3)})`;x.beginPath();x.arc(a[0],a[1],3+ph*22,0,6.283);x.stroke();
-    x.fillStyle=`rgb(${ink()})`;x.beginPath();x.arc(a[0],a[1],3,0,6.283);x.fill();
+    beacon(a,C_IR,0.5,3.6);
   };
   requestAnimationFrame(draw);
 }

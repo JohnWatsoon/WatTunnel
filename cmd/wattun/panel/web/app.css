@@ -249,15 +249,16 @@ span.dm>i{width:var(--s);height:var(--s);border-radius:50%;background:currentCol
 .odo .c span{height:1em}
 .odo .dec{color:var(--dim)}
 
-.mapw{position:relative;margin:0 -6px}
-.mapw canvas{display:block;width:100%;aspect-ratio:1.42/1}
+.mapw{position:relative;margin:0 -6px;overflow:hidden;border-radius:14px}
+.mapw canvas{display:block;width:100%;aspect-ratio:1.55/1}
 /* bento: the map sets the row height; the last card of a stack takes what is left */
 .grid>.stack>.card:last-child{flex:1 1 auto;display:flex;flex-direction:column}
 .grid>.stack>.card:last-child>.gauge{margin:auto 0}.grid>.stack>.card:last-child>.kv.mt14{margin-top:auto}
-.tip{position:absolute;padding:7px 10px 7px 9px;border-radius:12px;background:rgba(30,30,34,.94);font-size:12px;white-space:nowrap;display:flex;align-items:center;gap:8px;pointer-events:none;opacity:0;transition:opacity .6s}
+.tip{position:absolute;padding:6px 11px 6px 9px;border-radius:999px;background:rgba(20,20,24,.78);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:inset 0 0 0 1px rgba(var(--hi),.1),0 8px 24px -6px rgba(0,0,0,.55);font-size:12px;white-space:nowrap;display:flex;align-items:center;gap:7px;pointer-events:none;opacity:0;transition:opacity .5s var(--ease),transform .35s var(--ease)}
 .tip.on{opacity:1}
-.tip b{font-weight:500}
-.tip i{width:7px;height:7px;border-radius:50%}
+.tip b{font-weight:500;letter-spacing:-.01em}
+.tip i{width:7px;height:7px;border-radius:50%;flex:none}
+.tip .lab{font-size:11px;color:var(--mut)}
 .tip.up{transform:translate(-50%,calc(-100% - 14px))}
 .tip.dn{transform:translate(-50%,14px)}
 .tip.lf{transform:translate(calc(-100% - 16px),-50%)}
@@ -946,7 +947,7 @@ td.ta .btn{margin-left:4px;--h:30px}
 }
 .kh-next{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .kh-next .note{margin:0}
-:root[data-theme="light"] .tip{background:rgba(255,255,255,.96);box-shadow:0 0 0 1px var(--line),0 6px 18px -8px rgba(0,0,0,.25)}
+:root[data-theme="light"] .tip{background:rgba(255,255,255,.86);box-shadow:inset 0 0 0 1px rgba(0,0,0,.08),0 8px 22px -8px rgba(0,0,0,.18)}
 /* information never looks like a button: legend chips are flat text above, and a button always has its edge */
 :root[data-theme="light"] .btn.sec,:root[data-theme="light"] .btn.ic{box-shadow:inset 0 0 0 1px var(--line2)}
 :root[data-theme="light"] .btn.sec:hover,:root[data-theme="light"] .btn.ic:hover{box-shadow:inset 0 0 0 1px var(--dot)}
@@ -1271,7 +1272,7 @@ dialog#dlg.nt{width:min(720px,calc(100vw - 32px))}
   .ovg>.stack>.card:first-child>#odo{font-size:64px}
   .ovg>.stack>.card:first-child>.sb{flex:1 1 auto;min-height:120px}
   .ovg>.c-map{grid-column:1/-1;grid-row:1}
-  .ovg>.c-map .mapw canvas{aspect-ratio:auto;height:clamp(200px,30vh,300px)}
+  .ovg>.c-map .mapw canvas{aspect-ratio:auto;height:clamp(240px,34vh,340px)}
   .ovg>.c-kh{grid-column:3/5;grid-row:2}
   .ovg>.c-kh .khgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .ovg>.stack>.card.c-srv:last-child{grid-column:3/5;grid-row:3;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);column-gap:28px;align-content:start}
