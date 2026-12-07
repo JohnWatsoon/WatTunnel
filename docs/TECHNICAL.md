@@ -1585,24 +1585,7 @@ and the engine refused it at start; tests now pin the managers' and the panel's 
 bond still does not start, the new tunnel falls back to the fastest single carrier instead of being deleted. The
 normal wizard continues at port mapping. The token is saved in `/etc/wattun/NAME.auto`.
 
-**Test presets (3.0.2; `fast`/`reverse` since 3.4.3).** Before the test starts the manager asks what to test. *Normal* (Enter) is the test above, without anti-censor
-variants; its worst-case traffic and a rough time are printed before it starts (see "Bandwidth of the test"). *Anti-censor fast* (`f`) adds, for every
-direct pool carrier of the plan, only the two desync modes that clear a permit-list filter in the field (`rst`, `synrst`) against `mci.ir`,
-`irancell.ir` and `cloudflare.com` — 6 extra probes per carrier (about 42 for a full plan; roughly 4-6 minutes, estimate), instead of the full grid's
-~28. The ranked table and Enter-applies-the-winner flow are the same as normal, and the winner's `fake-sni`/`fake-mode` ride into the config through
-the standard apply path. *Anti-censor* (`a`) adds, for every direct pool carrier of the plan (tcp, tls, wss, h2, grpc, ws, h2c): all fake-SNI
-modes (`rst synrst paws seq seqsum sum ttl split hlen0 fakeip ff all auto`) with the first curated SNI, `rst`/`synrst`/`paws` against the other
-curated SNIs and `www.cloudflare.com`, and on the TLS carriers `tls-frag` -1 and 40, the chrome/firefox/safari fingerprints and chrome+ECH when a CDN
-domain is set (about 195 variants for a full plan, 30-60 minutes). *Reverse only* (`r`) probes just the plan's `r=` variants — the `icmp reverse` row
-plus the reverse pool legs, about 8 probes (roughly 1-2 minutes, estimate) — for routes where nothing but reverse passes; direct, CDN and anti-censor
-rows are skipped entirely. Reverse tunnels have no anti-censor variants here: the desync runs on the dialing
-side, which is the exit server for a reverse tunnel. During the test `s` skips the running variant, `g` (anti-censor preset) skips the rest of that carrier's
-anti-censor variants and `q` stops the test; the table then ranks what was measured and the usual choice (Enter, `1`-`N`, `c`, `f`, `q`) follows.
-An anti-censor variant has to beat the plain type by 8 % to rank above it, cannot be joined into a bond, and is written with its `fake-sni`,
-`fake-mode`, `fp`, `ech` and `tls-frag` lines. Unattended runs (`wattun iran --token ... --yes`, `auto-test NAME --yes`) use
-`--test normal|anti|fast|reverse|extended`
-(default normal; *+ Extended* (`x`, 3.6.0) = normal plus the 13 shaped carriers, which no other preset tests); `auto-retest` and auto-heal always run normal. The times in the preset menu are estimates (rows x ~20 s); the traffic figure the
-test prints before it starts is the exact worst case.
+**Test presets (3.0.2; `fast`/`reverse` since 3.4.3; refined in 4.6.0).** Before the test starts the manager asks what to test. *Normal* (Enter) is the test above (direct + reverse, including `udp reverse` since 4.6.0), without `ptcp`/`spray`, shaped carriers or anti-censor variants; its worst-case traffic and a rough time are printed before it starts (see "Bandwidth of the test"). *Anti-censor* (`f`, `--test fast`) tests only the 3 distinct direct wire shapes (`tcp`, `tls`, `wss`) with the two desync modes that clear a permit-list filter in the field (`rst`, `synrst`) against `mci.ir`, `irancell.ir` and `cloudflare.com` — 18 probes total (~1-3 minutes), without re-testing Normal first. *Anti-censor full* (`a`, `--test anti`) tests the full desync, SNI, `tls-frag`, fingerprint and ECH grid on `tcp`, `tls` and `wss` (skipping broken `fakeip` and redundant `auto` modes, ~6-12 minutes), also without re-testing Normal first. *Reverse only* (`r`) probes just the plan's `r=` variants — `icmp reverse`, `udp reverse`, plus the reverse pool legs, about 9 probes (~1-2 minutes) — for routes where nothing but reverse passes; direct, CDN and anti-censor rows are skipped entirely. Reverse tunnels have no anti-censor variants here: the desync runs on the dialing side, which is the exit server for a reverse tunnel. *Extended* (`x`, `--test extended`) tests only `ptcp`, `spray` and the 13 shaped carriers (~2-3 minutes), without re-testing Normal. During the test `s` skips the running variant, `g` (anti-censor preset) skips the rest of that carrier's anti-censor variants and `q` stops the test; the table then ranks what was measured and the usual choice (Enter, `1`-`N`, `c`, `f`, `q`) follows. An anti-censor variant has to beat the plain type by 8 % to rank above it, cannot be joined into a bond, and is written with its `fake-sni`, `fake-mode`, `fp`, `ech` and `tls-frag` lines. Unattended runs (`wattun iran --token ... --yes`, `auto-test NAME --yes`) use `--test normal|anti|fast|reverse|extended` (default normal); `auto-retest` and auto-heal always run normal. The times in the preset menu are estimates; the traffic figure the test prints before it starts is the exact worst case.
 
 **Auto-heal.** After two failed restart cycles on an auto tunnel, `wattun-manager heal` starts a re-test (a normal
 screening run, at most once per 30 minutes). It switches to another working variant only when the current one fails,
@@ -3757,12 +3740,12 @@ through to the binary.
 |---|---|
 | `/etc/wattun/panel.conf` | Port, secret path, title, user, bcrypt password hash, TOTP secret, last used TOTP step, hashed recovery codes, certificate, allowlist, alert thresholds and schedules. Mode 0600. Deliberately not `.yml`: the managers list every `*.yml` as a tunnel. Keys: `port`, `path`, `title`, `user`, `pass`, `totp`, `totp-last`, `recovery`, `cert`, `cert-key`, `cert-kind` (`self`, `owner`, `ca`, `acme`), `acme-name`, `acme-auto` (`off` stops the automatic Let's Encrypt attempt, 4.5.1), `allow` (comma-separated IPs and ranges, empty = anyone), `alert-loss` (%, default 5), `alert-disk` (%, 90), `alert-ram` (%, 90), `speedtest-every` (hours, 0 = off), `backup-every` (hours, 0 = off), `backup-keep` (7). Edit by hand only with the panel stopped. |
 | `/etc/wattun/.panel.crt`, `.panel.key` | Self-signed ECDSA P-256 certificate, 10 years, SAN = the server's IPs. The other tiers write `.panel-owner.*`, `.panel-ca.*` (leaf) and `.panel-acme.*`; the private CA itself is `.panel-ca.crt` / `.panel-ca.key`. |
-| `/var/lib/wattun/panel/outages.jsonl` | Closed watchdog outages, kept 90 days. |
+| `/var/lib/wattun/panel/outages.jsonl` | Closed watchdog outages, pruned on disk and in memory to 90 days / 5000 entries / 1 MB (startup, growth, daily; 4.6.0). |
 | `/var/lib/wattun/panel/sessions` | Signed-in browsers: sha256 of the cookie (never the cookie), user, IP, browser, created and last seen. A panel restart (an update) keeps everyone signed in. |
-| `/var/lib/wattun/panel/jobs/ID.json`, `.log`, `.rc` | Long actions (new tunnel, delete, update, backup, restore, speed test, ACME). |
-| `/var/lib/wattun/panel/audit.jsonl` | Every change made in the panel: time, user, IP, action, target, result. Rotated at 5 MB. |
-| `/var/lib/wattun/panel/traffic.jsonl` | Hourly bytes per tunnel (`traffic.jsonl.cur` holds the open hour), kept 400 days. |
-| `/var/lib/wattun/panel/speedtests.jsonl`, `alerts.jsonl`, `schedule.json` | Speed test results, cleared alerts, the scheduler's last runs. |
+| `/var/lib/wattun/panel/jobs/ID.json`, `.log`, `.rc` | Long actions (new tunnel, delete, update, backup, restore, speed test, ACME). Pruned at runtime and daily to 60 finished jobs, skipping active runs (4.6.0). |
+| `/var/lib/wattun/panel/audit.jsonl` | Every change made in the panel: time, user, IP, action, target, result. Rotated at 2 MB (+ `.1` = 4 MB max, 4.6.0). |
+| `/var/lib/wattun/panel/traffic.jsonl` | Hourly bytes per tunnel (`traffic.jsonl.cur` holds the open hour), pruned daily to 400 days. |
+| `/var/lib/wattun/panel/speedtests.jsonl`, `alerts.jsonl`, `schedule.json` | Speed test results and cleared alerts (capped at 1 MB / newest 500 lines on write, startup, and daily; 4.6.0), plus the scheduler's last runs. |
 | `/var/lib/wattun/panel/backups/` | `manual-*.tar.gz` and `auto-*.tar.gz` (the scheduled ones, only `backup-keep` of them kept). |
 | `wattun-panel.service` | Runs `wattun -panel /etc/wattun/panel.conf`, `Restart=always`. |
 
@@ -3825,13 +3808,7 @@ up at once; a pair that does not load leaves the old one in place):
   heatmap for the last 24 hours with uptime %, outages, longest and ongoing outage, a speed test card (the last 7
   runs of one entry tunnel as a dot matrix, the latest result, Run test), this server (load, RAM, disk, clock,
   uptime), throughput history (see below), the exit cards, tunnels table. The first row fits one screen.
-- **Map.** The binary looks up where this server and each exit host are (`ipwho.is`, then `ipapi.co` when that
-  fails) through the update proxy, 20 s after start and then every 2 minutes for addresses it does not know yet;
-  answers are cached in `/var/lib/wattun/panel/geo.json` and a failed lookup is retried after an hour. Private and
-  loopback addresses are never sent. **This sends the public IPs of your servers to that service.** The map then
-  fits its view around the real points, so a US the exit server zooms the map out and a server outside Iran is drawn where it
-  is; a host with no answer falls back to the entry server (this server) or a spot near Europe (the exit server). The land outline is a
-  coarse hand-drawn dot grid.
+- **Map.** The binary looks up where this server and each exit host are by racing `ipwho.is` and `ipapi.co` in parallel (6 s timeout, 4.6.0) through the update proxy immediately on boot, on pairing discovery, and on panel visit for any unplaced public IP; answers are cached in `/var/lib/wattun/panel/geo.json`, failed lookups retry after 30 s, and updates push live over SSE. Private and loopback addresses are never sent. **This sends the public IPs of your servers to that service.** The map fits its view around the real points, renders coastline-highlighted halftone cartography cached on an offscreen canvas with a 15°/30° graticule, 3-layer luminous gradient arcs, bidirectional download/upload comets, radar beacons, and frosted-glass pill labels with live RTT (4.6.0); a host with no answer falls back to the entry server (this server) or a spot near Europe (the exit server).
 - **Tunnels**: a tile per tunnel with the route, live rate and a 3-minute sparkline, latency, loss, users, the
   24-hour watchdog strip, public ports and quota meters. Start, restart or stop all from the top strip. A tile
   opens the drawer: live numbers, `/stats/history` (5 minutes of real download and upload, latency dashed), per-port
@@ -3857,7 +3834,7 @@ up at once; a pair that does not load leaves the old one in place):
   audit log.
 - **Settings**: password, 2FA, signed-in browsers, title, secret path, port, allowlist, certificate, alert
   thresholds and schedules, and for this browser only: Persian (Jalali) calendar for dates and browser
-  notifications. The panel is dark only.
+  notifications. The panel supports dark and light themes (sidebar sun/moon toggle; follows the system theme by default).
 
 Live numbers come from each tunnel's `/stats` once a second while a page is open (every 5 s with none, which
 still feeds the watchdog and the traffic totals) and reach the page as server-sent events. Unit states come from
@@ -4096,7 +4073,11 @@ A restart cuts every connection. WatTunnel avoids restarts on a live system.
 
 - **Pre-shared key.** Both ends hold the same secret. It is never sent.
 - **Per session keys.** Each client session picks a random 8-byte id. The packet key is SHA-256 over a fixed module
-  prefix, the secret and that id. Packet = `session id | packet number | ChaCha20-Poly1305(frames)`. The nonce is
+  prefix, the secret and that id. Packet = `session id | packet number | AEAD(frames)`, using ChaCha20-Poly1305 by
+  default — or, since 4.6.0, hardware-accelerated **AES-128-GCM** negotiated automatically inside the handshake packet
+  via the ignorable frame `frCipher` (`0x12`) when both peers run on CPUs with AES-NI + PCLMULQDQ (x86_64) or AES +
+  PMULL (ARM64) (domain-separated key derivation `sessionAESEx`, identical 12-byte nonce, 16-byte tag and 8-byte AAD;
+  older peers and CPUs without hardware AES fall back cleanly to ChaCha20-Poly1305). The nonce is
   the packet number and is never reused: server numbers start at a time-based value with a direction bit set.
   Since 3.0.0 the first 16 bytes are masked on the wire (see "Traffic shape"). That "never reused" guarantee
   assumes the server clock never goes backwards across restarts; if it does, the client now resets its replay
@@ -4175,6 +4156,7 @@ tunnel, ships in `dist/` as `wattun-wprobe-<os>-<arch>`, and needs Linux + CAP_N
 Update **both** servers for every release, unless an entry says otherwise. Versions 2.4.9 to 2.4.16 were steps
 toward one fix for CDN tunnels that got slower over time. If you are on any of them, go straight to 2.4.17 or later.
 
+- **4.6.0: hardware AES-128-GCM & core perf overhaul, balanced-bond sustained-load fix, zero-restart remote port hot-reload, focused carrier presets, web panel redesign & bounded storage.** Update both servers for hardware AES-128-GCM negotiation, the balanced-bond fix, and zero-restart exit port hot-reload; wire-compatible with older peers (`frCipher` `0x12` is ignorable, so older peers stay on ChaCha20-Poly1305). (1) **Engine performance & crypto:** automatic AES-128-GCM negotiation on AES-NI/ARMv8-AES CPUs (`frCipher`, zero extra RTT), zero-copy `Session.build` and `Stream.WriteTo`, refcounted 64 KB receive slabs, L2-sized 256 KB pump batching, 16 KB bitset replay window, 4 KB/64 KB two-tier stream chunk pooling, BBR/`TCP_NODELAY`/`TCP_NOTSENT_LOWAT` and 8 MiB/stream windows on `h2`/`h2c`/`grpc`, and ChaCha8 WS masking (-98% to -99.5% carrier allocations/64 KB in loopback benchmarks). (2) **Balanced bond fix:** fixed six sustained-load collapse causes (`PROBE_RTT` `drainFloor` deadlock and `bwRing` wipe on mixed-MTU bonds, packet-unit SWRR + `bulkHeld` spillover pause, 30 s two-bucket `minRTT` + `qmin` guard, interactive leg selection parity, and `PathSpurious.OnSpurious` for late spurious TCP stalls). (3) **Zero-restart port sync:** ports-only `tunnel.edit` hot-reloads atomically across sibling auto configs without restarting or refusing self-paired tunnels; `wattun ports` syncs allowed ports on paired tunnels; web panel adds amber refused-port chips and one-click **Allow on exit server** (`POST /api/tunnels/NAME/allow-ports`). (4) **Carrier-test presets:** added `udp reverse` to reverse plans, kept `ptcp`/`spray` in *Extended* only, focused *Anti-censor* / *Anti-censor full* on `tcp`/`tls`/`wss` without re-running *Normal* (`MGR_VERSION` `2026120602`). (5) **Web panel:** instant SSE sync (`ov_seq`), parallel geo lookups, on-visit update checks, flicker-free in-place live DOM updates, redesigned two-band halftone Throughput dot graph with scrub cursor, smooth monotone-spline Speed tests chart, coastline-highlighted Routes atlas & 3D Login dot globe, themed Exit server *Update status* & *Audit* bento modals, and automatic startup/daily storage housekeeping across all panel logs, history files, and job records. (6) **CI/Release:** 6-shard parallel `./wat/` test suite in GitHub Actions (~14 min → ~3–4 min). Details: `docs/release-notes/v4.6.0.md`.
 - **4.0.0: auto-link, the web panel, carrier-test control.** Update both ends for auto-link; the rest works in any order. 3.5.x and 3.6.x were never tagged, so everything this document marks 3.5.0, 3.6.0 or 3.6.1 (Scepter pairing, the web panel, the pairing token) first ships in 4.0.0. (1) A tunnel whose token has no field 10 (every tunnel made before 3.5) pairs as `pair=full` from its PSK, so updating both servers links the exit server with no token to paste; the first entry server's claim binds it, `pairing: false` opts out. See "Auto-link: old tunnels pair by themselves (4.0.0)". (2) The web panel (`wattun panel on`, since 3.6.0) gains Skip and End test on the carrier test, shows the chosen preset and the carrier being tested, and runs the reverse-only preset it was given. (3) the entry server's `.pairing.claims` is append-only, and a refused hello says another entry server manages that exit server. (4) The installer's upgrade card from before 3.6.0 says "update the other end" instead of "paste the token".
 - **3.4.2: `wattun` opens the bash manager again.** Manager only; the wire format is unchanged. In 3.4.1 the Go manager's New tunnel → auto on the exit server read `/dev/urandom` to its end and the kernel killed it for memory (no token, nothing written), and on the entry server it refused auto tokens. The Go manager is back to an opt-in preview (`WAT_GO_MGR=1 wattun`) with the key bug fixed, menu rows showing their number, and 256 colours over SSH. Details: `docs/release-notes/v3.4.2.md`.
 - **3.4.1: the `wattun` command opens the Go manager.** Manager only on the engine side: the wire format is unchanged, so updating one end is fine. `wattun` with no flags now runs the manager built into the binary instead of handing over to the bash `wattun-manager`; `WAT_BASH_MGR=1 wattun` opens the bash one. Details: `docs/release-notes/v3.4.1.md`.

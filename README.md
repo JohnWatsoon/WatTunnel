@@ -6,7 +6,7 @@
 
 **Encrypted port forwarding from an entry server to an exit server that keeps working when the network is filtered, even when only ping gets through.**
 
-[![Release](https://img.shields.io/badge/release-v4.5.6-blue?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel/releases)
+[![Release](https://img.shields.io/badge/release-v4.6.0-blue?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go)](go.mod)
 ![Platform](https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-lightgrey?style=flat-square)
@@ -87,7 +87,7 @@ Done. Users connect to the entry server's IP, and the exit server forwards only 
 
 > **Important (avoid the entry IP filtering):** WatTunnel encrypts only **the entry server ↔ the exit server**. Your panel inbound on the exit server (the config you give end users) **must also be encrypted** — use **VLESS+Reality**, **VLESS+WS+TLS**, **VLESS Encryption (PQ)**, or **Shadowsocks 2022**. Plain `VLESS + TCP header` is unencrypted between the user and your entry server, so Iranian ISP DPI detects and blocks the entry IP.
 
-**Auto uses data.** The manager prints the worst case before it starts: up to 1184 MB for a normal test, and far less on a filtered route (the *+ Extended* test preset adds the 13 shaped carriers, up to 416 MB more). On a traffic-billed server, pick a type yourself:
+**Auto uses data.** The manager prints the worst case before it starts: up to 1184 MB for a normal test, and far less on a filtered route (the *Extended* preset tests `ptcp`, `spray`, and the 13 shaped carriers on their own; *Anti-censor* focuses on `tcp`, `tls`, and `wss` desync variants without re-testing *Normal*). On a traffic-billed server, pick a type yourself:
 
 | Your route | Use |
 |---|---|
@@ -216,6 +216,15 @@ the bottom of the sidebar; until you pick one it follows the system), and on a d
 beside the sidebar: live numbers and ports on the left, actions and settings on the right. The Overview throughput
 chart and its "moved" and "peak" numbers come from the server's own history (the last hour, 6 hours or 24 hours, kept
 across restarts), not from the time the page has been open.
+
+**4.6.0** upgrades the panel visuals and live behavior: live polls patch Watchdog, the map, Tunnels tiles and Exit
+server cards in place without replaying load animations; newly paired exit servers, parallel VPS geo lookups and
+release checks sync live over SSE with no refresh; the Overview Throughput chart is a two-band halftone dot matrix
+with a smooth scrub cursor, the Traffic Speed tests chart uses smooth monotone curves with interactive tunnel filtering
+and hover tooltips, the Routes map and Login screen feature coastline-highlighted halftone cartography and a 3D dot
+globe, Exit server *Update status* and *Audit* open as structured cards instead of raw JSON, refused ports have a
+one-click **Allow on exit server** button that hot-reloads ports with zero restart, and all panel logs, history files
+and job records are automatically capped and pruned daily so disk usage stays bounded.
 Details: [TECHNICAL.md](docs/TECHNICAL.md#web-panel-360).
 
 ## What it does
@@ -312,7 +321,7 @@ and about +5 % on `udp` or `icmp` with `mtu: 1400`.
 
 ## Security
 
-- **Encryption:** ChaCha20-Poly1305 with an X25519 exchange on every session, so recorded traffic stays unreadable if a key
+- **Encryption:** ChaCha20-Poly1305 (or hardware-accelerated AES-128-GCM negotiated automatically since 4.6.0 when both CPUs have AES-NI / ARMv8 AES, falling back to ChaCha20-Poly1305 with older peers) with an X25519 exchange on every session, so recorded traffic stays unreadable if a key
   file leaks later.
 - **Only the entry server ↔ the exit server leg is protected.** Between your users and the entry server, run an end-to-end encrypted protocol such as
   VLESS+Reality, TLS or WireGuard inside the tunnel.
