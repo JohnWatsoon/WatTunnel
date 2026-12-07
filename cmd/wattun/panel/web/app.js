@@ -638,44 +638,109 @@ async function loadThroughput(){
 document.querySelectorAll('#tpR .och').forEach(b=>b.addEventListener('click',()=>{
   document.querySelectorAll('#tpR .och').forEach(x=>x.classList.toggle('on',x===b));S.tp.h=+b.dataset.h;loadThroughput()}));
 function chart(){
-  const svg=$('#tsvg'),box=svg.parentNode;const L=40,T=14,B=26;const W=Math.max(320,box.clientWidth||640),H=Math.max(180,box.clientHeight||200); // 1 unit = 1 px: the dots stay round
+  const svg=$('#tsvg'),box=svg.parentNode;$('#tt').hidden=true;
+  const L=44,R=14,T=28,B=24,gap=18,uH=32;
+  const W=Math.max(320,box.clientWidth||640),H=Math.max(244,box.clientHeight||244); // 1 unit = 1 px: the dots stay round
   svg.setAttribute('viewBox','0 0 '+W+' '+H);const d=S.tp.pts;const n=d.length;const h=S.tp.h;
   const now=Date.now()/1000,from=now-h*3600;
   const foot=(a,p,l)=>{$('#fAvg').textContent=a;$('#fPeak').textContent=p;$('#fLow').textContent=l;$('#fMoved').textContent=fmtBytes(S.tp.md+S.tp.mu)};
   if(!n){svg.innerHTML=`<text x="${W/2}" y="${H/2}" text-anchor="middle">No traffic recorded in the last ${h} h yet.</text>`;foot('–','–','–');return}
-  const vals=d.map(p=>mb(p[1])),ups=d.map(p=>mb(p[2]||0));const top=Math.max(1,Math.ceil(Math.max(...vals.map((v,i)=>v+ups[i]))/5)*5);
-  const X=t=>L+Math.max(0,Math.min(1,(t-from)/(h*3600)))*(W-L-4),Y=v=>T+(1-v/top)*(H-T-B);
-  // a dot field, one column every 8 px: download in the ink colour, upload stacked on top of it in blue, so a
-  // column's height is everything the tunnels moved at that moment and the blue part is what users sent
-  const CW=8,RH=7,y0=Y(0),x0=L+4;
-  let s=`<defs><pattern id="dg" x="${x0-CW/2}" y="${(y0-RH/2).toFixed(1)}" width="${CW}" height="${RH}" patternUnits="userSpaceOnUse"><circle cx="${CW/2}" cy="${RH/2}" r="1" class="dgrid"/></pattern></defs>`;
-  s+=`<rect x="${x0-CW/2}" y="${T}" width="${W-x0}" height="${(y0-T+RH/2).toFixed(1)}" fill="url(#dg)"/>`;
-  for(let k=0;k<=4;k+=2){const v=top*k/4;s+=`<text x="0" y="${(Y(v)+3.5).toFixed(1)}">${v.toFixed(v<10?1:0)}</text>`}
-  // the highest point inside a column, else the line between its neighbours; a gap longer than two buckets is
-  // time the panel was off and stays dark
+  const niceTop=m=>{if(m<=0)return 1;const p=Math.pow(10,Math.floor(Math.log10(m))),f=m/p;return (f<=1?1:f<=1.5?1.5:f<=2?2:f<=3?3:f<=5?5:f<=7.5?7.5:10)*p};
+  const vals=d.map(p=>mb(p[1])),ups=d.map(p=>mb(p[2]||0));
+  const peakD=Math.max(...vals),peakU=Math.max(...ups),top=niceTop(Math.max(0.5,peakD)),topUp=niceTop(Math.max(0.1,peakU));
+  const x0=L+4,xMax=W-R,u0=H-B,uTop=u0-uH,y0=uTop-gap,yTop=T;
+  const X=t=>x0+Math.max(0,Math.min(1,(t-from)/(h*3600)))*(xMax-x0);
+  const Y=v=>y0-(Math.max(0,v)/top)*(y0-yTop),YU=v=>u0-(Math.max(0,v)/topUp)*uH;
+  // Two synchronized halftone dot bands: download on top (tapered dot radius and opacity from crest to base,
+  // with an electric-blue spotlight trailing the active cursor), compact upload strip below on its own scale.
+  const CW=7,RH=6,uRH=5,maxRD=Math.max(1,Math.floor((y0-yTop)/RH)),maxRU=Math.max(1,Math.floor(uH/uRH));
+  const fmtTick=v=>v===0?'0':v>=10?v.toFixed(0):v>=1?(v%1?v.toFixed(1):v.toFixed(0)):v.toFixed(2);
+  let s=`<defs><pattern id="dg" x="${(x0-CW/2).toFixed(1)}" y="${(y0-RH/2).toFixed(1)}" width="${CW}" height="${RH}" patternUnits="userSpaceOnUse"><circle cx="${CW/2}" cy="${RH/2}" r=".85" class="dgrid"/></pattern></defs>`;
+  s+=`<rect x="${(x0-CW/2).toFixed(1)}" y="${yTop}" width="${Math.max(0,xMax-x0+CW).toFixed(1)}" height="${(y0-yTop+RH/2).toFixed(1)}" fill="url(#dg)"/>`;
+  for(let k=0;k<=2;k++){const v=top*k/2,yy=Y(v);
+    if(k>0)s+=`<line x1="${L}" x2="${xMax}" y1="${yy.toFixed(1)}" y2="${yy.toFixed(1)}" class="tp-guide"/>`;
+    s+=`<text x="0" y="${(yy+3.5).toFixed(1)}">${fmtTick(v)}</text>`}
+  s+=`<line x1="${L}" x2="${xMax}" y1="${u0.toFixed(1)}" y2="${u0.toFixed(1)}" class="tp-guide"/>`;
+  s+=`<text x="0" y="${(uTop+uH/2+3).toFixed(1)}" class="tp-ulab">UP</text>`;
+  s+=`<text x="${xMax}" y="${(uTop-2).toFixed(1)}" text-anchor="end" class="tp-upeak">↑ peak ${peakU.toFixed(peakU<10?1:0)} MB/s</text>`;
+  // the highest point inside a column, else linear interpolation between neighbours; a gap longer than two buckets stays dark
   const at=(x,arr)=>{let v=-1;d.forEach((p,i)=>{const px=X(p[0]);if(px>=x-CW/2&&px<x+CW/2)v=Math.max(v,arr[i])});
     if(v<0){const j=d.findIndex(p=>X(p[0])>=x);if(j>0&&d[j][0]-d[j-1][0]<=2*S.tp.step){const a=X(d[j-1][0]),b=X(d[j][0]);v=arr[j-1]+(arr[j]-arr[j-1])*(b>a?(x-a)/(b-a):0)}}return v};
-  const intro=S.tpIntro!==h&&!RM;S.tpIntro=h;let ci=0;const cols=[];
-  for(let x=x0;x<=W-4;x+=CW,ci++){
+  const nearT=x=>{let bt=from+(x-x0)/Math.max(1,xMax-x0)*h*3600,bd=CW*1.2;
+    for(let i=0;i<n;i++){const dd=Math.abs(X(d[i][0])-x);if(dd<bd){bd=dd;bt=d[i][0]}}return bt};
+  const intro=S.tpIntro!==h&&!RM;S.tpIntro=h;const cols=[];let dMarkup='',uMarkup='';
+  for(let x=x0;x<=xMax+0.5;x+=CW){
     const vd=at(x,vals),vu=Math.max(0,at(x,ups));if(vd<0&&vu<=0)continue;
-    const kd=Math.max(vd>0?1:0,Math.round((y0-Y(Math.max(0,vd)))/RH)),kt=Math.max(kd,Math.round((y0-Y(Math.max(0,vd)+vu))/RH));
-    let g=`<g class="col" data-x="${x}"${intro?` style="animation-delay:${(ci*6)}ms"`:''}>`;
-    for(let i=0;i<=kd;i++)g+=`<circle cx="${x}" cy="${(y0-i*RH).toFixed(1)}" r="1.8" fill="var(--fg)" opacity="${(.14+.86*i/Math.max(1,kd)).toFixed(2)}"/>`;
-    for(let i=kd+1;i<=kt;i++)g+=`<circle cx="${x}" cy="${(y0-i*RH).toFixed(1)}" r="1.8" fill="var(--blue)" opacity=".9"/>`;
-    s+=g+'</g>';cols.push(x);
+    const vdc=Math.max(0,vd);
+    const kd=vdc>0?Math.max(0,Math.min(maxRD,Math.round((y0-Y(vdc))/RH))):0;
+    const ku=vu>0?Math.max(0,Math.min(maxRU,Math.round((u0-YU(vu))/uRH))):0;
+    const xr=Number(x.toFixed(1)),cyD=Number((y0-kd*RH).toFixed(1)),cyU=Number((u0-ku*uRH).toFixed(1));
+    let dg=`<g class="col" data-i="${cols.length}">`;
+    for(let i=0;i<=kd;i++){const f=kd>0?i/kd:1;const r=(0.82+1.50*Math.pow(f,0.58)).toFixed(2),op=(0.14+0.86*Math.pow(f,0.78)).toFixed(2);
+      dg+=`<circle cx="${xr}" cy="${(y0-i*RH).toFixed(1)}" r="${r}" fill="currentColor" fill-opacity="${op}"/>`}
+    dMarkup+=dg+'</g>';
+    let ug=`<g class="ucol" data-i="${cols.length}">`;
+    for(let i=0;i<=ku;i++){const f=ku>0?i/ku:1;const r=(0.70+1.05*Math.pow(f,0.62)).toFixed(2),op=(0.18+0.78*Math.pow(f,0.85)).toFixed(2);
+      ug+=`<circle cx="${xr}" cy="${(u0-i*uRH).toFixed(1)}" r="${r}" fill="currentColor" fill-opacity="${op}"/>`}
+    uMarkup+=ug+'</g>';
+    cols.push({x:xr,t:nearT(x),vd:vdc,vu,cyD,cyU});
   }
-  const avg=vals.reduce((a,b)=>a+b,0)/n,lx=X(d[n-1][0]),ly=Y(vals[n-1]);
-  s+=`<line x1="${L}" x2="${W}" y1="${Y(avg).toFixed(1)}" y2="${Y(avg).toFixed(1)}" class="ref"/><text x="${L}" y="${(Y(avg)-6).toFixed(1)}" class="rl">avg ${avg.toFixed(1)} MB/s</text>`;
-  s+=`<line x1="${lx}" x2="${lx}" y1="${T+16}" y2="${y0}" class="now"/><text x="${lx}" y="${T+8}" text-anchor="${lx>W-80?'end':'middle'}" class="hv">${vals[n-1].toFixed(1)} MB/s</text>`;
-  s+=`<circle r="5" class="fgdot" cx="${lx}" cy="${ly}"/>`;
-  s+=`<text x="${L}" y="${H-6}">${h} h ago</text><text x="${W}" y="${H-6}" text-anchor="end">now</text>`;
-  svg.innerHTML=s;svg.classList.toggle('intro',intro);
-  foot(avg.toFixed(1)+' MB/s',Math.max(...vals).toFixed(1)+' MB/s',Math.min(...vals).toFixed(1)+' MB/s');
-  svg.onpointermove=(e)=>{const b=svg.getBoundingClientRect();const px=(e.clientX-b.left)/b.width*W;let i=0,bd=1e9;d.forEach((p,k)=>{const dd=Math.abs(X(p[0])-px);if(dd<bd){bd=dd;i=k}});
-    const tt=$('#tt');tt.hidden=false;tt.style.left=(X(d[i][0])/W*100)+'%';tt.textContent=hhmm(d[i][0])+' · ↓ '+vals[i].toFixed(1)+' · ↑ '+ups[i].toFixed(1)+' MB/s';
-    // the columns near the pointer swell and the rest fade back, a wave that follows it
-    svg.classList.add('hot');svg.querySelectorAll('g.col').forEach(g=>g.style.setProperty('--k',Math.max(0,1-Math.abs(+g.dataset.x-px)/(CW*5)).toFixed(2)))};
-  svg.onpointerleave=()=>{$('#tt').hidden=true;svg.classList.remove('hot')};
+  const avg=vals.reduce((a,b)=>a+b,0)/n;const ay=Y(avg);
+  s+=`<line x1="${L}" x2="${xMax}" y1="${ay.toFixed(1)}" y2="${ay.toFixed(1)}" class="ref"/>`;
+  s+=dMarkup+uMarkup;
+  s+=`<text x="${xMax-10}" y="${Math.max(yTop+10,ay-6).toFixed(1)}" text-anchor="end" class="rl">avg ${avg.toFixed(1)} MB/s</text>`;
+  // bottom clock axis with subtle tick marks
+  const ticks=4;
+  for(let k=0;k<=ticks;k++){const tx=x0+(xMax-x0)*k/ticks;const lab=k===0?h+' h ago':k===ticks?'now':hhmm(from+h*3600*k/ticks);
+    const anc=k===0?'start':k===ticks?'end':'middle';
+    s+=`<line x1="${tx.toFixed(1)}" x2="${tx.toFixed(1)}" y1="${u0+4}" y2="${u0+8}" class="tp-tick"/>`;
+    s+=`<text x="${tx.toFixed(1)}" y="${H-3}" text-anchor="${anc}">${lab}</text>`}
+  if(cols.length){
+    s+=`<g class="tp-cur"><line class="tp-line" x1="0" x2="0" y1="${yTop-8}" y2="${u0+4}"/>`+
+      `<g class="tp-bd"><circle class="tp-halo" cx="0" cy="0" r="6.5"/><circle class="fgdot" cx="0" cy="0" r="3.4"/></g>`+
+      `<g class="tp-bu"><circle class="fgdot" cx="0" cy="0" r="2.3"/></g>`+
+      `<text class="hv tp-rd" x="-10" y="${yTop-12}" text-anchor="end"><tspan class="rd-d"></tspan><tspan class="rd-s"> · </tspan><tspan class="rd-u"></tspan><tspan class="rd-t"></tspan></text></g>`;
+  }
+  svg.innerHTML=s;svg.classList.toggle('intro',intro);svg.classList.remove('hot');
+  foot(avg.toFixed(1)+' MB/s',peakD.toFixed(1)+' MB/s',Math.min(...vals).toFixed(1)+' MB/s');
+  const dEls=[...svg.querySelectorAll('g.col')],uEls=[...svg.querySelectorAll('g.ucol')];
+  if(intro){dEls.forEach((g,k)=>{g.style.animationDelay=(k*4)+'ms'});uEls.forEach((g,k)=>{g.style.animationDelay=(k*4)+'ms'})}
+  if(!cols.length){svg.onpointermove=null;svg.onpointerleave=null;return}
+  const cur=svg.querySelector('.tp-cur'),bd=svg.querySelector('.tp-bd'),bu=svg.querySelector('.tp-bu'),rd=svg.querySelector('.tp-rd');
+  const rdD=rd.querySelector('.rd-d'),rdU=rd.querySelector('.rd-u'),rdT=rd.querySelector('.rd-t');
+  const TRAIL=16,flipX=x0+(xMax-x0)*0.56;let lastIdx=-1,lastHot=null;
+  const paintCursor=(idx,hot)=>{
+    if(idx===lastIdx&&hot===lastHot)return;
+    lastIdx=idx;lastHot=hot;
+    const c=cols[idx];
+    cur.style.transform=`translateX(${c.x}px)`;
+    bd.style.transform=`translateY(${c.cyD}px)`;
+    bu.style.transform=`translateY(${c.cyU}px)`;
+    const left=c.x>flipX;
+    rd.setAttribute('x',left?'-10':'10');rd.setAttribute('text-anchor',left?'end':'start');
+    rdD.textContent=c.vd.toFixed(1)+' MB/s';
+    rdU.textContent='↑ '+c.vu.toFixed(1);
+    rdT.textContent=hot?' · '+hhmm(c.t):' · now';
+    svg.classList.toggle('hot',hot);
+    for(let k=0;k<cols.length;k++){
+      const dist=idx-k,dg=dEls[k],ug=uEls[k];
+      if(dist<0){dg.style.color='';dg.style.opacity='0.24';ug.style.opacity='0.2'}
+      else if(dist<=TRAIL){
+        const b=Math.pow(1-dist/TRAIL,1.15),pct=Math.round(b*100);
+        dg.style.color=pct>2?`color-mix(in srgb,var(--blue) ${pct}%,var(--fg))`:'';
+        dg.style.opacity='1';ug.style.opacity=(0.68+0.32*b).toFixed(2);
+      }else{dg.style.color='';dg.style.opacity=hot?'0.84':'0.94';ug.style.opacity=hot?'0.64':'0.76'}
+    }
+  };
+  const restIdx=cols.length-1;
+  paintCursor(restIdx,false);
+  const pickAt=e=>{const b=svg.getBoundingClientRect();const px=(e.clientX-b.left)/b.width*W;
+    let best=0,md=1e9;for(let k=0;k<cols.length;k++){const dd=Math.abs(cols[k].x-px);if(dd<md){md=dd;best=k}}
+    S.tpHoverT=cols[best].t;paintCursor(best,true)};
+  if(S.tpHoverT!=null&&svg.matches(':hover')){let best=restIdx,md=1e9;cols.forEach((c,k)=>{const dd=Math.abs(c.t-S.tpHoverT);if(dd<md){md=dd;best=k}});paintCursor(best,true)}
+  svg.onpointermove=pickAt;
+  svg.onpointerdown=pickAt;
+  svg.onpointerleave=()=>{S.tpHoverT=null;paintCursor(restIdx,false)};
 }
 
 // drawn in real pixels, so it redraws when its box changes size (and once the page holding it is shown)
