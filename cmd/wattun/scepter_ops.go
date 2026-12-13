@@ -183,7 +183,8 @@ func newFileScepterOps(conf, self string, known func(string) bool, logf func(str
 			return exec.Command("systemctl", "is-active", "--quiet", "wattun@"+name).Run() == nil
 		},
 	}
-	o.sweepOrphanProbes() // an engine restart forgets its timers: probes from the previous life must not linger
+	o.sweepOrphanProbes()  // an engine restart forgets its timers: probes from the previous life must not linger
+	o.sweepOrphanHelpers() // 4.6.3: clean up auto helpers/state files orphaned by pre-4.6.3 deletes on update/restart
 	return o
 }
 
@@ -1296,6 +1297,83 @@ func (o *fileScepterOps) sweepOrphanProbes() {
 		o.removeFiles(name)
 		o.logf("scepter ops: swept orphaned probe %s (left by a previous engine run)", name)
 	}
+}
+
+// sweepOrphanHelpers stops, disables, and removes auto-tunnel helpers (NAME-e-* and NAME-r) and stale state
+// files left behind by pre-4.6.3 deletes whose parent tunnel is already gone. Never touches o.self or any
+// standalone tunnel whose own key-file exists (4.6.3).
+func (o *fileScepterOps) sweepOrphanHelpers() {
+	dropHelper := func(h, reason string) {
+		if h == "" || h == o.self {
+			return
+		}
+		_ = o.unit(h, "stop")
+		_ = o.waitActive(h, false)
+		o.disableUnit(h)
+		for _, ext := range []string{"autoext", "iranip", "yml", "autoext.bak", "iranip.bak", "yml.bak"} {
+			_ = os.Remove(o.path(h, ext))
+		}
+		o.cleanStateFiles(h)
+		o.logf("scepter ops: swept orphaned helper %s (%s)", h, reason)
+	}
+	// 1. Shaped helpers marked by .autoext whose parent .yml is gone
+	exts, _ := filepath.Glob(filepath.Join(o.conf, "*-e-*.autoext"))
+	for _, f := range exts {
+		h := strings.TrimSuffix(filepath.Base(f), ".autoext")
+		if b, err := os.ReadFile(f); err == nil {
+			p := strings.TrimSpace(string(b))
+			if p != "" && !o.exists(p) {
+				dropHelper(h, "parent "+p+" gone")
+			}
+		}
+	}
+	// 2. Orphaned NAME-r reverse companions or NAME-e-* helpers missing .autoext: only sweep when the parent
+	// .yml is gone AND the helper's key-file points to that missing parent's .key (never touches standalone tunnels).
+	for _, pat := range []string{"*-r.yml", "*-e-*.yml"} {
+		ymls, _ := filepath.Glob(filepath.Join(o.conf, pat))
+		for _, f := range ymls {
+			h := strings.TrimSuffix(filepath.Base(f), ".yml")
+			if h == o.self {
+				continue
+			}
+			var base string
+			if strings.HasSuffix(h, "-r") {
+				base = strings.TrimSuffix(h, "-r")
+			} else if i := strings.LastIndex(h, "-e-"); i > 0 {
+				base = h[:i]
+			}
+			if base == "" || o.exists(base) {
+				continue
+			}
+			if b, err := os.ReadFile(f); err == nil {
+				parentKey := o.path(base, "key")
+				if ymlKeyFile(string(b)) == parentKey && !fileExists(parentKey) {
+					dropHelper(h, "parent "+base+" gone")
+				}
+			}
+		}
+	}
+	// 3. Stale runtime state files whose tunnel .yml no longer exists
+	for _, suf := range []string{".yml.pn", ".yml.quota.json", ".yml.totals.json", ".yml.totals.json.host"} {
+		files, _ := filepath.Glob(filepath.Join(o.conf, "*"+suf))
+		for _, f := range files {
+			n := strings.TrimSuffix(filepath.Base(f), suf)
+			if n != "" && !o.exists(n) {
+				_ = os.Remove(f)
+			}
+		}
+	}
+}
+
+// ymlKeyFile returns the trimmed key-file value from a wattun YAML config ("" if absent).
+func ymlKeyFile(raw string) string {
+	for _, line := range strings.Split(raw, "\n") {
+		t := strings.TrimSpace(stripComment(strings.TrimRight(line, "\r")))
+		if k, v, ok := strings.Cut(t, ":"); ok && strings.TrimSpace(k) == "key-file" {
+			return unquote(strings.TrimSpace(v))
+		}
+	}
+	return ""
 }
 
 // probeProvenanceFirst reports whether the yml's FIRST non-empty line is the probe provenance comment —

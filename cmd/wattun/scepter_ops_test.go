@@ -2134,3 +2134,51 @@ func TestFileScepterOpsDeleteHelperResolvesParentAndCleansState(t *testing.T) {
 		t.Fatal("unrelated tunnel helper a-e-other-e-gre was deleted")
 	}
 }
+
+// 4.6.3: startup sweepOrphanHelpers stops, disables, and cleans up auto helpers (NAME-e-* and NAME-r) and
+// stale state files left behind by pre-4.6.3 deletes whose parent is gone, without touching live tunnels,
+// standalone *-r tunnels with their own key, or o.self.
+func TestFileScepterOpsSweepOrphanHelpers(t *testing.T) {
+	o, fu, conf := testOps2(t)
+	w := func(n, s string) { os.WriteFile(filepath.Join(conf, n), []byte(s), 0o600) }
+	// Live auto tunnel + helpers (must stay untouched)
+	w("live.yml", "mode: server\n")
+	w("live.key", "k1\n")
+	w("live-r.yml", "mode: server\nkey-file: "+filepath.Join(conf, "live.key")+"\n")
+	w("live-e-gre.yml", "mode: server\nkey-file: "+filepath.Join(conf, "live.key")+"\n")
+	w("live-e-gre.autoext", "live\n")
+	w("live.yml.totals.json", "{}\n")
+	// Standalone tunnel ending in -r with its own key (must stay untouched)
+	w("solo-r.yml", "mode: server\nkey-file: "+filepath.Join(conf, "solo-r.key")+"\n")
+	w("solo-r.key", "k2\n")
+	// Orphaned auto helpers from pre-4.6.3 delete (parent gone.yml & gone.key are gone)
+	w("gone-e-gre.yml", "mode: server\nkey-file: "+filepath.Join(conf, "gone.key")+"\n")
+	w("gone-e-gre.autoext", "gone\n")
+	w("gone-e-gre.yml.pn", "7\n")
+	w("gone-e-vxlan.yml", "mode: server\nkey-file: "+filepath.Join(conf, "gone.key")+"\n") // missing .autoext
+	w("gone-r.yml", "mode: server\nkey-file: "+filepath.Join(conf, "gone.key")+"\n")
+	w("gone-r.yml.totals.json", "{}\n")
+	w("gone.yml.pn", "9\n")
+	w("gone.yml.quota.json", "{}\n")
+
+	o.sweepOrphanHelpers()
+
+	for _, swept := range []string{"gone-e-gre", "gone-e-vxlan", "gone-r"} {
+		if o.exists(swept) || !fu.did(swept+":stop") || !fu.did(swept+":disable") {
+			t.Fatalf("orphan helper %s not swept", swept)
+		}
+	}
+	for _, gone := range []string{"gone-e-gre.autoext", "gone-e-gre.yml.pn", "gone-r.yml.totals.json", "gone.yml.pn", "gone.yml.quota.json"} {
+		if _, err := os.Stat(filepath.Join(conf, gone)); !os.IsNotExist(err) {
+			t.Fatalf("orphan file %s still present", gone)
+		}
+	}
+	for _, keep := range []string{"live", "live-r", "live-e-gre", "solo-r"} {
+		if !o.exists(keep) {
+			t.Fatalf("live/standalone tunnel %s was wrongly swept", keep)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(conf, "live.yml.totals.json")); err != nil {
+		t.Fatalf("live state file live.yml.totals.json was wrongly removed")
+	}
+}

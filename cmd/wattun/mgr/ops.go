@@ -889,11 +889,20 @@ func heal() {
 		_ = os.Chtimes(stamp, time.Now(), time.Now())
 		autoMigrateAll(false)
 	}
-	for _, u := range orphanHelpers() { // 4.1.2: a deleted or rolled-back auto tunnel left its helpers running
-		envLogger("wattun-heal", "removing "+u+": its auto tunnel "+autoExtParent(u)+" is gone")
+	for _, u := range orphanHelpers() { // 4.1.2 / 4.6.3: a deleted or rolled-back auto tunnel left its helpers running
+		parent := autoExtParent(u)
+		if parent == "" {
+			if p, ok := strings.CutSuffix(u, "-r"); ok {
+				parent = p
+			} else if i := strings.LastIndex(u, "-e-"); i > 0 {
+				parent = u[:i]
+			}
+		}
+		envLogger("wattun-heal", "removing "+u+": its auto tunnel "+parent+" is gone")
 		_ = Systemctl("disable", "--now", Unit(u))
 		autoDropUnit(u)
 	}
+	pruneOrphanStateFiles()
 	for _, n := range ManagedTunnels() {
 		if Role(n) == "Kharej" && IsAutoKharej(n) {
 			if yml, err := os.Stat(filepath.Join(P.Conf, n+".yml")); slow ||
@@ -905,17 +914,62 @@ func heal() {
 	}
 }
 
-// orphanHelpers are shaped helpers (NAME-e-SHAPE) whose .autoext names a parent with no config any more.
+// orphanHelpers are hidden auto helpers (NAME-e-SHAPE or NAME-r) whose parent config is gone (4.1.2 / 4.6.3).
 func orphanHelpers() []string {
 	var out []string
+	seen := map[string]bool{}
+	add := func(u string) {
+		if u != "" && !seen[u] {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
 	ms, _ := filepath.Glob(filepath.Join(P.Conf, "*-e-*.autoext"))
 	for _, m := range ms {
 		u := strings.TrimSuffix(filepath.Base(m), ".autoext")
 		if p := autoExtParent(u); p != "" && !fileExists(filepath.Join(P.Conf, p+".yml")) {
-			out = append(out, u)
+			add(u)
+		}
+	}
+	// Also catch orphaned NAME-r companions and NAME-e-* helpers whose .autoext was lost: require missing parent
+	// .yml AND key-file pointing to that missing parent's .key so standalone tunnels are never touched.
+	for _, pat := range []string{"*-r.yml", "*-e-*.yml"} {
+		ys, _ := filepath.Glob(filepath.Join(P.Conf, pat))
+		for _, y := range ys {
+			u := strings.TrimSuffix(filepath.Base(y), ".yml")
+			if seen[u] {
+				continue
+			}
+			var base string
+			if strings.HasSuffix(u, "-r") {
+				base = strings.TrimSuffix(u, "-r")
+			} else if i := strings.LastIndex(u, "-e-"); i > 0 {
+				base = u[:i]
+			}
+			if base == "" || fileExists(filepath.Join(P.Conf, base+".yml")) {
+				continue
+			}
+			parentKey := filepath.Join(P.Conf, base+".key")
+			if Cfg(u, "key-file") == parentKey && !fileExists(parentKey) {
+				add(u)
+			}
 		}
 	}
 	return out
+}
+
+// pruneOrphanStateFiles removes leftover .yml.pn / .yml.quota.json / .yml.totals.json files whose tunnel .yml
+// no longer exists (4.6.3).
+func pruneOrphanStateFiles() {
+	for _, suf := range []string{".yml.pn", ".yml.quota.json", ".yml.totals.json", ".yml.totals.json.host"} {
+		files, _ := filepath.Glob(filepath.Join(P.Conf, "*"+suf))
+		for _, f := range files {
+			n := strings.TrimSuffix(filepath.Base(f), suf)
+			if n != "" && !fileExists(filepath.Join(P.Conf, n+".yml")) {
+				_ = os.Remove(f)
+			}
+		}
+	}
 }
 
 // healPanel restarts the web panel only when it is on (panel.conf exists) and its unit failed (plan D4): it never

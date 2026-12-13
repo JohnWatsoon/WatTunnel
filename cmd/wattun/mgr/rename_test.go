@@ -70,7 +70,20 @@ func TestOrphanHelpers(t *testing.T) {
 	w("live-e-gre.autoext", "live\n")
 	w("gone-e-gre.yml", "mode: server\n")
 	w("gone-e-gre.autoext", "gone\n")
-	if got := orphanHelpers(); len(got) != 1 || got[0] != "gone-e-gre" {
-		t.Fatalf("orphanHelpers = %v, want [gone-e-gre]", got)
+	w("gone-r.yml", "mode: server\nkey-file: "+filepath.Join(P.Conf, "gone.key")+"\n")
+	w("solo-r.yml", "mode: server\nkey-file: "+filepath.Join(P.Conf, "solo-r.key")+"\n")
+	w("solo-r.key", "secret\n")
+	w("gone.yml.pn", "5\n")
+	w("live.yml.pn", "5\n")
+	got := orphanHelpers()
+	if len(got) != 2 || !contains(got, "gone-e-gre") || !contains(got, "gone-r") {
+		t.Fatalf("orphanHelpers = %v, want [gone-e-gre gone-r]", got)
+	}
+	pruneOrphanStateFiles()
+	if fileExists(filepath.Join(P.Conf, "gone.yml.pn")) {
+		t.Fatal("stale gone.yml.pn was not pruned")
+	}
+	if !fileExists(filepath.Join(P.Conf, "live.yml.pn")) {
+		t.Fatal("live.yml.pn was wrongly pruned")
 	}
 }

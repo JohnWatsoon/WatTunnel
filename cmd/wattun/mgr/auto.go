@@ -1344,6 +1344,10 @@ func autoDropUnit(u string) {
 	os.Remove(filepath.Join(P.Conf, u+".yml"))
 	os.Remove(filepath.Join(P.Conf, u+".ech"))
 	os.Remove(filepath.Join(P.Conf, u+".autoext"))
+	os.Remove(filepath.Join(P.Conf, u+".iranip"))
+	os.Remove(filepath.Join(P.Conf, u+".yml.bak"))
+	os.Remove(filepath.Join(P.Conf, u+".autoext.bak"))
+	os.Remove(filepath.Join(P.Conf, u+".iranip.bak"))
 }
 
 // auto_sync_helper_settings — propagate shared server settings & limits to hidden helpers.
