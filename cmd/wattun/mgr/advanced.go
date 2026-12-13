@@ -346,6 +346,7 @@ type advRow struct {
 func advMenu(n string) {
 	r := Role(n)
 	changed := false
+	oldMaxMB := Cfg(n, "max-mbps")
 	sel := 0
 	need := func(ver string) bool {
 		if binVerOK(ver) {
@@ -616,6 +617,20 @@ func advMenu(n string) {
 	}
 	// every setting here needs a restart; an unapplied change only logs "restart needed"
 	if changed {
+		if r == "Iran" && IsPaired(n) && Cfg(n, "max-mbps") != oldMaxMB {
+			v := Cfg(n, "max-mbps")
+			args := map[string]any{"name": KharejTwin(n, nil)}
+			if v == "" {
+				args["drop"] = []string{"max-mbps"}
+			} else {
+				args["set"] = map[string]string{"max-mbps": v}
+			}
+			if _, refused, err := KharejCall(n, "tunnel.edit", args); err != nil {
+				Warn("Saved max-mbps here, but could not sync to exit server: " + err.Error())
+			} else if refused != "" {
+				Warn("Saved max-mbps here, but exit server refused: " + refused)
+			}
+		}
 		if r == "Kharej" && IsAutoKharej(n) {
 			autoSyncHelperSettings(n, "")
 			step("Restarting "+Unit(n)+" to apply", func() bool { return autoForEachUnit(n, "restart") })

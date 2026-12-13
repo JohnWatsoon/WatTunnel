@@ -639,11 +639,12 @@ func main() {
 	smallCHSet := false
 	flag.Visit(func(f *flag.Flag) { smallCHSet = smallCHSet || f.Name == "tls-small-ch" })
 	smallCH := *tlsSmallCH || *fakeSNI != "" && !smallCHSet
+	defaultMaxMB := 1250.0 // 10 Gbit: no practical cap (2.4.18, before: 200)
+	if len(names) == 1 && seen["icmp"] {
+		defaultMaxMB = 16 // in a bond only the icmp path is capped (wat.ICMPPathBps), not the session (3.2.0)
+	}
 	if *maxMB <= 0 { // carrier default: the ICMP path keeps its measured 16 MB/s, the others are not capped by it
-		*maxMB = 1250 // 10 Gbit: no practical cap (2.4.18, before: 200)
-		if len(names) == 1 && seen["icmp"] {
-			*maxMB = 16 // in a bond only the icmp path is capped (wat.ICMPPathBps), not the session (3.2.0)
-		}
+		*maxMB = defaultMaxMB
 	}
 	// -ech ladder (2.9.0): the DoH-through-the-tunnel hook needs the sessions, which are built after the
 	// pools; the hook reads through a pointer that newTunnel sets (a nil/nil'd tunnel errors per query).
@@ -1492,7 +1493,14 @@ func main() {
 					al.setConfigPorts(c.tcpPorts(), c.udpPorts())
 					return nil
 				},
-				onLimits: func(c *fileConfig) { portReg.applyLimits(c.Limits) }}
+				onLimits: func(c *fileConfig) { portReg.applyLimits(c.Limits) },
+				onMaxMB: func(mb float64) {
+					if mb <= 0 {
+						mb = defaultMaxMB
+					}
+					srv.SetMaxBps(mb * 1e6)
+					log.Printf("config: max-mbps updated to %.2f MB/s (hot-reloaded)", mb)
+				}}
 			w.start(fileCfg)
 			go w.run()
 		}
@@ -1658,6 +1666,13 @@ func main() {
 			}
 			w := &cfgWatcher{path: *cfgPath, known: known, skip: func(k string) bool { return explicit[k] }, interval: 3 * time.Second,
 				onLimits: func(c *fileConfig) { portReg.applyLimits(c.Limits) },
+				onMaxMB: func(mb float64) {
+					if mb <= 0 {
+						mb = defaultMaxMB
+					}
+					tun.setMaxBps(mb * 1e6)
+					log.Printf("config: max-mbps updated to %.2f MB/s (hot-reloaded)", mb)
+				},
 				onPorts: func(c *fileConfig) []error {
 					var errs []error
 					for _, e := range append(ls.apply(c.tcpMaps()), uls.apply(c.udpMaps())...) {

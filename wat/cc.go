@@ -444,16 +444,61 @@ func (c *cc) floor() float64 {
 }
 
 func newCC(initRate, minRate, maxRate float64, slack time.Duration) cc {
+	if maxRate > 0 {
+		if minRate > maxRate {
+			minRate = maxRate
+		}
+		if initRate > maxRate {
+			initRate = maxRate
+		}
+	}
 	return cc{rate: initRate, minRate: minRate, hardMin: minRate, maxRate: maxRate, slack: slack, relLossMul: 1}
 }
 
-func (c *cc) refill(dt time.Duration) {
-	c.tokens += c.rate * dt.Seconds()
+// setMaxRate updates the pace ceiling live (4.6.3 hot-reload of max-mbps). Lowers the current rate, floor
+// and burst tokens immediately when the new ceiling sits below them; when raised back up, restores hardMin
+// toward defaultMin without spiking rate directly.
+func (c *cc) setMaxRate(maxRate, defaultMin float64) {
+	if maxRate <= 0 {
+		return
+	}
+	c.maxRate = maxRate
+	if defaultMin > 0 {
+		c.hardMin = min(defaultMin, maxRate)
+	} else if c.hardMin > maxRate {
+		c.hardMin = maxRate
+	}
+	if c.minRate > maxRate {
+		c.minRate = maxRate
+	}
+	if c.minRate < c.hardMin {
+		c.minRate = c.hardMin
+	}
+	if c.rate > maxRate {
+		c.rate = maxRate
+	}
+	if c.ceiling >= maxRate {
+		c.ceiling = 0
+	}
+	if b := c.burstCeiling(); c.tokens > b {
+		c.tokens = b
+	}
+}
+
+func (c *cc) burstCeiling() float64 {
 	burst := c.rate*0.005 + 64<<10
 	if c.direct {
 		// Direct TCP carriers rely on kernel socket buffers and BBR pacing. Allow sufficient
 		// token burst headroom (50 ms or 512 KB) so the userspace pacer does not starve socket buffers.
 		burst = max(c.rate*0.05, 512<<10)
+	}
+	if c.maxRate > 0 && c.maxRate < 16e6 {
+		// Under an explicit low speed limit (< 16 MB/s), cap burst to ~50 ms of maxRate (at least 2 packets)
+		// so the token bucket does not dump a 64-512 KB burst ahead of the configured ceiling.
+		lim := max(c.maxRate*0.05, float64(max(c.maxPlain, MaxPayload))*2)
+		if lim < burst {
+			burst = lim
+		}
 	}
 	if c.burstCap > 0 {
 		// BurstCap (3.4.3, opt-in): the ceiling is what a late pump tick releases in one wakeup. With the
@@ -465,7 +510,12 @@ func (c *cc) refill(dt time.Duration) {
 			burst = b
 		}
 	}
-	if c.tokens > burst {
+	return burst
+}
+
+func (c *cc) refill(dt time.Duration) {
+	c.tokens += c.rate * dt.Seconds()
+	if burst := c.burstCeiling(); c.tokens > burst {
 		c.tokens = burst
 	}
 }
@@ -600,6 +650,9 @@ func (c *cc) tick(now time.Time) {
 			}
 		}
 	}
+	if c.maxRate > 0 && c.rate > c.maxRate {
+		c.rate = c.maxRate
+	}
 	c.rttSum, c.rttN, c.limited = 0, 0, false
 }
 
@@ -615,6 +668,9 @@ func (c *cc) tickReliable(now time.Time, cut, busy bool) {
 	bwBusy := busy && !c.draining && !now.Before(c.probeRecoverUntil)
 	c.updateBW(now, bwBusy)
 	c.probeRTT(now)
+	if c.maxRate > 0 && c.rate > c.maxRate {
+		c.rate = c.maxRate
+	}
 	if c.maxBW <= 0 {
 		if c.bwSeen { // the estimate fell to zero over busy windows: nothing is delivered. Hold; ramping to the maximum on a dead path (3.0.1)
 			return
@@ -646,11 +702,11 @@ func (c *cc) tickReliable(now time.Time, cut, busy bool) {
 	if g := c.gov.ceiling; g > 0 && target > g { // learned governor ceiling on reliable carriers (2.9.0)
 		target = g
 	}
-	if target > c.maxRate {
-		target = c.maxRate
-	}
 	if target < c.hardMin {
 		target = c.hardMin
+	}
+	if c.maxRate > 0 && target > c.maxRate {
+		target = c.maxRate
 	}
 	// the windowed-max already smooths single samples, so track the target directly: climb fast to fill the pipe,
 	// drop at once when the estimate falls (loss or a slower path)

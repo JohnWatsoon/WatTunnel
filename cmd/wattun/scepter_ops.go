@@ -951,17 +951,17 @@ func (o *fileScepterOps) Edit(name string, patch wat.ScepterPatch) (map[string]a
 // applyEdit is the edit flow (validate → backup → apply → restart → verify → rollback). linkVerify upgrades
 // the liveness verify into a link check: every port the patched config would bind is dialed (phase C — a
 // carrier.switch that binds nothing serves nobody), and a failure restores the .bak.
-// A ports-only edit hot-reloads in 3 s with no restart (4.5.7): it never drops the cockpit channel or active
-// user connections, so it is also allowed on the unit that carries the pairing itself (o.self).
+// A hot-reload-only edit (ports and/or max-mbps, 4.5.7 / 4.6.3) hot-reloads in 3 s with no restart: it never
+// drops the cockpit channel or active user connections, so it is also allowed on o.self.
 func (o *fileScepterOps) applyEdit(name string, patch wat.ScepterPatch, linkVerify bool) (map[string]any, int) {
-	portsOnly := len(patch.Set) == 0 && len(patch.Drop) == 0 && patch.Ports != "" && !linkVerify
-	if !portsOnly {
+	if patch.Set == nil && patch.Drop == nil && patch.Ports == "" {
+		return map[string]any{"why": "empty patch"}, wat.CodeBadRequest // the handler checks too; the ops never trust their caller
+	}
+	hotReloadOnly := isHotReloadOnlyPatch(patch, linkVerify)
+	if !hotReloadOnly {
 		if p, code := o.refuseSelf(name); code != wat.CodeOK {
 			return p, code
 		}
-	}
-	if patch.Set == nil && patch.Drop == nil && patch.Ports == "" {
-		return map[string]any{"why": "empty patch"}, wat.CodeBadRequest // the handler checks too; the ops never trust their caller
 	}
 	f := o.path(name, "yml")
 	old, err := os.ReadFile(f)
@@ -1004,7 +1004,7 @@ func (o *fileScepterOps) applyEdit(name string, patch wat.ScepterPatch, linkVeri
 	if err := o.writeAtomic(f, newText); err != nil {
 		return map[string]any{"detail": err.Error()}, wat.CodeInternal
 	}
-	if !portsOnly {
+	if !hotReloadOnly {
 		if err := o.unit(name, "restart"); err != nil {
 			o.rollback(f, string(old))
 			return map[string]any{"detail": err.Error(), "rolled_back": true}, wat.CodeInternal
@@ -1022,6 +1022,9 @@ func (o *fileScepterOps) applyEdit(name string, patch wat.ScepterPatch, linkVeri
 		o.openBindsFW(binds)
 	}
 	p := map[string]any{"name": name}
+	if hotReloadOnly {
+		p["hot_reloaded"] = true
+	}
 	if _, is := patch.Set["carrier"]; is { // the handler turns this into the carrier_switched event
 		p["carrier"] = carrier
 		if port := listenPort(binds); port > 0 {
@@ -1031,15 +1034,44 @@ func (o *fileScepterOps) applyEdit(name string, patch wat.ScepterPatch, linkVeri
 	if patch.Ports != "" {
 		o.siblingPorts(name, patch.Ports)
 	}
+	o.siblingHelperKeys(name, patch, !hotReloadOnly)
 	o.logf("scepter ops: edited tunnel %s (%d key(s), ports %q)", name, len(patch.Set), patch.Ports)
 	return p, wat.CodeOK
 }
 
-// siblingPorts gives an auto tunnel's other halves (NAME, NAME-r, NAME-e-SHAPE) the same port list (4.0.11).
-// The Iran side may be on any of them; before 4.6.1 editing a shaped helper (NAME-e-l2tpv3, etc.) never
-// updated parent NAME.yml, leaving tunnels.list and the web panel stuck on "Ports refused".
-// Ports hot-reload, so no restart.
-func (o *fileScepterOps) siblingPorts(name, ports string) {
+// isHotReloadOnlyPatch reports whether patch only changes keys the engine's cfgWatcher hot-reloads
+// (ports and/or max-mbps) without needing a unit restart.
+func isHotReloadOnlyPatch(patch wat.ScepterPatch, linkVerify bool) bool {
+	if linkVerify {
+		return false
+	}
+	if len(patch.Set) == 0 && len(patch.Drop) == 0 {
+		return patch.Ports != ""
+	}
+	for k := range patch.Set {
+		if k != "max-mbps" {
+			return false
+		}
+	}
+	for _, k := range patch.Drop {
+		if k != "max-mbps" {
+			return false
+		}
+	}
+	return true
+}
+
+func isScepterHelperKey(k string) bool {
+	switch k {
+	case "max-mbps", "fec", "fec-on-loss", "fec-off-loss", "win-max", "loss-ceiling",
+		"shape-data", "noise", "noise-bps", "noise-window":
+		return true
+	}
+	return false
+}
+
+// autoFamilySiblings returns the .yml paths of every other unit in NAME's auto family (NAME, NAME-r, NAME-e-*).
+func (o *fileScepterOps) autoFamilySiblings(name string) []string {
 	base := name // an edit of NAME-r or NAME-e-SHAPE reaches NAME and every sibling too (4.0.12 / 4.6.1)
 	if p, ok := strings.CutSuffix(name, "-r"); ok {
 		if _, err := os.Stat(o.path(p, "yml")); err == nil {
@@ -1050,16 +1082,28 @@ func (o *fileScepterOps) siblingPorts(name, ports string) {
 			base = name[:i]
 		}
 	}
+	selfFile := o.path(name, "yml")
 	sib, _ := filepath.Glob(o.path(base+"-e-*", "yml"))
 	for _, n := range []string{base, base + "-r"} {
 		if _, err := os.Stat(o.path(n, "yml")); err == nil {
 			sib = append(sib, o.path(n, "yml"))
 		}
 	}
+	var out []string
 	for _, f := range sib {
-		if f == o.path(name, "yml") {
-			continue // the edit itself wrote it
+		if f != selfFile {
+			out = append(out, f)
 		}
+	}
+	return out
+}
+
+// siblingPorts gives an auto tunnel's other halves (NAME, NAME-r, NAME-e-SHAPE) the same port list (4.0.11).
+// The Iran side may be on any of them; before 4.6.1 editing a shaped helper (NAME-e-l2tpv3, etc.) never
+// updated parent NAME.yml, leaving tunnels.list and the web panel stuck on "Ports refused".
+// Ports hot-reload, so no restart.
+func (o *fileScepterOps) siblingPorts(name, ports string) {
+	for _, f := range o.autoFamilySiblings(name) {
 		old, err := os.ReadFile(f)
 		if err != nil {
 			continue
@@ -1067,6 +1111,49 @@ func (o *fileScepterOps) siblingPorts(name, ports string) {
 		if t, err := scepterPatchYML(string(old), wat.ScepterPatch{Ports: ports}); err == nil {
 			if err := o.writeAtomic(f, t); err != nil {
 				o.logf("scepter ops: ports of %s: %v", f, err)
+			}
+		}
+	}
+}
+
+// siblingHelperKeys copies helper-shared settings (max-mbps, fec, win-max, ...) to every other unit in an
+// auto family (NAME, NAME-r, NAME-e-*), so speed limits and tunables apply even when Iran rides a shaped or
+// reverse helper (4.6.3).
+func (o *fileScepterOps) siblingHelperKeys(name string, patch wat.ScepterPatch, restartActive bool) {
+	var sub wat.ScepterPatch
+	for k, v := range patch.Set {
+		if isScepterHelperKey(k) {
+			if sub.Set == nil {
+				sub.Set = map[string]string{}
+			}
+			sub.Set[k] = v
+		}
+	}
+	for _, k := range patch.Drop {
+		if isScepterHelperKey(k) {
+			sub.Drop = append(sub.Drop, k)
+		}
+	}
+	if len(sub.Set) == 0 && len(sub.Drop) == 0 {
+		return
+	}
+	for _, f := range o.autoFamilySiblings(name) {
+		old, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		t, err := scepterPatchYML(string(old), sub)
+		if err != nil {
+			continue
+		}
+		if err := o.writeAtomic(f, t); err != nil {
+			o.logf("scepter ops: settings of %s: %v", f, err)
+			continue
+		}
+		if restartActive {
+			sibName := strings.TrimSuffix(filepath.Base(f), ".yml")
+			if sibName != o.self && o.active(sibName) {
+				_ = o.unit(sibName, "restart")
 			}
 		}
 	}
@@ -1972,7 +2059,7 @@ func (o *fileScepterOps) autoHelpers(name string) []string {
 func (o *fileScepterOps) cleanStateFiles(name string) {
 	for _, ext := range []string{
 		"yml.pn", "yml.quota.json", "yml.totals.json", "yml.totals.json.host",
-		"iranip", "keepopen", "finalized", "repaste", "ech", "auto", "atres", "atuse",
+		"iranip", "keepopen", "finalized", "trimmed", "repaste", "ech", "auto", "atres", "atuse",
 	} {
 		_ = os.Remove(o.path(name, ext))
 	}
@@ -2052,6 +2139,13 @@ func (o *fileScepterOps) Unit(name, action string) (map[string]any, int) {
 	if !o.waitActive(name, want) {
 		return map[string]any{"detail": "unit did not reach the expected state"}, wat.CodeInternal
 	}
+	if action == "restart" || action == "stop" {
+		for _, h := range o.autoHelpers(name) {
+			if h != o.self && o.active(h) {
+				_ = o.unit(h, action)
+			}
+		}
+	}
 	state := "inactive"
 	if want {
 		state = "active"
@@ -2093,6 +2187,16 @@ func (o *fileScepterOps) SetLimits(name string, items []string) (map[string]any,
 	newText := strings.Join(replaceBlock(strings.Split(string(old), "\n"), "limits:", block), "\n")
 	if err := o.writeAtomic(f, newText); err != nil {
 		return map[string]any{"detail": err.Error()}, wat.CodeInternal
+	}
+	for _, sf := range o.autoFamilySiblings(name) {
+		sold, err := os.ReadFile(sf)
+		if err != nil {
+			continue
+		}
+		stxt := strings.Join(replaceBlock(strings.Split(string(sold), "\n"), "limits:", block), "\n")
+		if err := o.writeAtomic(sf, stxt); err != nil {
+			o.logf("scepter ops: limits of %s: %v", sf, err)
+		}
 	}
 	o.logf("scepter ops: set %d limit(s) on tunnel %s (hot-reloaded)", len(clean), name)
 	return map[string]any{"name": name, "limits": len(clean)}, wat.CodeOK

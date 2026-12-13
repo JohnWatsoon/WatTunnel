@@ -826,6 +826,21 @@ func (s *Session) Close() {
 	s.io.Close()
 }
 
+// SetMaxBps updates the session's pacing ceiling (bytes/s) live without restarting (4.6.3 hot-reload of max-mbps).
+func (s *Session) SetMaxBps(bps float64) {
+	if bps <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.cfg.MaxBps = bps
+	s.cc.setMaxRate(bps, s.cfg.MinBps)
+	s.mu.Unlock()
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (s *Session) Stats() Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()

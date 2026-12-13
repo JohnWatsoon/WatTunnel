@@ -88,7 +88,7 @@ func testOps2(t *testing.T) (*fileScepterOps, *fakeUnits, string) {
 	fu := newFakeUnits()
 	// known stands in for main's flag.Lookup closure (the real flags register in main(), which tests never run)
 	knownKeys := map[string]bool{"peer": true, "ping-every": true, "listen": true, "reverse": true,
-		"sni": true, "path": true, "host": true, "icmp-type": true, "metrics": true, "carrier": true}
+		"sni": true, "path": true, "host": true, "icmp-type": true, "metrics": true, "carrier": true, "max-mbps": true}
 	o := &fileScepterOps{conf: t.TempDir(), self: "self", maxTunnels: scepterMaxTunnels,
 		unit: fu.unit, active: fu.isActive,
 		known: func(k string) bool { return knownKeys[k] }, logf: func(string, ...any) {}}
@@ -2180,5 +2180,55 @@ func TestFileScepterOpsSweepOrphanHelpers(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(conf, "live.yml.totals.json")); err != nil {
 		t.Fatalf("live state file live.yml.totals.json was wrongly removed")
+	}
+}
+
+func TestFileScepterOpsMaxMBHotReloadAndSiblingPropagation(t *testing.T) {
+	o, fu, conf := testOps2(t)
+	o.self = "hub" // even when editing o.self, max-mbps-only must hot-reload without refusal or restart
+	w := func(n, s string) { os.WriteFile(filepath.Join(conf, n), []byte(s), 0o600) }
+	w("hub.yml", "mode: server\ncarrier: udp+tcp\nkey: k1\n")
+	w("hub-r.yml", "mode: server\ncarrier: tcp\nreverse: true\nkey: k1\n")
+	w("hub-e-vxlan.yml", "mode: server\ncarrier: vxlan\nkey: k1\n")
+	w("hub-e-vxlan.autoext", "hub\n")
+
+	p, code := o.Edit("hub", wat.ScepterPatch{Set: map[string]string{"max-mbps": "5"}})
+	if code != wat.CodeOK {
+		t.Fatalf("Edit max-mbps on self = %d %v, want CodeOK", code, p)
+	}
+	if p["hot_reloaded"] != true {
+		t.Fatalf("expected hot_reloaded=true, got %v", p)
+	}
+	if fu.did("hub:restart") || fu.did("hub-r:restart") || fu.did("hub-e-vxlan:restart") {
+		t.Fatalf("max-mbps-only edit must not restart units; actions=%v", fu.actions)
+	}
+	for _, u := range []string{"hub", "hub-r", "hub-e-vxlan"} {
+		body := mustReadExisting(t, filepath.Join(conf, u+".yml"))
+		if !strings.Contains(body, "max-mbps: 5") {
+			t.Fatalf("%s.yml missing max-mbps: 5:\n%s", u, body)
+		}
+	}
+
+	// SetLimits with bit units must also propagate to all auto helpers.
+	lp, lcode := o.SetLimits("hub", []string{"443 rate=10mbit quota=50GB period=month"})
+	if lcode != wat.CodeOK {
+		t.Fatalf("SetLimits bit rate = %d %v", lcode, lp)
+	}
+	for _, u := range []string{"hub", "hub-r", "hub-e-vxlan"} {
+		body := mustReadExisting(t, filepath.Join(conf, u+".yml"))
+		if !strings.Contains(body, "443 rate=10mbit quota=50GB period=month") {
+			t.Fatalf("%s.yml missing propagated limit:\n%s", u, body)
+		}
+	}
+
+	// Dropping max-mbps clears it across the whole family without restarting.
+	if _, code := o.Edit("hub", wat.ScepterPatch{Drop: []string{"max-mbps"}}); code != wat.CodeOK {
+		t.Fatalf("Drop max-mbps failed: %d", code)
+	}
+	for _, u := range []string{"hub", "hub-r", "hub-e-vxlan"} {
+		body := mustReadExisting(t, filepath.Join(conf, u+".yml"))
+		if strings.Contains(body, "max-mbps:") {
+			t.Fatalf("%s.yml still contains max-mbps after drop:\n%s", u, body)
+		}
 	}
 }

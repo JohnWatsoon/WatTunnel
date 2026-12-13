@@ -46,6 +46,12 @@ func (t *tunnel) Close() {
 	}
 }
 
+func (t *tunnel) setMaxBps(bps float64) {
+	for _, s := range t.list {
+		s.SetMaxBps(bps)
+	}
+}
+
 // alive: the tunnel works while any of its sessions does.
 func (t *tunnel) alive() bool {
 	for _, s := range t.list {

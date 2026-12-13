@@ -1853,7 +1853,7 @@ The server allowlist is the **target** ports, so the exit server's list contains
 | `mtu-adapt` | false | both (3.3.9) | Adaptive payload clamp, opt-in: this end watches its own send paths, and 8 consecutive lost packets larger than 512 B clamp that path's payload to 640 B for 30 s (the clamp renews while the signature persists; any ack resets the counter). No wire signal: the peer is not involved and can run any version. See "Adaptive payload clamp". |
 | `win-max` | 0 (auto) | both | Cap of the receive window per stream in MB, 4 to 64 (3.0.3). Windows are receiver-driven, so the value bounds what the peer's sender buffers per stream. 0 uses the host tier (4 MB lean, 16 standard, 32 high-performance); the fixed cap before 3.0.3 was 16 MB. |
 | `mem-budget` | 0 (eighth of RAM) | both | MB of stream buffers (send data and grown receive windows) the whole process may hold before every stream shrinks to small buffers (3.2.0). Since 3.3.6 the default (and the RAM/3 Go memory limit when `GOMEMLIMIT` is unset) is divided by the number of `*.yml` files in the config's directory, one per tunnel on the host, with floors of 64 MB (budget) and 256 MB (limit, never above RAM/3); a startup line says so when there are several. An explicit value or `GOMEMLIMIT` is used as given. See [3.2.0](#320-fast-by-default-bounded-memory-greipip). |
-| `max-mbps` | 0 (carrier default) | both | Pacing ceiling, MB/s per direction, per session. 0 = 16 when `icmp` is among the carriers, 1250 (10 Gbit, i.e. no practical cap) for udp, tcp, tls, ws, wss, h2, h2c and grpc since 2.4.18 (200 from 2.3.0; before that 16 for every carrier; the server's value caps the download). See "ICMP path limits and pacing". |
+| `max-mbps` | 0 (carrier default) | both | Pacing ceiling, MB/s per direction, per session (hot-reloaded every 3 s since 4.6.3; synced to Kharej when changed on a paired Iran tunnel and copied to auto helpers). 0 = 16 when `icmp` is alone, 1250 (10 Gbit, i.e. no practical cap) for udp, shaped, tcp, tls, ws, wss, h2, h2c and grpc since 2.4.18 (the server's value caps the download). See "ICMP path limits and pacing". |
 | `tcp-cc` | `bbr` | both | Since 2.4.18, Linux. TCP congestion control set on every pool socket (tcp, tls, ws, wss, h2, h2c, grpc). BBR does not back off on random loss; the kernel default (cubic) halves its window on every lost segment. `system` keeps the kernel default. Each end sets it for what it sends. `tcp_cc` in `/stats` shows what the kernel accepted (falls back to the default if the `tcp_bbr` module is missing). |
 | `sessions` | 0 (auto) | client | Independent sessions to the server, 1 to 16 (2.3.0, client only; the server is unchanged). 0 picks 1 on a lean host and 2-4 on a host with 2+ CPUs and enough RAM (3.1.0), and always 1 for `icmp`, bonds and `reverse`; older versions used 1. See "Several sessions". |
 | `max-sessions` | 128 | server | Client sessions admitted at once, 1 to 4096 (3.3.5; fixed at 32 before). Every client `sessions` slot counts one, and a handover runs two clients. File-only in the manager. |
@@ -2212,18 +2212,19 @@ tunnel, deletes the file, starts it again).
 a connection. `refused` counts connections or datagrams turned away by a quota or rate limit. `quota_period` and
 `quota_resets_at` (3.3.6) are the port's `period=` and the unix time of the next reset (`""` and 0 without one).
 
-Limits go in the config file (hot-reloaded every 3 s, like `ports:`), one item per port, sizes in decimal units
-(`300k`, `5MB`, `1.5GB`):
+Limits go in the config file (hot-reloaded every 3 s, like `ports:`), one item per port, sizes in decimal byte units
+(`300k`, `5MB`, `1.5GB`) — and since 4.6.3 `rate=` also accepts decimal bit units (`10mbit`, `500kbit`, `10mbps`,
+`1gbit`, divided by 8 into bytes/s):
 
 ```yaml
 limits:
   - 20001 rate=5MB quota=100GB
-  - 20002 rate=500k
+  - 20002 rate=10mbit
   - 20003 quota=50GB period=month
 ```
 
-- `rate`: bytes/s, applied to each direction separately and shared by all connections of the port (TCP is paced, UDP
-  datagrams over the rate are dropped). No limit set means zero overhead.
+- `rate`: bytes/s (or bit/s with `bit`/`bps` suffix), applied to each direction separately and shared by all
+  connections of the port (TCP is paced, UDP datagrams over the rate are dropped). No limit set means zero overhead.
 - `quota`: total up+down bytes. Once used up, new connections are closed at once and existing ones are cut. Usage is
   saved to `<config>.quota.json` every 30 s and on shutdown, so a restart does not reset it. Removing the `quota=`
   item lifts the cut-off.

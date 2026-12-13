@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -266,6 +267,7 @@ type cfgWatcher struct {
 	skip     func(key string) bool // keys overridden on the command line: the file value is not in effect
 	onPorts  func(*fileConfig) []error
 	onLimits func(*fileConfig) // optional
+	onMaxMB  func(float64)     // optional: hot-reload max-mbps (0 = removed / carrier default)
 	interval time.Duration
 
 	mu     sync.Mutex
@@ -337,16 +339,46 @@ func (w *cfgWatcher) check() {
 		return
 	}
 	now := flatten(cfg)
+	maxChanged := false
 	for k, v := range now {
 		if old, ok := w.base[k]; (!ok || old != v) && (w.skip == nil || !w.skip(k)) {
+			if k == "max-mbps" && w.onMaxMB != nil {
+				maxChanged = true
+				continue
+			}
 			log.Printf("config: restart needed for %s", k)
 			w.base[k] = v
 		}
 	}
 	for k := range w.base {
 		if _, ok := now[k]; !ok && (w.skip == nil || !w.skip(k)) {
+			if k == "max-mbps" && w.onMaxMB != nil {
+				maxChanged = true
+				continue
+			}
 			log.Printf("config: restart needed for %s (removed)", k)
 			delete(w.base, k)
+		}
+	}
+	if maxChanged {
+		var mb float64
+		valid := true
+		if raw := strings.TrimSpace(now["max-mbps"]); raw != "" {
+			v, err := strconv.ParseFloat(raw, 64)
+			if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+				log.Printf("config %s: bad max-mbps %q (keeping previous)", w.path, raw)
+				valid = false
+			} else {
+				mb = v
+			}
+		}
+		if valid {
+			if raw, ok := now["max-mbps"]; ok {
+				w.base["max-mbps"] = raw
+			} else {
+				delete(w.base, "max-mbps")
+			}
+			w.onMaxMB(mb)
 		}
 	}
 	if pk := portsKey(cfg); pk != w.ports || w.retry {

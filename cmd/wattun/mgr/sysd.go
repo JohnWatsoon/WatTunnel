@@ -26,14 +26,19 @@ func Systemctl(args ...string) error {
 	return cmd.Run()
 }
 
+// sysdRun executes a quiet systemctl command; replaceable in tests where systemd is absent.
+var sysdRun = func(args ...string) error {
+	return exec.Command("systemctl", args...).Run()
+}
+
 // systemctlOK runs systemctl quietly (the bash's -q / >/dev/null forms) and
 // reports whether it exited 0.
 func systemctlOK(args ...string) bool {
-	return exec.Command("systemctl", args...).Run() == nil
+	return sysdRun(args...) == nil
 }
 
 // systemctlQ is Systemctl with its output dropped (the bash's >/dev/null 2>&1).
-func systemctlQ(args ...string) error { return exec.Command("systemctl", args...).Run() }
+func systemctlQ(args ...string) error { return sysdRun(args...) }
 
 // IsActive mirrors `systemctl is-active -q unit`.
 func IsActive(unit string) bool { return systemctlOK("is-active", "-q", unit) }
@@ -54,7 +59,7 @@ func Disable(unit string) error {
 }
 
 func systemctlErr(args ...string) error {
-	if err := exec.Command("systemctl", args...).Run(); err != nil {
+	if err := sysdRun(args...); err != nil {
 		return fmt.Errorf("systemctl %v: %w", args, err)
 	}
 	return nil

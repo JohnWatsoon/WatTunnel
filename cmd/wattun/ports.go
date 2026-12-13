@@ -83,6 +83,55 @@ func parseSize(s string) (int64, error) {
 	return int64(val), nil
 }
 
+// parseRate parses a per-port rate limit into bytes/s, accepting both byte units ("5MB", "5M", "300k", "5MB/s")
+// and bit units ("10mbit", "10mbps", "500kbit", "1gbit", "10mbit/s"; decimal SI, divided by 8).
+func parseRate(s string) (int64, error) {
+	t := strings.ToUpper(strings.TrimSpace(s))
+	t = strings.TrimSuffix(t, "/S")
+	bits := false
+	switch {
+	case strings.HasSuffix(t, "BITS"):
+		t, bits = strings.TrimSuffix(t, "BITS"), true
+	case strings.HasSuffix(t, "BIT"):
+		t, bits = strings.TrimSuffix(t, "BIT"), true
+	case strings.HasSuffix(t, "BPS"):
+		t, bits = strings.TrimSuffix(t, "BPS"), true
+	default:
+		t = strings.TrimSuffix(t, "B")
+	}
+	mul := 1.0
+	if n := len(t); n > 0 {
+		switch t[n-1] {
+		case 'K':
+			mul = 1e3
+		case 'M':
+			mul = 1e6
+		case 'G':
+			mul = 1e9
+		case 'T':
+			mul = 1e12
+		}
+		if mul != 1 {
+			t = t[:n-1]
+		}
+	}
+	f, err := strconv.ParseFloat(strings.TrimSpace(t), 64)
+	if err != nil || f < 0 || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, fmt.Errorf("bad rate %q", s)
+	}
+	val := f * mul
+	if bits {
+		val /= 8
+	}
+	if math.IsNaN(val) || math.IsInf(val, 0) || val >= float64(1<<63) {
+		return 0, fmt.Errorf("bad rate %q", s)
+	}
+	if f > 0 && val < 1 {
+		return 1, nil
+	}
+	return int64(math.Round(val)), nil
+}
+
 func parseLimitItem(s string) (limitSpec, error) {
 	f := strings.Fields(s)
 	var ls limitSpec
@@ -99,21 +148,23 @@ func parseLimitItem(s string) (limitSpec, error) {
 		if !ok {
 			return ls, fmt.Errorf("want rate=SIZE, quota=SIZE or period=day|week|month, got %q", kvs)
 		}
-		if k == "period" {
+		switch k {
+		case "period":
 			if v != "day" && v != "week" && v != "month" {
 				return ls, fmt.Errorf("bad period %q (day, week or month)", v)
 			}
 			ls.Period = v
-			continue
-		}
-		n, err := parseSize(v)
-		if err != nil {
-			return ls, err
-		}
-		switch k {
 		case "rate":
+			n, err := parseRate(v)
+			if err != nil {
+				return ls, err
+			}
 			ls.Rate = n
 		case "quota":
+			n, err := parseSize(v)
+			if err != nil {
+				return ls, err
+			}
 			ls.Quota = n
 		default:
 			return ls, fmt.Errorf("unknown limit key %q", k)

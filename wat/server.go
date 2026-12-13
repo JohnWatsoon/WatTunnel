@@ -399,6 +399,23 @@ func (srv *Server) ToggleMute(idx int) bool {
 	return srv.muted[idx]
 }
 
+// SetMaxBps updates the pacing ceiling (bytes/s) for future admitted sessions and every live session (4.6.3).
+func (srv *Server) SetMaxBps(bps float64) {
+	if bps <= 0 {
+		return
+	}
+	srv.mu.Lock()
+	srv.cfg.MaxBps = bps
+	list := make([]*Session, 0, len(srv.sessions))
+	for _, ss := range srv.sessions {
+		list = append(list, ss.s)
+	}
+	srv.mu.Unlock()
+	for _, s := range list {
+		s.SetMaxBps(bps)
+	}
+}
+
 func addrIP(a net.Addr) string {
 	switch v := a.(type) {
 	case nil:

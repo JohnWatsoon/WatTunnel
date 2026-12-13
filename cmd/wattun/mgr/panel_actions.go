@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -180,28 +181,67 @@ func SetPorts(name string, specs []string) error {
 	return WritePorts(name, maps)
 }
 
-// SetPortLimit writes one limits: row (the console's set_port_limit): rate like 10mbit, quota like 50G, period
-// day|week|month. Empty or 0 rate and quota remove the row. Limits hot-reload.
+var (
+	rePortRate  = regexp.MustCompile(`(?i)^[0-9]+(\.[0-9]+)?((k|m|g|t)?(b|bit|bits|bps)(/s)?|(k|m|g|t))?$`)
+	rePortQuota = regexp.MustCompile(`(?i)^[0-9]+(\.[0-9]+)?(k|m|g|t)?b?$`)
+)
+
+func validPortRate(s string) bool {
+	l := strings.ToLower(strings.TrimSpace(s))
+	if l == "" || l == "0" || l == "off" {
+		return true
+	}
+	return rePortRate.MatchString(l)
+}
+
+func validPortQuota(s string) bool {
+	l := strings.ToLower(strings.TrimSpace(s))
+	if l == "" || l == "0" || l == "0b" || l == "off" {
+		return true
+	}
+	return rePortQuota.MatchString(l)
+}
+
+// SetPortLimit writes one limits: row (the console's set_port_limit): rate like 10mbit or 5MB, quota like 50G,
+// period day|week|month. Empty or 0 rate and quota remove the row. Limits hot-reload.
 func SetPortLimit(name, port, rate, quota, period string) error {
-	if _, err := strconv.Atoi(port); err != nil {
-		return fmt.Errorf("port %q is not a number", port)
+	port = strings.TrimSpace(port)
+	rate = strings.TrimSpace(rate)
+	quota = strings.TrimSpace(quota)
+	period = strings.TrimSpace(period)
+	pn, err := strconv.Atoi(port)
+	if err != nil || pn < 1 || pn > 65535 {
+		return fmt.Errorf("port %q is not a valid port (1-65535)", port)
 	}
 	switch period {
 	case "", "day", "week", "month":
 	default:
 		return fmt.Errorf("period is day, week or month")
 	}
-	for _, v := range []string{rate, quota} {
-		if strings.ContainsAny(v, " \t\n:#") {
-			return fmt.Errorf("%q is not a rate or quota", v)
-		}
+	if !validPortRate(rate) {
+		return fmt.Errorf("invalid rate %q (use e.g. 10mbit, 500kbit, 5MB, 300k, or 0)", rate)
+	}
+	if !validPortQuota(quota) {
+		return fmt.Errorf("invalid quota %q (use e.g. 50G, 500MB, or 0)", quota)
+	}
+	if strings.EqualFold(rate, "off") {
+		rate = "0"
+	}
+	if strings.EqualFold(quota, "off") {
+		quota = "0"
 	}
 	f := filepath.Join(P.Conf, name+".yml")
 	b, err := os.ReadFile(f)
 	if err != nil {
 		return err
 	}
-	return atomicWrite(f, []byte(setPortLimitYAML(string(b), port, rate, quota, period)), 0o600)
+	if err := atomicWrite(f, []byte(setPortLimitYAML(string(b), port, rate, quota, period)), 0o600); err != nil {
+		return err
+	}
+	if IsAutoKharej(name) {
+		autoSyncHelperSettings(name, "")
+	}
+	return nil
 }
 
 // KharejCreate creates tunnel NAME (empty: Kharej picks) on Kharej through VIA, carrying CARRIER and allowing the

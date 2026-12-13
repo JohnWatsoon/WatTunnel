@@ -604,9 +604,9 @@ func (mgrBackend) Unit(name, action string) error {
 	case "start":
 		return mgr.Start(u)
 	case "stop":
-		return mgr.Stop(u)
+		return mgr.StopFamily(name)
 	case "restart":
-		return mgr.Restart(u)
+		return mgr.RestartFamily(name)
 	}
 	return fmt.Errorf("unknown action %q", action)
 }
@@ -669,6 +669,12 @@ func (mgrBackend) ApplySettings(name string, set map[string]string) error {
 	kharejMu.Lock()
 	defer kharejMu.Unlock()
 	return mgr.ApplySettings(name, set)
+}
+
+func (mgrBackend) ApplySettingsNote(name string, set map[string]string) (string, error) {
+	kharejMu.Lock()
+	defer kharejMu.Unlock()
+	return mgr.ApplySettingsNote(name, set)
 }
 
 func (mgrBackend) SetBoot(name string, on bool) error { return mgr.SetBoot(name, on) }

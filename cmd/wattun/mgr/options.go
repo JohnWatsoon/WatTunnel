@@ -64,8 +64,8 @@ func TunnelOptions(n string) []Option {
 		}
 	}
 	g := "Performance"
-	add(true, Option{Key: "max-mbps", Label: "Speed limit", Group: g, Help: "A ceiling per direction and session, for a link you share or a plan with a cap.",
-		Choices: optNums("MB/s", "no limit", "5", "10", "25", "50", "100"), Custom: &OptRange{Min: 1, Max: 9999, Unit: "MB/s"}})
+	add(true, Option{Key: "max-mbps", Label: "Speed limit", Group: g, Help: "A ceiling per direction and session (synced to the exit server when paired; applies live within ~3 s on 4.6.3+).",
+		Choices: optNums("MB/s", "no limit", "5", "10", "25", "50", "100"), Custom: &OptRange{Min: 0.1, Max: 9999, Float: true, Unit: "MB/s"}})
 	single := strings.Contains(" udp tcp tls ws wss h2 h2c grpc ", " "+cr+" ")
 	add(r == "Iran" && !rev && single, Option{Key: "sessions", Label: "Sessions", Group: g,
 		Help:    "Parallel encrypted sessions. More can pass a route that slows each flow; one is enough on a clean path.",
@@ -182,6 +182,7 @@ func SetTunnelOptions(n string, set map[string]string) error {
 			return fmt.Errorf("Sessions: more than one does not work with reverse (the exit server dials one pool)")
 		}
 	}
+	helperSync := false
 	for _, k := range keys {
 		if v := set[k]; v == "" {
 			UnsetValue(n, k)
@@ -191,6 +192,12 @@ func SetTunnelOptions(n string, set map[string]string) error {
 		if k == "noise" && set[k] != "custom" {
 			UnsetValue(n, "noise-bps")
 		}
+		if isHelperKey(k) {
+			helperSync = true
+		}
+	}
+	if helperSync && IsAutoKharej(n) {
+		autoSyncHelperSettings(n, "")
 	}
 	return nil
 }
@@ -245,24 +252,63 @@ func Settings(n string) TunnelSettings {
 	return st
 }
 
-// ApplySettings checks SET against tunnel N's options, changes the both-ends keys on Kharej first (through the
-// pairing, which applies, restarts and rolls back on its own), then writes the rest here and restarts once.
+// runningVer returns the version reported by tunnel N's running process on /stats, or "" if stopped/unreachable.
+func runningVer(n string) string {
+	return jsonString(StatsRaw(n), "version")
+}
+
+// canHotReloadMaxMB reports whether tunnel N (and, on auto Kharej, every active helper) is running a binary
+// that hot-reloads max-mbps without restarting (>= 4.6.3).
+func canHotReloadMaxMB(n string) bool {
+	if !IsActive(Unit(n)) || verCompare(runningVer(n), "4.6.3") < 0 {
+		return false
+	}
+	if IsAutoKharej(n) {
+		for _, h := range autoHelpers(n) {
+			if IsActive(Unit(h)) && verCompare(runningVer(h), "4.6.3") < 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ApplySettings checks SET against tunnel N's options, changes the both-ends keys (and max-mbps when paired)
+// on Kharej first, then writes locally and restarts only when a key requires a restart.
 // Nothing changes here when Kharej refuses.
 func ApplySettings(n string, set map[string]string) error {
+	_, err := ApplySettingsNote(n, set)
+	return err
+}
+
+// ApplySettingsNote is ApplySettings plus a human-readable summary of whether it hot-reloaded or restarted.
+func ApplySettingsNote(n string, set map[string]string) (string, error) {
 	opts := map[string]Option{}
 	for _, o := range TunnelOptions(n) {
 		opts[o.Key] = o
 	}
 	remote, rdrop := map[string]string{}, []string{}
+	needPair := false
+	onlyMaxMB := len(set) > 0
 	for k, v := range set {
 		o, ok := opts[k]
 		if !ok {
-			return fmt.Errorf("%s is not a setting of %s", k, n)
+			return "", fmt.Errorf("%s is not a setting of %s", k, n)
 		}
 		if err := CheckOption(o, v); err != nil {
-			return err
+			return "", err
 		}
-		if !o.BothEnds || Role(n) != "Iran" || v == o.Value {
+		if k != "max-mbps" {
+			onlyMaxMB = false
+		}
+		if Role(n) != "Iran" || v == o.Value {
+			continue
+		}
+		if o.BothEnds {
+			needPair = true
+		} else if k != "max-mbps" || !IsPaired(n) {
+			// max-mbps syncs to Kharej when paired so download speed is capped too, but never blocks
+			// unpaired tunnels from saving their own local ceiling.
 			continue
 		}
 		if v == "" {
@@ -273,23 +319,35 @@ func ApplySettings(n string, set map[string]string) error {
 	}
 	if len(remote)+len(rdrop) > 0 {
 		if !IsPaired(n) {
-			return fmt.Errorf("this setting must match on the exit server, and %s is not paired: change it on the exit server's console first, then here", n)
-		}
-		_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": KharejTwin(n, nil), "set": remote, "drop": rdrop})
-		if err != nil {
-			return fmt.Errorf("The exit server did not answer, nothing changed: %v", err)
-		}
-		if refused != "" {
-			return fmt.Errorf("The exit server refused, nothing changed: %s", refused)
+			if needPair {
+				return "", fmt.Errorf("this setting must match on the exit server, and %s is not paired: change it on the exit server's console first, then here", n)
+			}
+		} else {
+			_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": KharejTwin(n, nil), "set": remote, "drop": rdrop})
+			if err != nil {
+				return "", fmt.Errorf("The exit server did not answer, nothing changed: %v", err)
+			}
+			if refused != "" {
+				if onlyMaxMB && strings.Contains(strings.ToLower(refused), "own") {
+					return "", fmt.Errorf("The exit server runs an older binary that cannot hot-reload max-mbps on its pairing tunnel; update the exit server first")
+				}
+				return "", fmt.Errorf("The exit server refused, nothing changed: %s", refused)
+			}
 		}
 	}
 	if err := SetTunnelOptions(n, set); err != nil {
-		return err
+		return "", err
 	}
-	if err := Restart(Unit(n)); err != nil {
-		return fmt.Errorf("saved, but %s did not restart: %v", n, err)
+	if onlyMaxMB && canHotReloadMaxMB(n) {
+		if len(remote)+len(rdrop) > 0 {
+			return "Speed limit saved on both servers. Applies within a few seconds, no restart.", nil
+		}
+		return "Speed limit saved. Applies within a few seconds, no restart.", nil
 	}
-	return nil
+	if err := RestartFamily(n); err != nil {
+		return "", fmt.Errorf("saved, but %s did not restart: %v", n, err)
+	}
+	return "Settings applied. " + n + " restarted.", nil
 }
 
 // ACPreset applies anti-censorship preset P to tunnel N. When this end dials, it returns the console command to

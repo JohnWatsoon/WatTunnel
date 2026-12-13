@@ -421,3 +421,29 @@ func TestAllowListUDPOnlyAndFileRecovery(t *testing.T) {
 		t.Fatalf("withDefaultPort IPv6 = %q, want [2001:db8::1]:53", got)
 	}
 }
+
+func TestCfgWatcherHotReloadMaxMB(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.yml")
+	known := func(k string) bool { return k == "mode" || k == "max-mbps" }
+	writeCfg(t, path, "mode: server\nmax-mbps: 10\n", 1)
+	c, err := parseConfig(mustRead(t, path), known)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []float64
+	w := &cfgWatcher{
+		path: path, known: known,
+		onPorts: func(*fileConfig) []error { return nil },
+		onMaxMB: func(mb float64) { got = append(got, mb) },
+	}
+	w.start(c)
+
+	writeCfg(t, path, "mode: server\nmax-mbps: 2.5\n", 2)
+	w.check()
+	writeCfg(t, path, "mode: server\n", 3)
+	w.check()
+
+	if len(got) != 2 || got[0] != 2.5 || got[1] != 0 {
+		t.Fatalf("onMaxMB calls = %v, want [2.5 0]", got)
+	}
+}

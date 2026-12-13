@@ -812,9 +812,14 @@ async function settingsBlock(name,t){
     const both=Object.keys(pend).some(k=>opts.find(o=>o.key===k).both_ends);
     const sum=Object.entries(pend).map(([k,v])=>{const o=opts.find(x=>x.key===k);return o.label+' '+labelOf(o,v)}).join(' · ');
     const tx=el('div','ab-t');tx.append(el('b',null,n+(n===1?' change':' changes')),el('span','lab',sum));
+    const onlyMax=n===1&&('max-mbps' in pend);
+    const actLbl=onlyMax?'Apply':'Apply and restart';
+    const actMsg=onlyMax
+      ?'Saves the speed limit on both servers (when paired). Applies live within a few seconds on 4.6.3+, or restarts once if an older binary is in memory.'
+      :(both?'The exit server changes first; if it refuses, nothing changes here. ':'')+name+' restarts once with the new settings; open connections drop for a few seconds.';
     bar.append(tx,btn('Discard','sec',()=>{Object.keys(pend).forEach(k=>delete pend[k]);rows.forEach(f=>f());draw()}),
-      btn('Apply and restart','pri',()=>act('tunnels/'+enc(name)+'/settings',{method:'PUT',body:{set:pend},title:'Apply '+n+(n===1?' change':' changes'),
-        confirm:(both?'The exit server changes first; if it refuses, nothing changes here. ':'')+name+' restarts once with the new settings; open connections drop for a few seconds.',ok:'Apply and restart'}).then(x=>{if(x){toast('Settings applied. '+name+' restarted.');P.loadOverview();settingsBlock(name,t)}})))};
+      btn(actLbl,'pri',()=>act('tunnels/'+enc(name)+'/settings',{method:'PUT',body:{set:pend},title:'Apply '+n+(n===1?' change':' changes'),
+        confirm:actMsg,ok:actLbl}).then(x=>{if(x){toast(x.note||('Settings applied. '+name+' restarted.'));P.loadOverview();settingsBlock(name,t)}})))};
   [...new Set(opts.map(o=>o.group))].forEach(g=>{
     const box=el('div','ogrp');box.appendChild(el('div','og-t',g));w.appendChild(box);
     opts.filter(o=>o.group===g).forEach(o=>{
@@ -852,7 +857,7 @@ function renderDrawerPorts(name,ports){
   (open?all:all.slice(0,4)).forEach(p=>{const c=el('div','pcard');
     const h=el('div','pc-h');h.append(el('span','pc-port n',p.port),el('span','lab',p.conns+' users'));c.appendChild(h);
     const s=el('div','pc-s');s.append(el('span',null,'↓ '+P.fmtBytes(p.down)),el('span',null,'↑ '+P.fmtBytes(p.up)),el('span','lab',P.fmtRate(p.rate_down)+' MB/s now'));c.appendChild(s);
-    if(p.rate_limit)c.appendChild(el('div','lab','limited to '+(p.rate_limit*8/1e6).toFixed(0)+' Mbit/s'));
+    if(p.rate_limit){const bps=p.rate_limit*8;const rt=bps>=1e6?(bps/1e6).toFixed(bps%1e6?1:0)+' Mbit/s':Math.round(bps/1e3)+' kbit/s';c.appendChild(el('div','lab','limited to '+rt))}
     const pa=el('div','pc-a');pa.appendChild(btn('Limit','sec',()=>limitPort(name,p.port)));
     if(p.quota_limit>0){c.appendChild(quotaBar(p));pa.appendChild(btn('Reset quota','sec',()=>act('tunnels/'+enc(name)+'/quota-reset',{body:{port:+p.port},confirm:'Usage of port '+p.port+' goes back to zero now.',title:'Reset the quota'}).then(r=>{if(r){toast('Quota reset');portsAt=0;P.openDrawer(name)}})))}
     c.appendChild(pa);
@@ -869,7 +874,7 @@ async function movePorts(name,t){
   const v=await ask('Move ports of '+name,{text:'Tick the ports to move. The other tunnel takes them over within seconds, no restart.',fields,ok:'Move'});if(!v)return;
   const ports=ps.filter((p,i)=>v['p'+i]);if(!ports.length){toast('Tick at least one port.',true);return}
   const r=await act('tunnels/'+enc(name)+'/move-ports',{body:{to:v.to,ports}});if(r){toast(r.note);P.loadOverview()}}
-async function limitPort(name,port){const v=await ask('Limit a port of '+name,{fields:[{k:'port',label:'Port',mode:'numeric',value:port||''},{k:'rate',label:'Rate, for example 10mbit (empty = none)'},{k:'quota',label:'Quota, for example 50G (empty = none)'},{k:'period',label:'Quota resets every',options:[['month','month'],['week','week'],['day','day']]}],ok:'Save'});
+async function limitPort(name,port){const v=await ask('Limit a port of '+name,{fields:[{k:'port',label:'Port',mode:'numeric',value:port||''},{k:'rate',label:'Rate, e.g. 10mbit or 5MB (empty = none)'},{k:'quota',label:'Quota, for example 50G (empty = none)'},{k:'period',label:'Quota resets every',options:[['month','month'],['week','week'],['day','day']]}],ok:'Save'});
   if(!v)return;if(await act('tunnels/'+enc(name)+'/limit',{method:'PUT',body:v})){toast('Saved. Limits apply within seconds.');portsAt=0}}
 async function showToken(name){const r=await act('tunnels/'+enc(name)+'/token',{title:'Show the token of '+name});if(!r)return;
   const b=el('div');b.appendChild(el('p','note','Anyone with this token can connect to the exit side. Paste it only into your own servers.'));b.appendChild(tokenBox(r.token,r.svg));info('Token of '+name,b)}

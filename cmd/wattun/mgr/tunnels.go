@@ -210,12 +210,18 @@ func vMbps(s string) bool {
 	if s == "" {
 		return true
 	}
-	if regexp.MustCompile(`^[0-9]{1,4}$`).MatchString(s) {
-		if n, _ := strconv.Atoi(s); n >= 1 {
-			return true
-		}
+	if f, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil && f >= 0.1 && f <= 9999 {
+		return true
 	}
-	Err("Enter a number of MB/s (1-9999).")
+	Err("Enter a number of MB/s (0.1-9999).")
+	return false
+}
+
+func vPortRate(s string) bool {
+	if validPortRate(s) {
+		return true
+	}
+	Err("Enter a rate such as 10mbit, 500kbit, 5MB, 300k (or 0 to turn it off).")
 	return false
 }
 
@@ -910,12 +916,12 @@ func limitsMenu(n string) {
 			case "-", "0", "default":
 				ReplyV = ""
 			}
-			if ReplyV == "" {
-				_ = UnsetValue(n, "max-mbps")
+			note, err := ApplySettingsNote(n, map[string]string{"max-mbps": ReplyV})
+			if err != nil {
+				Err(err.Error())
 			} else {
-				_ = SetValue(n, "max-mbps", ReplyV)
+				Ok(note)
 			}
-			Ok("Saved. Restart '" + n + "' to apply.")
 			Pause()
 		case "e":
 			fmt.Fprintln(Stdout)
@@ -923,7 +929,7 @@ func limitsMenu(n string) {
 				continue
 			}
 			lport := ReplyV
-			if !AskOK("Rate limit (e.g. 5MB, 300k, 0 = none)", "0", vPoolBytes) {
+			if !AskOK("Rate limit (e.g. 10mbit, 5MB, 300k, 0 = none)", "0", vPortRate) {
 				continue
 			}
 			lrate := ReplyV
@@ -940,12 +946,16 @@ func limitsMenu(n string) {
 					lper = strings.ToLower(ReplyV)
 				}
 			}
-			f := filepath.Join(P.Conf, n+".yml")
-			if err := atomicWrite(f, []byte(setPortLimitYAML(p2ReadText(f), lport, lrate, lquota, lper)), 0o600); err != nil {
-				Err("Could not write config.")
+			if err := SetPortLimit(n, lport, lrate, lquota, lper); err != nil {
+				Err(err.Error())
+				Pause()
 				continue
 			}
-			Ok("Saved limit for port " + lport + ". Hot-reloaded automatically by engine.")
+			if v := runningVer(n); v != "" && verCompare(v, "4.6.3") < 0 && strings.ContainsAny(strings.ToLower(lrate), "itps") {
+				Warn("Saved limit for port " + lport + ", but '" + n + "' runs an older binary (" + v + ") in memory; restart it once to apply bit-unit rates.")
+			} else {
+				Ok("Saved limit for port " + lport + ". Applies within ~3 s (no restart).")
+			}
 			Pause()
 		case "r":
 			fmt.Fprintln(Stdout)
@@ -1065,7 +1075,7 @@ func deleteNow(n string) {
 			os.Remove(filepath.Join(P.Conf, u+ext))
 		}
 	}
-	for _, ext := range []string{".link", ".bondretest", ".bondretest.tmp", ".bondfail", ".bondfail.tmp", ".keepopen", ".finalized", ".iranip", ".repaste"} {
+	for _, ext := range []string{".link", ".bondretest", ".bondretest.tmp", ".bondfail", ".bondfail.tmp", ".keepopen", ".finalized", ".trimmed", ".iranip", ".repaste"} {
 		os.Remove(filepath.Join(P.Conf, n+ext))
 	}
 	for _, ext := range []string{".down", ".cycles", ".retest", ".sla_triggered", ".autoprune", ".autoprune.done", ".autowiden", ".autowiden.down", ".abandoned"} {
@@ -1325,6 +1335,13 @@ func buildDeck(n, r, run, car string) *deck {
 		item('R', "k", "New key", "", "Rotate PSK and regenerate token")
 		if IsReverse(n) && CompanionOf(n) == "" {
 			item('R', "h", "Entry IP", "", "Change the entry peer address (reverse tunnel)")
+		}
+		if IsAutoKharej(n) {
+			if AutoIsTrimmed(n) {
+				item('R', "a", "Reopen carriers", "trimmed", "Restore all planned auto carriers and helpers")
+			} else {
+				item('R', "a", "Trim carriers", "", "Keep only the active carrier(s) and stop unused helpers")
+			}
 		}
 	} else {
 		item('R', "t", "New token", "", "Replace the exit server, key and carrier (ports stay)")
@@ -1607,7 +1624,9 @@ func tunnelPage(n string) {
 		case "r":
 			fmt.Fprintln(Stdout)
 			if Confirm("Restart '"+n+"'? Open connections drop.", false) {
-				_ = p2Systemctl("restart", Unit(n))
+				if err := RestartFamily(n); err != nil {
+					Err(err.Error())
+				}
 			}
 		case "s":
 			fmt.Fprintln(Stdout)
@@ -1657,6 +1676,9 @@ func tunnelPage(n string) {
 		case "a":
 			if r == "Iran" {
 				runFlow("auto_menu", n)
+			} else if r == "Kharej" && IsAutoKharej(n) {
+				kharejTrimFlow(n)
+				Pause()
 			}
 		case "h":
 			title := ""
@@ -1683,6 +1705,78 @@ func orStr(s, def string) string {
 		return s
 	}
 	return def
+}
+
+// RestartFamily restarts tunnel N and, for an auto exit tunnel, every active helper (NAME-r, NAME-e-*)
+// so one restart refreshes the entire family (4.6.3).
+func RestartFamily(n string) error {
+	var firstErr error
+	if !IsAutoKharej(n) || IsActive(Unit(n)) || !AutoIsTrimmed(n) {
+		firstErr = Restart(Unit(n))
+	}
+	if IsAutoKharej(n) {
+		for _, h := range autoHelpers(n) {
+			if IsActive(Unit(h)) {
+				if err := Restart(Unit(h)); err != nil && firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+	}
+	return firstErr
+}
+
+// StopFamily stops tunnel N and, for an auto exit tunnel, every active helper.
+func StopFamily(n string) error {
+	firstErr := Stop(Unit(n))
+	if IsAutoKharej(n) {
+		for _, h := range autoHelpers(n) {
+			if IsActive(Unit(h)) {
+				if err := Stop(Unit(h)); err != nil && firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+	}
+	return firstErr
+}
+
+func kharejTrimFlow(n string) {
+	if AutoIsTrimmed(n) {
+		Page("Reopen carriers", n)
+		Hint("Restores all planned auto carriers and extended helpers so the entry server can retest anytime.")
+		fmt.Fprintln(Stdout)
+		if !Confirm("Reopen all carriers on '"+n+"'?", true) {
+			return
+		}
+		if err := AutoReopenCarriers(n); err != nil {
+			Err(err.Error())
+			return
+		}
+		Ok("Reopened all planned carriers on '" + n + "'.")
+		return
+	}
+	Page("Trim carriers", n)
+	live := inUse(n)
+	if live == "" {
+		Warn("No active carrier detected on '" + n + "'. Connect the entry server first so trimming knows what to keep.")
+		return
+	}
+	Say("  Active now: " + BOLD + live + RST)
+	Hint("Stops and removes unused carriers/helpers to reduce RAM and CPU. You can restore them anytime with Reopen carriers.")
+	fmt.Fprintln(Stdout)
+	if !Confirm("Trim '"+n+"' to only ["+live+"]?", false) {
+		return
+	}
+	res, err := AutoTrimCarriers(n)
+	if err != nil {
+		Err(err.Error())
+		return
+	}
+	Ok("Trimmed '" + n + "' to active carrier(s): " + live)
+	if len(res.Dropped) > 0 {
+		Hint("Stopped/removed: " + strings.Join(res.Dropped, ", "))
+	}
 }
 
 // start_unit (bash 2366): the sandbox template, enable + wait for active, the

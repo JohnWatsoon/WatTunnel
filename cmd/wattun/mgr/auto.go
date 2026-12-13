@@ -674,8 +674,9 @@ func autoExtLive(parent string) (live []string, status int) {
 			continue
 		}
 		s := StatsRaw(n)
-		if s != "" && strings.Contains(s, `"clients"`) {
-			if strings.Contains(jsonFieldArray(s, "clients"), `"ip"`) {
+		if s != "" && (strings.Contains(s, `"clients"`) || strings.Contains(s, `"alive"`)) {
+			arr := jsonFieldArray(s, "clients")
+			if strings.Contains(arr, `"ip"`) || strings.Contains(arr, `"age_ms"`) || strings.Contains(s, `"alive": true`) {
 				live = append(live, n)
 			}
 		} else {
@@ -1397,6 +1398,10 @@ func autoNeedsReopen(n string) bool {
 	if !IsAutoKharej(n) {
 		return false
 	}
+	// Owner intentionally trimmed unused carriers to save RAM/CPU (4.6.3): never auto-reopen until asked.
+	if fileExists(filepath.Join(P.Conf, n+".trimmed")) {
+		return false
+	}
 	for _, m := range []string{n + ".finalized", n + ".keepopen"} {
 		if fileExists(filepath.Join(P.Conf, m)) {
 			return true
@@ -1468,6 +1473,12 @@ func autoReopen(n string) error {
 		return fmt.Errorf("No auto token for '%s'.", n)
 	}
 	wasOn := IsActive(Unit(n)) || IsEnabled(Unit(n))
+	for _, u := range autoHelpers(n) {
+		if IsActive(Unit(u)) || IsEnabled(Unit(u)) {
+			wasOn = true
+			break
+		}
+	}
 	if IsReverse(n) && fileExists(filepath.Join(P.Conf, n+".iranip")) {
 		pip := Cfg(n, "peer-icmp")
 		if pip == "" {
@@ -1509,6 +1520,7 @@ func autoReopen(n string) error {
 	}
 	os.Remove(filepath.Join(P.Conf, n+".finalized"))
 	os.Remove(filepath.Join(P.Conf, n+".keepopen"))
+	os.Remove(filepath.Join(P.Conf, n+".trimmed"))
 	for _, m := range []string{n + ".autowiden", n + ".autowiden.down", n + ".abandoned"} {
 		os.Remove(filepath.Join(P.Run, m))
 	}
@@ -1559,6 +1571,77 @@ func isReopenDropKey(k string) bool {
 		return true
 	}
 	return strings.HasPrefix(k, "peer-")
+}
+
+// AutoIsTrimmed reports whether auto exit tunnel N was trimmed to its active carrier(s).
+func AutoIsTrimmed(n string) bool {
+	return fileExists(filepath.Join(P.Conf, n+".trimmed"))
+}
+
+// TrimResult describes what AutoTrimCarriers kept and what it stopped/removed.
+type TrimResult struct {
+	KeptDirect  []string `json:"kept_direct,omitempty"`
+	KeptReverse []string `json:"kept_reverse,omitempty"`
+	KeptExt     []string `json:"kept_ext,omitempty"`
+	Dropped     []string `json:"dropped,omitempty"`
+}
+
+// AutoTrimCarriers inspects an auto exit tunnel N, detects which direct, reverse or shape-only (-e-*)
+// carrier(s) currently have a live client, keeps only those, and stops/removes the unused helpers to
+// reclaim RAM and CPU (4.6.3). Reversed by AutoReopenCarriers.
+func AutoTrimCarriers(n string) (TrimResult, error) {
+	var res TrimResult
+	if !IsAutoKharej(n) {
+		return res, fmt.Errorf("'%s' is not an auto exit tunnel", n)
+	}
+	if _, st := autoExtLive(n); st == 1 {
+		return res, fmt.Errorf("could not read /stats of a running helper on '%s'; refusing to trim blind", n)
+	}
+	anD, anR, anE := autoLive(n)
+	if len(anD) == 0 && len(anR) == 0 && len(anE) == 0 {
+		return res, fmt.Errorf("no active carrier detected on '%s'; connect the entry server first so trimming knows what to keep", n)
+	}
+	res.KeptDirect, res.KeptReverse, res.KeptExt = anD, anR, anE
+	keepExt := map[string]bool{}
+	for _, c := range anE {
+		keepExt[autoExtChild(n, c)] = true
+	}
+	for _, u := range autoExtNames(n) {
+		if !keepExt[u] {
+			autoDropUnit(u)
+			res.Dropped = append(res.Dropped, u)
+		}
+	}
+	if fileExists(filepath.Join(P.Conf, n+"-r.yml")) {
+		if len(anR) == 0 {
+			autoDropUnit(n + "-r")
+			res.Dropped = append(res.Dropped, n+"-r")
+		} else {
+			if err := autoSetCarriers(n, "", strings.Join(anR, " ")); err != nil {
+				return res, err
+			}
+			_ = Restart(Unit(n + "-r"))
+		}
+	}
+	if len(anD) > 0 {
+		if err := autoSetCarriers(n, strings.Join(anD, " "), ""); err != nil {
+			return res, err
+		}
+		_ = Restart(Unit(n))
+	} else {
+		// Only shape-only (-e-*) or reverse (-r) helper(s) are live: stop the idle main bond unit while
+		// preserving NAME.yml and NAME.token so settings, ports and Reopen remain intact.
+		_ = Disable(Unit(n))
+		res.Dropped = append(res.Dropped, n+" (stopped)")
+	}
+	_ = writeFile0600(filepath.Join(P.Conf, n+".trimmed"), inUse(n)+"\n")
+	return res, nil
+}
+
+// AutoReopenCarriers restores all planned carriers and helpers of a previously trimmed auto exit tunnel.
+func AutoReopenCarriers(n string) error {
+	os.Remove(filepath.Join(P.Conf, n+".trimmed"))
+	return autoReopen(n)
 }
 
 // auto_migrate_all — migrate any legacy narrowed/finalized auto Kharej tunnels.

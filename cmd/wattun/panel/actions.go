@@ -452,13 +452,27 @@ func (s *Server) apiTunnelSettingsSet(c *call) {
 		keys = append(keys, k+"="+v)
 	}
 	sort.Strings(keys)
-	err := s.be.ApplySettings(c.arg[0], in.Set)
+	var (
+		note string
+		err  error
+	)
+	if sn, ok := s.be.(interface {
+		ApplySettingsNote(string, map[string]string) (string, error)
+	}); ok {
+		note, err = sn.ApplySettingsNote(c.arg[0], in.Set)
+	} else {
+		err = s.be.ApplySettings(c.arg[0], in.Set)
+	}
 	s.audit(c, "settings "+strings.Join(keys, " "), c.arg[0], errText(err))
 	if err != nil {
 		c.fail(http.StatusConflict, err.Error())
 		return
 	}
-	c.ok(map[string]bool{"ok": true})
+	res := map[string]any{"ok": true}
+	if note != "" {
+		res["note"] = note
+	}
+	c.ok(res)
 }
 
 func (s *Server) apiBoot(c *call) {

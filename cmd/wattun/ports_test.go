@@ -395,3 +395,48 @@ func TestApplyLimitsClearsRemovedQuotaUsage(t *testing.T) {
 		t.Fatalf("re-added quota inherited stale usage %d", st.qused.Load())
 	}
 }
+
+func TestParseRateBitAndByteUnits(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int64
+	}{
+		{"0", 0},
+		{"0mbit", 0},
+		{"1000", 1000},
+		{"300k", 300_000},
+		{"5MB", 5_000_000},
+		{"5MB/s", 5_000_000},
+		{"10mbit", 1_250_000},
+		{"10mbit/s", 1_250_000},
+		{"10mbps", 1_250_000},
+		{"10Mbps", 1_250_000},
+		{"500kbit", 62_500},
+		{"500kbps", 62_500},
+		{"1gbit", 125_000_000},
+		{"1gbps", 125_000_000},
+		{"4bit", 1}, // tiny non-zero bit rate floors to 1 B/s instead of unlimited 0
+	}
+	for _, tc := range cases {
+		got, err := parseRate(tc.in)
+		if err != nil {
+			t.Errorf("parseRate(%q) unexpected error: %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("parseRate(%q) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+	for _, bad := range []string{"", "10mbi", "-5mbit", "NaN", "Inf", "abc", "100000000TB"} {
+		if v, err := parseRate(bad); err == nil {
+			t.Errorf("parseRate(%q) = %d, want error", bad, v)
+		}
+	}
+	ls, err := parseLimitItem("443 rate=10mbit quota=50GB period=month")
+	if err != nil {
+		t.Fatalf("parseLimitItem bit rate failed: %v", err)
+	}
+	if ls.Port != 443 || ls.Rate != 1_250_000 || ls.Quota != 50_000_000_000 || ls.Period != "month" {
+		t.Fatalf("parseLimitItem = %+v", ls)
+	}
+}
