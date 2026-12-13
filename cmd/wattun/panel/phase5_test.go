@@ -309,3 +309,25 @@ func TestApiAllowPorts(t *testing.T) {
 		t.Fatalf("missing tunnel: %d %s", w.Code, w.Body)
 	}
 }
+
+// 4.6.3: viaOfExcept routes tunnel.delete / stop / restart around the tunnel being acted on when a sibling
+// channel (or pairing link) exists to the same exit server, preventing Kharej refuseSelf errors.
+func TestViaOfExceptAvoidsTargetTunnel(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	s.kh = []Kharej{{
+		Host:   "203.0.113.9",
+		Online: true,
+		Via:    []string{"t1", "t2"},
+		Twins:  map[string]string{"t1": "t1-r", "t2": "t2"},
+	}}
+	// t1 is active in fakeBE; add a second active tunnel via viaOfExcept check against fakeBE's t1 and t2.
+	// fakeBE has t1 (Active:true) and t2 (Active:false) — verify link preference and fallback when only t1 is active.
+	if via, _, _ := s.viaOfExcept("203.0.113.9", "t1", "t1-r"); via != "t1" {
+		t.Fatalf("single active fallback via = %q, want t1", via)
+	}
+	s.kh[0].Link = "link-kh"
+	s.kh[0].Via = []string{"t1", "link-kh"}
+	if via, _, _ := s.viaOfExcept("203.0.113.9", "t1", "t1-r"); via != "link-kh" {
+		t.Fatalf("link channel via = %q, want link-kh", via)
+	}
+}

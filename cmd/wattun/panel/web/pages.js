@@ -875,8 +875,10 @@ async function showToken(name){const r=await act('tunnels/'+enc(name)+'/token',{
   const b=el('div');b.appendChild(el('p','note','Anyone with this token can connect to the exit side. Paste it only into your own servers.'));b.appendChild(tokenBox(r.token,r.svg));info('Token of '+name,b)}
 async function deleteTunnel(name,t){
   // paired: its Kharej; not paired: the one Kharej that has a tunnel of the same name (the panel makes both halves so)
-  const same=S.ov.kharej.filter(x=>(x.tunnels||[]).some(r=>r.name===name));
-  const k=S.ov.kharej.find(x=>x.via.includes(name))||(same.length===1?same[0]:null);const tn=(k&&k.twins&&k.twins[name])||name;const twin=k&&(k.tunnels||[]).find(x=>x.name===tn);
+  const base=s=>String(s||'').replace(/-r$/,'').replace(/-e-.*$/,'');
+  const same=S.ov.kharej.filter(x=>(x.tunnels||[]).some(r=>r.name===name||base(r.name)===base(name)));
+  const k=S.ov.kharej.find(x=>x.via.includes(name))||(same.length===1?same[0]:null);const tn=(k&&k.twins&&k.twins[name])||name;
+  const twin=k&&((k.tunnels||[]).find(x=>x.name===tn)||(k.tunnels||[]).find(x=>base(x.name)===base(tn)));
   const fields=[];if(twin)fields.push({k:'alsoK',label:'Also delete '+twin.name+' on '+k.host,check:true,value:true});
   const v=await ask('Delete '+name,{full:true,danger:true,ok:'Delete',fields,text:'Stops '+name+' and deletes its config, key and token on this server.'+(k&&!twin?' Its exit side stays (no tunnel of the same name there).':'')});
   if(!v)return;const body={password:v.password,code:v.code};if(v.alsoK)body.kharej=twin.name;

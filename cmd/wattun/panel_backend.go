@@ -497,6 +497,9 @@ func (mgrBackend) Kharej() []panel.Kharej {
 							}
 						}
 					}
+				} else if twin := mgr.CachedKharejTwin(v, names); twin != "" {
+					// 4.6.3: keep twin mapping for stopped tunnels so Delete still offers removing the exit half
+					k.Twins[v] = twin
 				}
 			}
 			break

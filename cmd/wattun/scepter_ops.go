@@ -1830,12 +1830,91 @@ func findBlock(lines []string, key string) (int, int) {
 
 // ---- tunnel.delete / tunnel.start|stop|restart ----
 
+// autoParent resolves the parent tunnel name when NAME is a hidden auto helper (BASE-r or BASE-e-SHAPE)
+// whose parent BASE.yml exists. Non-helper tunnels return NAME unchanged.
+func (o *fileScepterOps) autoParent(name string) string {
+	if p, ok := strings.CutSuffix(name, "-r"); ok && p != "" && o.exists(p) {
+		return p
+	}
+	if i := strings.Index(name, "-e-"); i > 0 {
+		if b, err := os.ReadFile(o.path(name, "autoext")); err == nil {
+			if p := strings.TrimSpace(string(b)); p != "" && o.exists(p) {
+				return p
+			}
+		}
+		if p := name[:i]; o.exists(p) {
+			return p
+		}
+	}
+	return name
+}
+
+// autoHelpers returns the hidden helper units belonging to parent NAME: NAME-r (if present) and every
+// NAME-e-SHAPE helper whose .autoext names NAME (or lacks .autoext and is a direct child of NAME).
+func (o *fileScepterOps) autoHelpers(name string) []string {
+	var helpers []string
+	seen := map[string]bool{}
+	add := func(h string) {
+		if h != "" && h != name && !seen[h] && o.exists(h) {
+			seen[h] = true
+			helpers = append(helpers, h)
+		}
+	}
+	add(name + "-r")
+	exts, _ := filepath.Glob(filepath.Join(o.conf, name+"-e-*.autoext"))
+	for _, x := range exts {
+		if b, err := os.ReadFile(x); err == nil && strings.TrimSpace(string(b)) == name {
+			add(strings.TrimSuffix(filepath.Base(x), ".autoext"))
+		}
+	}
+	// Also catch shaped helpers whose .autoext marker is missing, without touching another tunnel's helpers
+	// (e.g. b-e-x-e-gre belongs to b-e-x, not b).
+	ymls, _ := filepath.Glob(filepath.Join(o.conf, name+"-e-*.yml"))
+	prefix := name + "-e-"
+	for _, y := range ymls {
+		h := strings.TrimSuffix(filepath.Base(y), ".yml")
+		if seen[h] {
+			continue
+		}
+		if b, err := os.ReadFile(o.path(h, "autoext")); err == nil {
+			if strings.TrimSpace(string(b)) == name {
+				add(h)
+			}
+			continue
+		}
+		if tail := strings.TrimPrefix(h, prefix); tail != "" && !strings.Contains(tail, "-e-") {
+			add(h)
+		}
+	}
+	return helpers
+}
+
+// cleanStateFiles removes ephemeral runtime/state/marker files of a stopped tunnel unit so /etc/wattun
+// does not accumulate stale .pn / .quota.json / .totals.json files after delete (4.6.3).
+func (o *fileScepterOps) cleanStateFiles(name string) {
+	for _, ext := range []string{
+		"yml.pn", "yml.quota.json", "yml.totals.json", "yml.totals.json.host",
+		"iranip", "keepopen", "finalized", "repaste", "ech", "auto", "atres", "atuse",
+	} {
+		_ = os.Remove(o.path(name, ext))
+	}
+}
+
 func (o *fileScepterOps) Delete(name string) (map[string]any, int) {
+	// 4.6.3: deleting any half of an auto tunnel (NAME-r or NAME-e-SHAPE) deletes the whole auto family so
+	// the parent never stays in "waiting" and hidden helpers never linger in htop.
+	name = o.autoParent(name)
 	if p, code := o.refuseSelf(name); code != wat.CodeOK {
 		return p, code
 	}
 	if !o.exists(name) {
 		return map[string]any{"name": name}, wat.CodeNotFound
+	}
+	helpers := o.autoHelpers(name)
+	for _, h := range helpers {
+		if p, code := o.refuseSelf(h); code != wat.CodeOK {
+			return p, code
+		}
 	}
 	// the unit first: a delete that cannot stop its tunnel deletes nothing
 	if err := o.unit(name, "stop"); err != nil {
@@ -1846,8 +1925,7 @@ func (o *fileScepterOps) Delete(name string) (map[string]any, int) {
 	}
 	o.disableUnit(name) // best effort: a never-enabled unit is fine (round-2 F6, 2026-11-22: through the
 	// o.unit seam like every other unit action — Delete was the one direct runSystemctl caller left)
-	// reversible by construction (plan D3): everything moves aside to .bak, nothing is destroyed. Undone
-	// (renamed back) if any step fails, so a half-deleted tunnel cannot exist.
+	// reversible by construction (plan D3): parent config/key/token move aside to .bak, undone if any step fails.
 	var moved []string
 	for _, ext := range []string{"key", "token", "yml"} { // yml LAST: it is what makes the unit runnable
 		src := o.path(name, ext)
@@ -1862,26 +1940,18 @@ func (o *fileScepterOps) Delete(name string) (map[string]any, int) {
 		}
 		moved = append(moved, src)
 	}
-	// an auto tunnel's hidden units go with it (4.1.2): its reverse companion NAME-r and the shaped helpers whose
-	// .autoext names it kept running on the parent's key after the parent was gone
-	helpers := []string{name + "-r"}
-	exts, _ := filepath.Glob(filepath.Join(o.conf, name+"-e-*.autoext"))
-	for _, x := range exts {
-		if b, err := os.ReadFile(x); err == nil && strings.TrimSpace(string(b)) == name {
-			helpers = append(helpers, strings.TrimSuffix(filepath.Base(x), ".autoext"))
-		}
-	}
+	// parent is stopped (SIGTERM state flush done): drop ephemeral state/marker files
+	o.cleanStateFiles(name)
+	// an auto tunnel's hidden units go with it (4.1.2 / 4.6.3): stop, wait for exit so SIGTERM does not
+	// rewrite state files, disable, and remove helper configs + state files cleanly.
 	for _, h := range helpers {
-		if !o.exists(h) {
-			continue
-		}
 		_ = o.unit(h, "stop")
+		_ = o.waitActive(h, false)
 		o.disableUnit(h)
-		for _, ext := range []string{"autoext", "iranip", "yml"} {
-			if src := o.path(h, ext); fileExists(src) {
-				_ = os.Rename(src, src+".bak")
-			}
+		for _, ext := range []string{"autoext", "iranip", "yml", "autoext.bak", "iranip.bak", "yml.bak"} {
+			_ = os.Remove(o.path(h, ext))
 		}
+		o.cleanStateFiles(h)
 	}
 	o.logf("scepter ops: deleted tunnel %s (files kept as .bak)", name)
 	return map[string]any{"name": name, "stopped": true, "backup": o.path(name, "yml") + ".bak"}, wat.CodeOK

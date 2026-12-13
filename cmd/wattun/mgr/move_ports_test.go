@@ -133,6 +133,36 @@ func TestKharejTwinNeverCrossMatchesUnrelatedSingleTunnel(t *testing.T) {
 	}
 }
 
+func TestCachedKharejTwin(t *testing.T) {
+	oldP := P
+	P.Conf = t.TempDir()
+	t.Cleanup(func() {
+		P = oldP
+		twinMu.Lock()
+		delete(twins, "iran")
+		delete(twins, "stopped")
+		twinMu.Unlock()
+	})
+	os.WriteFile(filepath.Join(P.Conf, "iran.yml"), []byte("mode: client\ncarrier: udp\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "stopped.yml"), []byte("mode: client\ncarrier: ws\nreverse: true\n"), 0o600)
+	twinMu.Lock()
+	twins["iran"] = "kharej"
+	twinMu.Unlock()
+
+	if got := CachedKharejTwin("iran", nil); got != "" {
+		t.Fatalf("empty names should return empty, got %q", got)
+	}
+	if got := CachedKharejTwin("iran", []string{"kharej", "other"}); got != "kharej" {
+		t.Fatalf("cached twin = %q, want kharej", got)
+	}
+	if got := CachedKharejTwin("stopped", []string{"stopped-r", "other"}); got != "stopped-r" {
+		t.Fatalf("name-matched reverse twin = %q, want stopped-r", got)
+	}
+	if got := CachedKharejTwin("unrelated", []string{"only-one"}); got != "" {
+		t.Fatalf("unrelated tunnel must not cross-match single item, got %q", got)
+	}
+}
+
 // A tunnel switched to reverse after its twin was cached: the cache still said "tunnel", so moved ports went to
 // the direct half's allowlist and every one was refused (field 4.5.3). The cached name follows the switch.
 func TestKharejTwinFollowsReverse(t *testing.T) {

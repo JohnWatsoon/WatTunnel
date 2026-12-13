@@ -697,7 +697,7 @@ func (s *Server) apiDelete(c *call) {
 			c.fail(http.StatusBadRequest, "This tunnel has no pairing to delete through.")
 			return
 		}
-		if s.kharejDelete(c, host, in.Kharej) != nil {
+		if s.kharejDelete(c, host, in.Kharej, name) != nil {
 			return
 		}
 	}
@@ -828,6 +828,8 @@ func (s *Server) apiNew(c *call) {
 					say("Could not delete %s on the exit server (%v %s): delete it there by hand.", in.Name, derr, refused)
 				}
 				s.refreshKharej()
+			} else {
+				s.refreshKharej()
 			}
 			return err
 		})
@@ -867,18 +869,45 @@ func (s *Server) via(c *call, host string) (string, bool) {
 	return v, v != ""
 }
 
+func baseTunnelName(n string) string {
+	n = strings.TrimSuffix(n, "-r")
+	if i := strings.Index(n, "-e-"); i > 0 {
+		n = n[:i]
+	}
+	return n
+}
+
 func (s *Server) viaOf(host string) (string, int, string) {
+	return s.viaOfExcept(host, "", "")
+}
+
+// viaOfExcept prefers the host's pairing link or any active tunnel OTHER than the one being deleted, stopped or
+// restarted, so Kharej never hits refuseSelf when a sibling channel exists (4.6.3).
+func (s *Server) viaOfExcept(host, avoidLocal, avoidRemote string) (string, int, string) {
+	avoidBase := baseTunnelName(avoidRemote)
 	for _, k := range s.kharejSnap() {
 		if k.Host != host {
 			continue
 		}
+		fallback := ""
 		for _, v := range k.Via {
 			if v == k.Link && k.Online { // the pairing link is hidden from the tunnel list; it answered the last poll
 				return v, 0, ""
 			}
-			if t, ok := s.tunnel(v); ok && t.Active {
+			if t, ok := s.tunnel(v); !ok || !t.Active {
+				continue
+			}
+			skip := (avoidLocal != "" && v == avoidLocal) ||
+				(avoidRemote != "" && (k.Twins[v] == avoidRemote || (k.Twins[v] != "" && baseTunnelName(k.Twins[v]) == avoidBase) || baseTunnelName(v) == avoidBase))
+			if !skip {
 				return v, 0, ""
 			}
+			if fallback == "" {
+				fallback = v
+			}
+		}
+		if fallback != "" {
+			return fallback, 0, ""
 		}
 		return "", http.StatusConflict, "No running tunnel reaches " + host + ": start one, or use the exit server's own console."
 	}
@@ -887,9 +916,14 @@ func (s *Server) viaOf(host string) (string, int, string) {
 
 // kharejDo runs CMD on Kharej; TARGET is "host" or "host/tunnel" (the audit's target).
 func (s *Server) kharejDo(c *call, action, target, cmd string, args map[string]any) (map[string]any, bool) {
+	return s.kharejDoExcept(c, action, target, cmd, args, "", "")
+}
+
+func (s *Server) kharejDoExcept(c *call, action, target, cmd string, args map[string]any, avoidLocal, avoidRemote string) (map[string]any, bool) {
 	host, _, _ := strings.Cut(target, "/")
-	via, ok := s.via(c, host)
-	if !ok {
+	via, code, msg := s.viaOfExcept(host, avoidLocal, avoidRemote)
+	if via == "" {
+		c.fail(code, msg)
 		return nil, false
 	}
 	p, refused, err := s.be.KharejCall(via, cmd, args)
@@ -912,7 +946,11 @@ func (s *Server) apiKharejUnit(c *call) {
 		c.fail(http.StatusBadRequest, "name and action (start, stop, restart) are needed")
 		return
 	}
-	if _, ok := s.kharejDo(c, "kharej "+in.Action, c.arg[0]+"/"+in.Name, "tunnel."+in.Action, map[string]any{"name": in.Name}); ok {
+	avoidRemote := ""
+	if in.Action == "stop" || in.Action == "restart" {
+		avoidRemote = in.Name
+	}
+	if _, ok := s.kharejDoExcept(c, "kharej "+in.Action, c.arg[0]+"/"+in.Name, "tunnel."+in.Action, map[string]any{"name": in.Name}, "", avoidRemote); ok {
 		s.audit(c, "kharej "+in.Action, c.arg[0]+"/"+in.Name, "ok")
 		s.refreshKharej()
 		c.ok(map[string]bool{"ok": true})

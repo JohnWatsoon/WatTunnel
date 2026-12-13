@@ -119,13 +119,13 @@ func (s *Server) apiKharejDelete(c *call) {
 		c.fail(http.StatusBadRequest, "Type the tunnel's name to delete it on the exit server.")
 		return
 	}
-	if err := s.kharejDelete(c, c.arg[0], in.Name); err == nil {
+	if err := s.kharejDelete(c, c.arg[0], in.Name, ""); err == nil {
 		c.ok(map[string]bool{"ok": true})
 	}
 }
 
-func (s *Server) kharejDelete(c *call, host, name string) error {
-	if _, ok := s.kharejDo(c, "kharej delete", host+"/"+name, "tunnel.delete", map[string]any{"name": name, "confirm": name}); !ok {
+func (s *Server) kharejDelete(c *call, host, name, avoidLocal string) error {
+	if _, ok := s.kharejDoExcept(c, "kharej delete", host+"/"+name, "tunnel.delete", map[string]any{"name": name, "confirm": name}, avoidLocal, name); !ok {
 		return errors.New("refused")
 	}
 	s.audit(c, "kharej delete", host+"/"+name, "ok")

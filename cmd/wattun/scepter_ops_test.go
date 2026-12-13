@@ -2077,3 +2077,60 @@ func TestFileScepterOpsRandomPortFirewallAndRawSwitch(t *testing.T) {
 		t.Fatalf("checkLink(spray) should skip kernel UDP bind check: %v", err)
 	}
 }
+
+// 4.6.3: deleting a hidden helper (NAME-r or NAME-e-SHAPE) resolves the parent auto tunnel and removes the
+// entire family (parent + -r + all -e-* helpers, including helpers missing .autoext) plus ephemeral state
+// files (.pn, .quota.json, .totals.json), while refusing if o.self is anywhere in the family.
+func TestFileScepterOpsDeleteHelperResolvesParentAndCleansState(t *testing.T) {
+	o, fu, conf := testOps2(t)
+	w := func(n, s string) { os.WriteFile(filepath.Join(conf, n), []byte(s), 0o600) }
+	w("a.yml", "mode: server\n")
+	w("a.key", "secret\n")
+	w("a.yml.pn", "12\n")
+	w("a.yml.totals.json", "{}\n")
+	w("a.iranip", "1.2.3.4\n")
+	w("a-r.yml", "mode: server\n")
+	w("a-r.yml.pn", "3\n")
+	w("a-e-l2tpv3.yml", "mode: server\n")
+	w("a-e-l2tpv3.autoext", "a\n")
+	w("a-e-l2tpv3.yml.quota.json", "{}\n")
+	w("a-e-vxlan.yml", "mode: server\n") // helper missing .autoext must still be cleaned up
+	w("a-e-other-e-gre.yml", "mode: server\n")
+	w("a-e-other-e-gre.autoext", "a-e-other\n")
+
+	// refuseSelf must also fire when o.self is one of the auto helpers
+	o.self = "a-r"
+	if _, code := o.Delete("a-e-l2tpv3"); code != wat.CodeBadRequest {
+		t.Fatalf("delete when o.self is a-r: got %d, want CodeBadRequest", code)
+	}
+	if !o.exists("a") || !o.exists("a-e-l2tpv3") {
+		t.Fatal("refused delete must leave family untouched")
+	}
+
+	// Deleting via helper name a-e-l2tpv3 deletes parent a, a-r, a-e-l2tpv3, a-e-vxlan and state files
+	o.self = "link-1"
+	if p, code := o.Delete("a-e-l2tpv3"); code != wat.CodeOK || p["name"] != "a" {
+		t.Fatalf("delete via helper: %d %v", code, p)
+	}
+	for _, u := range []string{"a", "a-r", "a-e-l2tpv3", "a-e-vxlan"} {
+		if o.exists(u) || !fu.did(u+":stop") || !fu.did(u+":disable") {
+			t.Fatalf("unit %s not stopped/disabled/removed", u)
+		}
+	}
+	for _, gone := range []string{
+		"a.yml.pn", "a.yml.totals.json", "a.iranip",
+		"a-r.yml", "a-r.yml.bak", "a-r.yml.pn",
+		"a-e-l2tpv3.yml", "a-e-l2tpv3.autoext", "a-e-l2tpv3.yml.quota.json",
+		"a-e-vxlan.yml",
+	} {
+		if _, err := os.Stat(filepath.Join(conf, gone)); !os.IsNotExist(err) {
+			t.Fatalf("leftover file %s still present in conf dir", gone)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(conf, "a.yml.bak")); err != nil {
+		t.Fatalf("parent backup a.yml.bak missing: %v", err)
+	}
+	if !o.exists("a-e-other-e-gre") {
+		t.Fatal("unrelated tunnel helper a-e-other-e-gre was deleted")
+	}
+}

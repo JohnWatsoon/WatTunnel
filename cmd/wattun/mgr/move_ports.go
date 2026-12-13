@@ -290,6 +290,24 @@ func KharejTwin(n string, names []string) string {
 	return twinByList(n, names)
 }
 
+// CachedKharejTwin resolves Iran tunnel N's exit twin against NAMES without dialing N's scepter socket (used
+// for stopped/inactive tunnels in the web panel so Delete still knows which exit tunnel to remove, 4.6.3).
+func CachedKharejTwin(n string, names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	twinMu.Lock()
+	t := twins[n]
+	twinMu.Unlock()
+	if m := twinOf(t, names, IsReverse(n)); m != "" {
+		return m
+	}
+	if m := twinOf(n, names, IsReverse(n)); m != "" {
+		return m
+	}
+	return ""
+}
+
 // twinOf matches Kharej's hello name HELLO to its listed tunnels: the name itself, else its reverse half, else
 // the one listed tunnel of that family. "" = no match (an empty list trusts the hello).
 func twinOf(hello string, names []string, rev bool) string {
