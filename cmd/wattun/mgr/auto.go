@@ -2114,9 +2114,22 @@ func autoCurrentKey(name string) string {
 func autoTest(tok Token) (done func()) {
 	done = func() {}
 	atDone = nil
+	// 4.6.3: reset every per-run control/accounting global at the start of each test; previously a single 'q'
+	// (or ctl stop) left atStop=true for the rest of the wattun process, making every later test exit at i=0
+	// with "The test was ended before any carrier finished".
+	atStop = false
+	atGSkip = ""
+	atMovedMB = 0
+	atPeak = 0
+	atSecs = 0
+	atNote = ""
+	atCtlHit.Store(0)
 	if kd, err := atPrep(tok.Key); err == nil { // the probes dial with the tunnel key
 		atKeyFile, atTok = kd.dir+"/key", tok
 		done = func() { atKeyFile = ""; kd.cleanup() }
+	}
+	if atPreset == "reverse" && atKeyFile != "" {
+		atWakeReverseCompanion(tok)
 	}
 	csLast, ctSNI, ctFull = cdnScanRes{}, tok.SNI, false
 	if tok.SNI != "" && cdnOK() { // one scan for all CDN carriers with a Cloudflare-proxyable port
@@ -2446,10 +2459,58 @@ func atProbeRun(i, waitSecs int, measure bool) {
 	atMeasure(i, mp)
 }
 
+// atWakeReverseCompanion sends a brief direct knock (up to 2 s per carrier, stopping on the first link)
+// before a reverse-only test on an auto token so Kharej's autowatch sees this server's IP and creates
+// <NAME>-r.yml immediately (4.6.3). Best-effort: if direct is completely filtered, it returns after a few
+// seconds and the reverse probes proceed normally.
+func atWakeReverseCompanion(tok Token) {
+	d := planPart(tok.Auto, "d")
+	addr := hostOf(tok.Peer)
+	if d == "" || addr == "" {
+		return
+	}
+	type knock struct{ car, peer string }
+	var knocks []knock
+	if isIPv4(addr) {
+		knocks = append(knocks, knock{"icmp", addr})
+	}
+	if p := planPort(d, "udp"); p != "" {
+		knocks = append(knocks, knock{"udp", JoinHP(addr, p)})
+	}
+	if len(knocks) == 0 {
+		if p := planPort(d, "tcp"); p != "" {
+			knocks = append(knocks, knock{"tcp", JoinHP(addr, p)})
+		}
+	}
+	for _, k := range knocks {
+		mp := envFreeMetricsPort()
+		dmap, ok := atFreePort(mp+1, map[int]bool{mp: true})
+		if !ok {
+			return
+		}
+		args := []string{"-mode", "client", "-carrier", k.car, "-peer", k.peer, "-key-file", atKeyFile,
+			"-metrics", fmt.Sprintf("127.0.0.1:%d", mp), "-map", fmt.Sprintf("%d:1@127.0.0.1", dmap)}
+		if k.car == "icmp" && tok.Icmp != "" {
+			args = append(args, "-icmp-type", tok.Icmp)
+		}
+		p, err := envSpawnClient(args, "")
+		if err != nil || p == nil {
+			continue
+		}
+		alive := atWaitAlive(mp, 2)
+		p.Kill()
+		if alive {
+			// give Kharej's autowatch a moment to read /stats and start NAME-r.yml
+			timeSleep(1500)
+			return
+		}
+	}
+}
+
 // atWaitForConnect: connect-only probe timeout for pairing (faster than full screening on direct legs).
 func atWaitForConnect(v variant) int {
 	if v.Kind == "r" {
-		return 32
+		return 36
 	}
 	return 5
 }
@@ -2527,11 +2588,11 @@ func autoConnectFirst(tok Token) (atChoice, error) {
 	return c, fmt.Errorf("no carrier connected")
 }
 
-// atWaitFor: seconds a probe waits for its link. A reverse leg waits for Kharej's companion to dial in, and its
-// dialers back off up to 30 s (main.go SetMaxBackoff) while nothing listens, so 8 s missed every later variant.
+// atWaitFor: seconds a probe waits for its link. A reverse leg waits for Kharej's companion to dial in;
+// 4.6.3+ servers cap reverse dial backoff at 10 s, and 36 s also covers older servers' 30 s backoff + handshake.
 func atWaitFor(v variant) int {
 	if v.Kind == "r" {
-		return 32
+		return 36
 	}
 	return 8
 }

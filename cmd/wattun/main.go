@@ -1028,7 +1028,9 @@ func main() {
 		case pc != nil && !server:
 			pio = pc
 		case pc != nil:
-			pc.SetMaxBackoff(30 * time.Second) // the client may be listening on another carrier only
+			// 4.6.3: cap reverse dial backoff at 10 s (was 30 s, which plus TLS/H2/gRPC handshake missed
+			// Iran's 32 s reverse-test probe window on existing *-r companions).
+			pc.SetMaxBackoff(10 * time.Second) // the client may be listening on another carrier only
 			pc.SetDialLog(carrier+" reverse dial", log.Printf)
 			raw = wat.NewReverseDialRaw(pc)
 		}
