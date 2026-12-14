@@ -1029,9 +1029,9 @@ func main() {
 		case pc != nil && !server:
 			pio = pc
 		case pc != nil:
-			// 4.6.3: cap reverse dial backoff at 10 s (was 30 s, which plus TLS/H2/gRPC handshake missed
-			// Iran's 32 s reverse-test probe window on existing *-r companions).
-			pc.SetMaxBackoff(10 * time.Second) // the client may be listening on another carrier only
+			// 4.6.3: cap reverse dial backoff at 8 s (was 30 s, which plus TLS/H2/gRPC handshake missed
+			// Iran's 32 s reverse-test probe / 25 s waitLink windows on existing *-r companions).
+			pc.SetMaxBackoff(8 * time.Second) // the client may be listening on another carrier only
 			pc.SetDialLog(carrier+" reverse dial", log.Printf)
 			raw = wat.NewReverseDialRaw(pc)
 		}
@@ -1179,12 +1179,18 @@ func main() {
 			list = append(list, s)
 		}
 		tun = newTunnel(list)
-		tunRef.Store(tun)       // -ech ladder's DoH hook (2.9.0)
+		tunRef.Store(tun) // -ech ladder's DoH hook (2.9.0)
+		// 4.6.3: on a client (entry server), a stale /etc/wattun/.pairing from another exit server must not hide
+		// this tunnel's own token bootstrap; also pass the token-derived credential as an extra proof.
+		var tokBoot *wat.PairingConfig
+		if tokPair != nil && pairingOrigin == scepterFromFile {
+			tokBoot, _ = wat.ParsePairingTokenField(tokPair.field10, []byte(tokPair.key))
+		}
 		if *scepterCall != "" { // one-shot cockpit command (3.5.0 phase B): dial, run, print, exit
-			os.Exit(runScepterCall(tun, *scepterCall, *scepterArgs, claimsPath(*cfgPath)))
+			os.Exit(runScepterCall(tun, *scepterCall, *scepterArgs, claimsPath(*cfgPath), tokBoot))
 		}
 		if cfg.Pairing != nil {
-			hub := startScepterClient(tun, *cfgPath)
+			hub := startScepterClient(tun, *cfgPath, tokBoot)
 			// The latch's client side (owner directive 2026-11-22): `latch-port: N` on a client run means
 			// "the peer's latch is at peerhost:N" — while the tunnel is down, contact it automatically
 			// (proof + hello + ping, one attempt per latchRetryEvery) and keep the revived channel warm;
@@ -1198,7 +1204,7 @@ func main() {
 				} else {
 					startLatchRevive(&latchRevive{
 						alive: tun.alive, pair: cfg.Pairing,
-						claims: func() []*wat.PairingConfig { return readClaims(claimsPath(*cfgPath)) },
+						claims: func() []*wat.PairingConfig { return clientExtraProofs(claimsPath(*cfgPath), tokBoot) },
 						addr:   net.JoinHostPort(host, strconv.Itoa(*latchPort)),
 						logf:   log.Printf,
 						inband: func() { go hub.callRaw("scepter.ping", nil, "", io.Discard) },

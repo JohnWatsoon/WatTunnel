@@ -26,6 +26,19 @@ func lockFile(p string) bool {
 	return true
 }
 
+// lockFileWait retries lockFile up to wait so a short-lived heal pass does not drop an explicit auto-ip call.
+func lockFileWait(p string, wait time.Duration) bool {
+	for end := time.Now().Add(wait); ; {
+		if lockFile(p) {
+			return true
+		}
+		if time.Now().After(end) {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // WriteLock is the one-writer lock (panel plan D3): a blocking flock on $RUN/write.lock, held only around one
 // config write or unit enable/disable. The console, the web panel, Kharej's remote ops and the bash manager all
 // take it, so two of them never interleave a rewrite. Waits up to 10 s, then gives up with a plain error.

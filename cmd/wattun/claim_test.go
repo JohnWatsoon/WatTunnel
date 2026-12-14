@@ -154,3 +154,25 @@ func TestAddClaimConcurrent(t *testing.T) {
 		t.Fatalf("concurrent claims kept %d of 20", n)
 	}
 }
+
+func TestReadClaimsNewestFirstAndClientExtraProofs(t *testing.T) {
+	cp := claimsPath(filepath.Join(t.TempDir(), "ir.yml"))
+	base, _ := wat.ParsePairingLine(testPairingLine("full"))
+	for i := 0; i < 20; i++ {
+		p := *base
+		p.UUID[0] = byte(i)
+		if err := addClaim(cp, p.Line()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cs := readClaims(cp)
+	if len(cs) != 20 || cs[0].UUID[0] != 19 || cs[19].UUID[0] != 0 {
+		t.Fatalf("readClaims must return newest first: len=%d first=%d last=%d", len(cs), cs[0].UUID[0], cs[len(cs)-1].UUID[0])
+	}
+	tokBoot := *base
+	tokBoot.UUID[0] = 0xfe
+	ex := clientExtraProofs(cp, &tokBoot)
+	if len(ex) != 21 || ex[0].UUID[0] != 0xfe || ex[1].UUID[0] != 19 {
+		t.Fatalf("clientExtraProofs order wrong: len=%d [0]=%x [1]=%d", len(ex), ex[0].UUID[0], ex[1].UUID[0])
+	}
+}

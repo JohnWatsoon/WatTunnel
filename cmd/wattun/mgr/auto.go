@@ -1125,8 +1125,16 @@ func autoIP(name, ip string) error {
 	if !isIPv4(ip) && !strings.Contains(ip, ":") {
 		return fmt.Errorf("Usage: wattun-manager auto-ip %s IRAN_IP", name)
 	}
+	r := name + "-r"
+	existed := fileExists(filepath.Join(P.Conf, r+".yml"))
 	if err := companionCreate(name, ip, false); err != nil {
 		return err
+	}
+	// 4.6.3: even when NAME-r.yml already existed with the same IP (so companionCreate returned early),
+	// restart NAME-r so a companion sitting in retry backoff reconnects immediately for a reverse test.
+	if existed {
+		_ = Enable(Unit(r))
+		_ = Restart(Unit(r))
 	}
 	_ = systemctlQ("stop", P.Prefix+"-autowatch-"+name+".service")
 	ensureHealTimer()
@@ -2192,27 +2200,91 @@ func autoCurrentKey(name string) string {
 // auto_test — run the screening over all variants (duration-based 8-16 MB probes; the
 // 3.3.8+ always-open lifecycle: NO auto-narrow/prune). Probing goes through the
 // spawnClient adapter; ranking is P3's atRank.
-// It returns the cleanup of the probe key: callers defer it, since autoRefine and atTune probe again after the
-// screening (deleting the key on return made every re-measure fail "no link" and picked a slower carrier).
-func autoTest(tok Token) (done func()) {
-	done = func() {}
+// atRevVia / atRevName hold the paired Kharej channel and remote auto tunnel name when a wizard just created
+// an auto tunnel on Kharej, so atKickReverse knows which NAME-r companion to create/restart before reverse probes.
+var (
+	atRevVia  string
+	atRevName string
+)
+
+// atResetRunState clears every per-run control and accounting global before starting a carrier test so a
+// previous stopped/failed run within the same interactive wattun process can never poison the next run (4.6.3).
+func atResetRunState() {
 	atDone = nil
-	// 4.6.3: reset every per-run control/accounting global at the start of each test; previously a single 'q'
-	// (or ctl stop) left atStop=true for the rest of the wattun process, making every later test exit at i=0
-	// with "The test was ended before any carrier finished".
 	atStop = false
+	atAct = ""
 	atGSkip = ""
+	atCtlHit.Store(0)
 	atMovedMB = 0
 	atPeak = 0
 	atSecs = 0
 	atNote = ""
-	atCtlHit.Store(0)
+	atPlan = ""
+	atStreams = 0
+}
+
+// atKickReverse ensures Kharej's hidden NAME-r reverse companion exists and is freshly restarted out of retry
+// backoff right before Iran starts reverse probing/linking (4.6.3). Skips when atTunnel is itself a live
+// reverse tunnel so its active companion is never disrupted; falls back to tunnel.restart for older Kharej,
+// and to atWakeReverseCompanion when no pairing channel exists.
+func atKickReverse(tok Token, allowKnock bool) {
+	if atTunnel != "" && IsReverse(atTunnel) && IsActive(Unit(atTunnel)) {
+		return
+	}
+	via, rname := atRevVia, atRevName
+	host := hostOf(tok.Peer)
+	if via == "" && atTunnel != "" && IsPaired(atTunnel) {
+		via = atTunnel
+		rname = KharejTwin(atTunnel, nil)
+	}
+	if via == "" && host != "" {
+		if l := linkTo(host); l != "" && IsActive(Unit(l)) {
+			via = l
+		} else {
+			for _, n := range ManagedTunnels() {
+				if Role(n) == "Iran" && IsPaired(n) && PairHost(n) == host && IsActive(Unit(n)) {
+					via = n
+					break
+				}
+			}
+		}
+	}
+	if via != "" {
+		if rname == "" && atTunnel != "" {
+			rname = KharejTwin(atTunnel, nil)
+		}
+		if rname != "" {
+			args := map[string]any{"name": rname}
+			if ip := publicIPNow(); ip != "" {
+				args["iranip"] = ip
+			}
+			_, refused, err := KharejCall(via, "auto.reverse", args)
+			if err == nil && refused == "" {
+				return
+			}
+			// Older exit servers (< 4.6.3) have no auto.reverse: restart NAME-r directly as fallback.
+			if err == nil && strings.Contains(strings.ToLower(refused), "unknown") {
+				_, _, _ = KharejCall(via, "tunnel.restart", map[string]any{"name": rname + "-r"})
+				return
+			}
+		}
+	}
+	if allowKnock && atKeyFile != "" {
+		atWakeReverseCompanion(tok)
+	}
+}
+
+// It returns the cleanup of the probe key: callers defer it, since autoRefine and atTune probe again after the
+// screening (deleting the key on return made every re-measure fail "no link" and picked a slower carrier).
+func autoTest(tok Token) (done func()) {
+	done = func() {}
+	atResetRunState()
 	if kd, err := atPrep(tok.Key); err == nil { // the probes dial with the tunnel key
 		atKeyFile, atTok = kd.dir+"/key", tok
 		done = func() { atKeyFile = ""; kd.cleanup() }
 	}
-	if atPreset == "reverse" && atKeyFile != "" {
-		atWakeReverseCompanion(tok)
+	if (atPreset == "reverse" || atPreset == "normal" || atPreset == "all") && planPart(tok.Auto, "r") != "" {
+		atKickReverse(tok, atPreset == "reverse")
 	}
 	csLast, ctSNI, ctFull = cdnScanRes{}, tok.SNI, false
 	if tok.SNI != "" && cdnOK() { // one scan for all CDN carriers with a Cloudflare-proxyable port
@@ -2230,10 +2302,16 @@ func autoTest(tok Token) (done func()) {
 	autoVariants(tok)
 	n := len(av)
 	atKeys = IsTTY && (atKeysTTY || !NonInteractive)
-	defer func() { atKeys = false }()
 	if atKeys {
+		drainKeys()
 		Hint("While a carrier is tested: s skips it, q stops and ranks what was measured so far.")
 	}
+	defer func() {
+		if atKeys {
+			drainKeys()
+		}
+		atKeys = false
+	}()
 	if machineOut() {
 		fmt.Fprintf(Stdout, "ATPRESET=%s\nATPLAN=%d\n", atPreset, n)
 	}
@@ -2380,8 +2458,10 @@ func atKeyPoll() int32 {
 		}
 		switch b {
 		case 's', 'S':
+			drainKeys()
 			return atCtlSkip
 		case 'q', 'Q': // not Enter (pressed while waiting) and not Esc (arrow keys start with it)
+			drainKeys()
 			return atCtlStop
 		}
 	}
@@ -2624,9 +2704,8 @@ func autoConnectVariants(tok Token) {
 // with zero speed tests and returns immediately on the very first carrier that connects (4.5.6).
 func autoConnectFirst(tok Token) (atChoice, error) {
 	var c atChoice
-	atDone = nil
-	atStop = false
-	atCtlHit.Store(0)
+	atResetRunState()
+	defer func() { atStop = false }()
 	done := func() {}
 	if kd, err := atPrep(tok.Key); err == nil {
 		atKeyFile, atTok = kd.dir+"/key", tok
@@ -2638,10 +2717,23 @@ func autoConnectFirst(tok Token) (atChoice, error) {
 		return c, fmt.Errorf("no carriers in pairing token")
 	}
 	atKeys = IsTTY && (atKeysTTY || !NonInteractive)
-	defer func() { atKeys = false }()
+	if atKeys {
+		drainKeys()
+	}
+	defer func() {
+		if atKeys {
+			drainKeys()
+		}
+		atKeys = false
+	}()
+	kickedRev := false
 	for i := 0; i < len(av); i++ {
 		if atStop {
 			break
+		}
+		if av[i].Kind == "r" && !kickedRev {
+			kickedRev = true
+			atKickReverse(tok, false)
 		}
 		if h := atCtlPoll(av[i].Label); h != 0 {
 			if h == atCtlStop {
@@ -2852,6 +2944,8 @@ func autoIranFront(tok Token) (atChoice, error) {
 	if tok.Auto == "" {
 		return c, fmt.Errorf("This auto token has no test plan. Make a new token on the exit server (wattun 2.1.0 or newer).")
 	}
+	atResetRunState()
+	defer func() { atStop = false }()
 	atPendingRev = nil
 	if NI.Test == "connect" {
 		return autoConnectFirst(tok)
@@ -3047,7 +3141,12 @@ func autoRefine(rank []int) []int {
 	}
 	saved, savedStreams := atMB, atStreams
 	atStreams = 16
+	kickedRev := false
 	for _, i := range top {
+		if av[i].Kind == "r" && !kickedRev {
+			kickedRev = true
+			atKickReverse(atTok, false)
+		}
 		rate := maxF(ar[i].Down, ar[i].Up)
 		mb := atProbeMB(rate, 1.5, atFinalMBMax)
 		if mb < atFinalMBMin {
@@ -3061,6 +3160,7 @@ func autoRefine(rank []int) []int {
 			ar[i] = was
 			atEmit(i)
 			if h == atCtlStop {
+				atStop = true
 				break
 			}
 			continue
@@ -3327,6 +3427,7 @@ func autoApply(name string, ch atChoice, tuneKeys []string) error {
 				_ = SetValue(name, "listen", "\":"+rport+"\"")
 			}
 		}
+		atKickReverse(atTok, false)
 	}
 	for _, l := range strings.Split(ch.Extra, "\n") {
 		if l == "" {
@@ -3399,6 +3500,9 @@ func atTune(sel []int) (tune string, keys []string, mb int) {
 	// variant as its baseline.
 	savedSkip, savedMB := atSkip, atMB
 	atSkip, atMB = "", atTuneProbeMB
+	if av[target].Kind == "r" {
+		atKickReverse(atTok, false)
+	}
 	atProbe(target, atWaitFor(av[target]))
 	mb += 2 * atMB
 	if !ar[target].OK { // no baseline, no comparison: keep engine auto values
@@ -3468,6 +3572,12 @@ func autoTestCmd(name string) error {
 		ft, tok = f, f.tok
 		defer ft.close()
 	}
+	savedTunnel, savedVerify := atTunnel, atVerify
+	defer func() {
+		atTunnel, atVerify = savedTunnel, savedVerify
+		atStop = false
+	}()
+	atResetRunState()
 	atTunnel = name
 	atSkip = atSkipReverseKeys(name)
 	atQuiet = false
@@ -3633,6 +3743,12 @@ func autoRetest(name string) error {
 	if err != nil || tok.Auto == "" {
 		return fmt.Errorf("not an auto tunnel")
 	}
+	savedTunnel, savedVerify := atTunnel, atVerify
+	defer func() {
+		atTunnel, atVerify = savedTunnel, savedVerify
+		atStop = false
+	}()
+	atResetRunState()
 	atTunnel = name
 	atQuiet = true
 	atMB = 1

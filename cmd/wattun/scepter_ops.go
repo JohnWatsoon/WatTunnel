@@ -113,6 +113,7 @@ type fileScepterOps struct {
 	updProbe   func(newBin string) (string, error) // sanity-run the staged binary; returns its -version
 	updLaunch  func(stage, bin string) error       // hand the job to systemd (production: systemd-run)
 	updPrevVer func(prev string) string            // -version of the wattun.prev binary ("" when it will not run)
+	autoIPRun  func(name, ip string) error         // test seam for auto-ip child invocation
 }
 
 // scepterProbe is one live probe listener: a short-lived server unit (NAME = the probe id) that exists only so
@@ -273,17 +274,97 @@ func (o *fileScepterOps) createAuto(name, ports, cdn, addr string) (map[string]a
 	return map[string]any{"name": name, "carrier": "auto", "allow": ports, "token": tok}, wat.CodeOK
 }
 
+// knownIranIP returns the entry server's IP if Kharej already knows it from an existing .iranip file or
+// from the pairing unit's own config/stats (4.6.3 fallback when iranip was omitted in tunnel.create or auto.reverse).
+func (o *fileScepterOps) knownIranIP() string {
+	readIP := func(path string) string {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return ""
+		}
+		first := strings.Trim(strings.TrimSpace(strings.SplitN(string(b), "\n", 2)[0]), "[]")
+		if ip := net.ParseIP(first); ip != nil {
+			return ip.String()
+		}
+		return ""
+	}
+	if o.self != "" {
+		if ip := readIP(o.path(o.self, "iranip")); ip != "" {
+			return ip
+		}
+	}
+	if matches, _ := filepath.Glob(filepath.Join(o.conf, "*.iranip")); len(matches) > 0 {
+		sort.Strings(matches)
+		for _, m := range matches {
+			if ip := readIP(m); ip != "" {
+				return ip
+			}
+		}
+	}
+	if o.self != "" {
+		if b, err := os.ReadFile(o.path(o.self, "yml")); err == nil {
+			if cfg, err := parseConfig(string(b), nil); err == nil {
+				for _, k := range []string{"peer-icmp", "peer", "peer-tcp", "peer-tls", "peer-udp"} {
+					if v, _ := cfg.get(k); v != "" {
+						h := v
+						if host, _, err := net.SplitHostPort(v); err == nil {
+							h = host
+						}
+						h = strings.Trim(strings.TrimSpace(h), "[]")
+						if ip := net.ParseIP(h); ip != nil {
+							return ip.String()
+						}
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // autoIP runs the manager's auto-ip for NAME: Kharej's hidden NAME-r reverse companion, dialing Iran at IP.
-func (o *fileScepterOps) autoIP(name, ip string) {
+func (o *fileScepterOps) autoIP(name, ip string) error {
+	if o.autoIPRun != nil {
+		return o.autoIPRun(name, ip)
+	}
 	bin, err := os.Executable()
 	if err != nil {
-		return
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "auto-ip", name, ip)
 	cmd.Env = append(os.Environ(), "WAT_CONF="+o.conf, "NONINTERACTIVE=1", "NO_COLOR=1")
-	_ = cmd.Run() // best effort: heal still learns the IP from the first direct link
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		o.logf("scepter ops: auto-ip %s %s failed: %v (%s)", name, ip, err, msg)
+		return fmt.Errorf("auto-ip failed: %v", err)
+	}
+	return nil
+}
+
+// AutoReverse: auto.reverse {name, iranip?} — creates/updates NAME-r for Iran's IP and restarts it out of
+// backoff right when Iran starts a reverse test or link check (4.6.3).
+func (o *fileScepterOps) AutoReverse(name, ip string) (map[string]any, int) {
+	name = o.autoParent(name)
+	if !o.exists(name) {
+		return map[string]any{"name": name}, wat.CodeNotFound
+	}
+	cleanIP := strings.Trim(strings.TrimSpace(ip), "[]")
+	if parsed := net.ParseIP(cleanIP); parsed != nil {
+		cleanIP = parsed.String()
+	} else {
+		cleanIP = o.knownIranIP()
+	}
+	if cleanIP == "" {
+		return map[string]any{"detail": "entry server IP unknown"}, wat.CodeBadRequest
+	}
+	if err := o.autoIP(name, cleanIP); err != nil {
+		return map[string]any{"detail": err.Error()}, wat.CodeInternal
+	}
+	o.logf("scepter ops: auto.reverse kicked %s-r for %s", name, cleanIP)
+	return map[string]any{"name": name, "iranip": cleanIP, "restarted": true}, wat.CodeOK
 }
 
 func (o *fileScepterOps) Create(spec wat.ScepterTunnelSpec) (map[string]any, int) {
@@ -307,10 +388,18 @@ func (o *fileScepterOps) Create(spec wat.ScepterTunnelSpec) (map[string]any, int
 	}
 	if spec.Carrier == "auto" {
 		p, code := o.createAuto(name, spec.Ports, spec.Params["sni"], strings.Trim(spec.Params["addr"], "[]"))
-		if ip := net.ParseIP(strings.Trim(spec.Params["iranip"], "[]")); code == wat.CodeOK && ip != nil {
-			// 4.1.2: Iran sends its IP, so the reverse companion dials it now instead of after a direct link
-			// (a reverse-only test never made one, and every reverse row failed)
-			o.autoIP(name, ip.String())
+		if code == wat.CodeOK {
+			iranIP := ""
+			if ip := net.ParseIP(strings.Trim(spec.Params["iranip"], "[]")); ip != nil {
+				iranIP = ip.String()
+			} else {
+				iranIP = o.knownIranIP()
+			}
+			if iranIP != "" {
+				// 4.1.2 / 4.6.3: set up Kharej's hidden reverse companion immediately using Iran's IP
+				// (or the pairing unit's known IP), logging any failure instead of ignoring it silently.
+				_ = o.autoIP(name, iranIP)
+			}
 		}
 		return p, code
 	}
@@ -2583,13 +2672,13 @@ func parseScepterCallArgs(s string) (map[string]any, string, error) {
 // comes from the ordinary -config/-pair-to machinery, exactly like the run itself), run ONE command and print
 // every raw response line (chunks included) as JSONL on stdout. Exit code: 0 when the command was answered —
 // the machine code rides the JSON, the caller parses it — 1 on a transport failure (stderr).
-func runScepterCall(tun *tunnel, cmd, argsJSON, claimsFile string) int {
+func runScepterCall(tun *tunnel, cmd, argsJSON, claimsFile string, tokBoot *wat.PairingConfig) int {
 	args, id, err := parseScepterCallArgs(argsJSON)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "-scepter-args: %v\n", err)
 		return 1
 	}
-	c, err := wat.DialScepter(tun.pick(), readClaims(claimsFile)...) // a claimed box proves its own credential (Handoff 4 R2)
+	c, err := wat.DialScepter(tun.pick(), clientExtraProofs(claimsFile, tokBoot)...) // a claimed box proves its own credential (Handoff 4 R2)
 	if errors.Is(err, wat.ErrScepterDenied) {
 		fmt.Fprintf(os.Stderr, "scepter-call: %v\n", err)
 		return 1

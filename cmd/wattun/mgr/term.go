@@ -96,11 +96,34 @@ func keyByte() (byte, bool) {
 // keyByteTimeout reads one byte with a deadline; ok=false on EOF or timeout,
 // timedOut tells the two apart.
 func keyByteTimeout(d time.Duration) (b byte, ok, timedOut bool) {
+	t := time.NewTimer(d)
+	defer t.Stop()
 	select {
 	case r := <-keyChan():
 		return r.b, r.ok, false
-	case <-time.After(d):
+	case <-t.C:
 		return 0, false, true
+	}
+}
+
+// inIsTTY reports whether In is currently a live terminal (false in tests that swap In to a strings.Reader).
+func inIsTTY() bool {
+	f, ok := In.(*os.File)
+	return ok && isTTY(f)
+}
+
+// drainKeys discards any already-buffered TTY keypresses so extra/repeated s/q keys from a carrier test
+// cannot spill into the next probe or quit the menu right after. Guarded by inIsTTY so scripted tests
+// that pre-load In with upcoming prompts are untouched.
+func drainKeys() {
+	if !inIsTTY() {
+		return
+	}
+	for {
+		_, ok, _ := keyByteTimeout(time.Millisecond)
+		if !ok {
+			return
+		}
 	}
 }
 

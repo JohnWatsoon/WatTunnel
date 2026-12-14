@@ -177,6 +177,28 @@ func TestUsagePrintsSelf(t *testing.T) {
 	}
 }
 
+func TestAutoIPDispatchPassesIP(t *testing.T) {
+	InitColor(false, 8)
+	setTempConf(t)
+	saveRegistry(t)
+	os.WriteFile(filepath.Join(P.Conf, "srv.yml"), []byte("mode: server\n"), 0o600)
+	var gotName, gotIP string
+	locked := false
+	Register("mgr_lock_wait", func(args ...string) int { locked = true; return 0 })
+	Register("auto_ip", func(args ...string) int {
+		if len(args) >= 2 {
+			gotName, gotIP = args[0], args[1]
+		}
+		return 0
+	})
+	if rc := runCommand("auto-ip", []string{"auto-ip", "srv", "198.51.100.7"}); rc != 0 {
+		t.Fatalf("auto-ip rc = %d", rc)
+	}
+	if !locked || gotName != "srv" || gotIP != "198.51.100.7" {
+		t.Fatalf("auto-ip dispatch = locked:%v name:%q ip:%q, want true srv 198.51.100.7", locked, gotName, gotIP)
+	}
+}
+
 // saveRegistry restores the real route table after a test swaps entries.
 func saveRegistry(t *testing.T) {
 	t.Helper()

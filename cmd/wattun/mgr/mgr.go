@@ -365,10 +365,10 @@ func runCommand(cmd string, args []string) int {
 		if !NeedTunnel(name) {
 			return 1
 		}
-		if dispatch("mgr_lock") != 0 { // lock held (bash: mgr_lock || return 0)
-			return 0
+		if dispatch("mgr_lock_wait") != 0 {
+			return 1
 		}
-		return dispatch("auto_ip", name, pos(args, 2))
+		return dispatch("auto_ip", name, pos(args, 1))
 	case "auto-widen":
 		if !NeedTunnel(posNI(args, 0)) {
 			return 1

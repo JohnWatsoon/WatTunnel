@@ -1163,6 +1163,7 @@ var scepterCmds = map[string]scepterCmd{
 	"tunnel.restart":   {minCap: CapManage, fn: cmdTunnelUnit("restart"), needsOps: true},
 	"limits.set":       {minCap: CapManage, fn: cmdLimitsSet, needsOps: true},
 	"limits.reset":     {minCap: CapManage, fn: cmdLimitsReset, needsOps: true},
+	"auto.reverse":     {minCap: CapManage, fn: cmdAutoReverse, needsOps: true},
 	"preset.list":      {minCap: CapManage, fn: cmdPresetList}, // the catalog is engine-owned: no ops, no phase-B server needed
 	"preset.apply":     {minCap: CapManage, fn: cmdPresetApply, needsOps: true},
 	"tunnel.keyrotate": {minCap: CapManage, fn: cmdTunnelKeyRotate, needsOps: true},
@@ -1991,6 +1992,28 @@ func cmdLimitsReset(ss *ScepterState, req ScepterRequest) (map[string]any, int) 
 	return ss.ops.ResetLimits(name, port)
 }
 
+type autoReverseOps interface {
+	AutoReverse(name, ip string) (map[string]any, int)
+}
+
+// cmdAutoReverse: auto.reverse {name, iranip?} — creates/updates NAME-r for Iran's IP and restarts it out of
+// retry backoff right before Iran runs a reverse test or connects (4.6.3). Idempotent, not journaled.
+func cmdAutoReverse(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
+	name, ok := argString(req.Args, "name")
+	if !ok || name == "" {
+		return nil, CodeBadRequest
+	}
+	ip, ok := argString(req.Args, "iranip")
+	if !ok {
+		return nil, CodeBadRequest
+	}
+	ar, ok := ss.ops.(autoReverseOps)
+	if !ok {
+		return nil, CodeUnknownCmd
+	}
+	return ar.AutoReverse(name, ip)
+}
+
 // ---- remote carrier work (phase C) ----
 //
 // test.open / test.close / carrier.change / auto.test / auto.rows / auto.apply. The engine layer stays thin
@@ -2438,7 +2461,9 @@ func ScepterProof(p *PairingConfig, sid uint64) string {
 }
 
 // scepterMaxProofs bounds the hello's proof list (a client offers one per credential it holds).
-const scepterMaxProofs = 16
+// Raised from 16 to 64 in 4.6.3 (wire-compatible: older servers slice proofs[:16], and clients now send
+// newest claims first so recent pairings always fit inside the first 16).
+const scepterMaxProofs = 64
 
 // helloProven is the first exchange of an in-band scepter stream: only scepter.hello is served, and only with a
 // proof of the current pairing key. While the credential is the token bootstrap (claimer set) a proven hello

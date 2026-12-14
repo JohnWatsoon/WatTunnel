@@ -146,3 +146,45 @@ func TestAutoTrimAndReopenShapeOnly(t *testing.T) {
 		t.Fatal("AutoReopenCarriers did not restore extended helpers")
 	}
 }
+
+func TestAutoIPRestartsExistingCompanionAndResetRunState(t *testing.T) {
+	setTempConf(t)
+	var restarts []string
+	origSys := sysdRun
+	t.Cleanup(func() { sysdRun = origSys })
+	sysdRun = func(args ...string) error {
+		if len(args) >= 2 && args[0] == "restart" {
+			restarts = append(restarts, args[1])
+		}
+		return nil
+	}
+
+	tok := MakeToken("auto", "5.6.7.8", "k1", "/wat", "", "", "443", "", "d=udp:8443;r=tcp:9443")
+	os.WriteFile(filepath.Join(P.Conf, "srv.token"), []byte(tok+"\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "srv.yml"), []byte("mode: server\ncarrier: icmp+udp\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "srv.iranip"), []byte("198.51.100.9\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "srv-r.yml"), []byte("# WatTunnel - Kharej reverse side of auto tunnel 'srv' (Iran 198.51.100.9).\nmode: server\ncarrier: tcp\npeer-icmp: 198.51.100.9\n"), 0o600)
+
+	if err := autoIP("srv", "198.51.100.9"); err != nil {
+		t.Fatalf("autoIP same IP: %v", err)
+	}
+	wantUnit := Unit("srv-r")
+	found := false
+	for _, r := range restarts {
+		if r == wantUnit {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("autoIP did not restart existing %s out of backoff; restarts=%v", wantUnit, restarts)
+	}
+
+	// Verify atResetRunState clears all per-run globals.
+	atStop, atAct, atGSkip, atMovedMB, atPlan, atStreams = true, "stop", "tcp", 42, "100 MB", 16
+	atCtlHit.Store(atCtlStop)
+	atResetRunState()
+	if atStop || atAct != "" || atGSkip != "" || atMovedMB != 0 || atPlan != "" || atStreams != 0 || atCtlHit.Load() != 0 {
+		t.Fatalf("atResetRunState left dirty state: stop=%v act=%q gskip=%q mb=%d plan=%q streams=%d hit=%d",
+			atStop, atAct, atGSkip, atMovedMB, atPlan, atStreams, atCtlHit.Load())
+	}
+}

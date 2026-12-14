@@ -243,10 +243,12 @@ func scepterCallSock(path, cmd string, args map[string]any, id string, w io.Writ
 // startScepterClient wires a paired client unit: the hub, its keep-alive and (with a config file) the socket.
 // Every dial proves the token bootstrap AND every credential this box claimed before; a claim answered in the
 // hello is stored for the next dial (Handoff 4 R2).
-func startScepterClient(tun *tunnel, cfgPath string) *scepterHub {
+func startScepterClient(tun *tunnel, cfgPath string, tokBoot *wat.PairingConfig) *scepterHub {
 	cp := claimsPath(cfgPath)
 	h := &scepterHub{
-		dial:  func() (*wat.ScepterClient, error) { return wat.DialScepter(tun.pick(), readClaims(cp)...) },
+		dial: func() (*wat.ScepterClient, error) {
+			return wat.DialScepter(tun.pick(), clientExtraProofs(cp, tokBoot)...)
+		},
 		logf:  log.Printf,
 		onNew: func(c *wat.ScepterClient) { keepClaim(cp, c, log.Printf) },
 	}

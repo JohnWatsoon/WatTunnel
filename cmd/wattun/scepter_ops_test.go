@@ -2232,3 +2232,30 @@ func TestFileScepterOpsMaxMBHotReloadAndSiblingPropagation(t *testing.T) {
 		}
 	}
 }
+
+func TestFileScepterOpsAutoReverseAndKnownIranIP(t *testing.T) {
+	o, _, conf := testOps2(t)
+	o.self = "link"
+	os.WriteFile(filepath.Join(conf, "link.yml"), []byte("mode: server\ncarrier: udp\n"), 0o600)
+	os.WriteFile(filepath.Join(conf, "link.iranip"), []byte("203.0.113.55\n"), 0o600)
+	os.WriteFile(filepath.Join(conf, "srv.yml"), []byte("mode: server\ncarrier: icmp+udp\n"), 0o600)
+
+	var gotName, gotIP string
+	o.autoIPRun = func(name, ip string) error {
+		gotName, gotIP = name, ip
+		return nil
+	}
+
+	// Missing iranip falls back to o.self's knownIranIP().
+	p, code := o.AutoReverse("srv", "")
+	if code != wat.CodeOK || gotName != "srv" || gotIP != "203.0.113.55" {
+		t.Fatalf("AutoReverse fallback = code:%d params:%v call:(%q,%q)", code, p, gotName, gotIP)
+	}
+
+	// Explicit iranip overrides fallback, and helper name resolves to parent.
+	os.WriteFile(filepath.Join(conf, "srv-r.yml"), []byte("mode: server\ncarrier: tcp\n"), 0o600)
+	p2, code2 := o.AutoReverse("srv-r", "198.51.100.88")
+	if code2 != wat.CodeOK || gotName != "srv" || gotIP != "198.51.100.88" {
+		t.Fatalf("AutoReverse explicit = code:%d params:%v call:(%q,%q)", code2, p2, gotName, gotIP)
+	}
+}

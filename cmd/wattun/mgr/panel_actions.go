@@ -62,7 +62,7 @@ func KharejCall(via, cmd string, args map[string]any) (params map[string]any, re
 var kharejWrites = map[string]bool{"tunnel.create": true, "tunnel.edit": true, "tunnel.delete": true,
 	"tunnel.start": true, "tunnel.stop": true, "tunnel.restart": true, "limits.set": true, "limits.reset": true,
 	"preset.apply": true, "tunnel.keyrotate": true, "carrier.mute": true, "carrier.change": true, "auto.apply": true,
-	"update.run": true}
+	"auto.reverse": true, "update.run": true}
 
 // KharejRefusal is scepterCodeErr's text on one line.
 func KharejRefusal(code int, p map[string]any) string {
@@ -299,7 +299,7 @@ func kharejCreateNamed(via, name, carrier, ports, domain string) (string, string
 	}
 	isRev := false
 	if rc, ok := strings.CutPrefix(carrier, "reverse-"); ok {
-		ip := PublicIPCached()
+		ip := publicIPNow()
 		if !IsRpool(rc) || ip == "" {
 			return "", "", fmt.Errorf("reverse needs one of tcp, tls, ws, wss, h2, h2c, grpc, udp and this server's public IP")
 		}
@@ -572,12 +572,21 @@ func otherVia(via string) string {
 	return ""
 }
 
+// publicIPNow returns the cached public IP, falling back to a live lookup when the background probe
+// has not populated the cache yet (fresh CLI invocations).
+func publicIPNow() string {
+	if ip := PublicIPCached(); ip != "" {
+		return ip
+	}
+	return strings.Trim(p2PublicIP(), "[]")
+}
+
 // autoCreateParams adds what an auto tunnel.create tells the exit server about the pair (older exit servers ignore
 // both): iranip, so its reverse side dials this server at once (4.1.2), and addr, the address this server reaches
 // it at, which the exit server puts in the token when it cannot find its own public IP (a NAT'd host whose
 // ipify/ifconfig.me lookup fails: every first tunnel failed there with "Could not detect this server's public IP").
 func autoCreateParams(via string, params map[string]string) {
-	if ip := PublicIPCached(); ip != "" {
+	if ip := publicIPNow(); ip != "" {
 		params["iranip"] = ip
 	}
 	if h, _, err := net.SplitHostPort(Cfg(via, "peer")); err == nil && h != "" {

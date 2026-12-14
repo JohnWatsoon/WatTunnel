@@ -1077,7 +1077,11 @@ func scepterShowCreated(pair string, p map[string]any, params map[string]string)
 		if local == "" || fileExists(filepath.Join(P.Conf, local+".yml")) {
 			local = suggestName("iran")
 		}
-		if wizardIranWith(tok, local) {
+		savedVia, savedName := atRevVia, atRevName
+		atRevVia, atRevName = pair, name
+		ok := wizardIranWith(tok, local)
+		atRevVia, atRevName = savedVia, savedName
+		if ok {
 			return
 		}
 		Warn("The entry side was not set up.")

@@ -125,13 +125,27 @@ func readClaims(path string) []*wat.PairingConfig {
 			all = append(all, p)
 		}
 	}
+	// 4.6.3: newest claims first so recent pairings always sit inside scepterMaxProofs even if
+	// .pairing.claims accumulated many older entries from recreated tunnels.
 	var out []*wat.PairingConfig
-	for i, p := range all {
-		if last[p.UUID] == i {
-			out = append(out, p)
+	for i := len(all) - 1; i >= 0; i-- {
+		if last[all[i].UUID] == i {
+			out = append(out, all[i])
 		}
 	}
 	return out
+}
+
+// clientExtraProofs combines an optional token-derived bootstrap credential (when a stored .pairing file on
+// an entry server superseded the tunnel's own token in scepterAttach) with newest-first claimed credentials.
+func clientExtraProofs(claimsFile string, tokBoot *wat.PairingConfig) []*wat.PairingConfig {
+	cs := readClaims(claimsFile)
+	if tokBoot == nil {
+		return cs
+	}
+	out := make([]*wat.PairingConfig, 0, len(cs)+1)
+	out = append(out, tokBoot)
+	return append(out, cs...)
 }
 
 // addClaim appends a claimed credential to the claims store (0600). One O_APPEND write per claim: since 4.0.0

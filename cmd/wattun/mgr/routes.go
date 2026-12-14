@@ -41,6 +41,7 @@ func init() {
 	Register("unmute_cmd", func(a ...string) int { return b2i(carrierToggle("unmute", arg(a, 0), arg(a, 1))) })
 	Register("reset_traffic", func(a ...string) int { resetTraffic(arg(a, 0)); return 0 })
 	Register("mgr_lock", func(a ...string) int { return b2i(mgrLock()) })
+	Register("mgr_lock_wait", func(a ...string) int { return b2i(mgrLockWait()) })
 	registerStatusScreens() // the P1 tag is dropped; the status screens join the registry
 }
 
@@ -383,5 +384,19 @@ func mgrLock() bool {
 		return true
 	}
 	Warn("Another wattun-manager pass is running; skipping this one.")
+	return false
+}
+
+// mgrLockWait waits up to 10 s for manager.lock before giving up (used by auto-ip so a concurrent heal
+// pass never silently drops reverse companion setup).
+func mgrLockWait() bool {
+	_ = os.MkdirAll(P.Run, 0o755)
+	if _, err := exec.LookPath("flock"); err != nil {
+		return true
+	}
+	if lockFileWait(filepath.Join(P.Run, "manager.lock"), 10*time.Second) {
+		return true
+	}
+	Warn("Another wattun-manager pass held the lock; timed out.")
 	return false
 }

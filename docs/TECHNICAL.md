@@ -2835,6 +2835,7 @@ listeners are separate units and the link check dials loopback sockets, so tunne
 | `auto.test` | `{mode?}` | manage | triggers the ranking run and answers `{run, mode, shapes}` (a COUNT of the shapes probed, not the list) BEFORE it finishes; `EvAutoTested` fires when done; a second trigger answers `{run, already_running:true}` |
 | `auto.rows` | — | manage | the stored ranked table `{run, mode, done, ok, rows:[{rank, carrier, port, ok, down_mbps?, why?}]}` |
 | `auto.apply` | `{name, row, base_seq?, ttl_s?}` | manage | applies ranked row N (1-based) through `carrier.change`; answers like it plus `row` |
+| `auto.reverse` | `{name, iranip?}` | manage | creates/updates hidden `NAME-r` reverse companion for `iranip` (or known entry IP) and restarts it out of retry backoff before reverse testing (4.6.3; older peers answer `unknown_cmd`) |
 
 **The probe listener** (`test.open`) is a short-lived server unit named `probe-<unix>…` created through the
 same file/unit machinery as `tunnel.create`, with three hard properties: it carries a bare `ports:` line (an

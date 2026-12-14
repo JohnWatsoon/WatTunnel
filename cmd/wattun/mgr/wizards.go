@@ -889,7 +889,10 @@ func wizardIranPaired(tok string, t Token, name string) bool {
 		return false
 	}
 	wizPorts = ports // the ports were just given: no second port page (wizardIranBuild clears it)
+	savedVia, savedName := atRevVia, atRevName
+	atRevVia, atRevName = via, orStr(remoteName, name)
 	ok := wizardIranBuild(ntok, nt, name)
+	atRevVia, atRevName = savedVia, savedName
 	if ok {
 		return true
 	}
