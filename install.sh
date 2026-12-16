@@ -911,11 +911,21 @@ is_stale() {
 }
 while IFS= read -r n; do
   [ -n "$n" ] || continue
-  is_hidden "$n" && continue
+  if is_hidden "$n"; then
+    if systemctl is-active -q "wattun@$n" 2>/dev/null && is_stale "$n"; then
+      p=''; [ -f "$CONF/$n.autoext" ] && read -r p <"$CONF/$n.autoext" 2>/dev/null || true
+      [ -z "$p" ] && [ "${n%-r}" != "$n" ] && p=${n%-r}
+      p=${p:-$n}
+      case " $stale_names " in *" $p "*) ;; *) stale_names="$stale_names $p" ;; esac
+    fi
+    continue
+  fi
   total=$((total+1))
   if systemctl is-active -q "wattun@$n" 2>/dev/null; then
     running=$((running+1))
-    is_stale "$n" && stale_names="$stale_names $n"
+    if is_stale "$n"; then
+      case " $stale_names " in *" $n "*) ;; *) stale_names="$stale_names $n" ;; esac
+    fi
   fi
 done < <(tunnel_list)
 

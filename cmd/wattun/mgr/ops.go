@@ -804,11 +804,19 @@ func cdnTunnelP(n string) bool {
 }
 
 func healAutoHelpers(parent string) {
-	if !IsAutoKharej(parent) || !IsEnabled(Unit(parent)) || !IsActive(Unit(parent)) {
+	if !IsAutoKharej(parent) {
+		return
+	}
+	trimmed := AutoIsTrimmed(parent)
+	if !trimmed && (!IsEnabled(Unit(parent)) || !IsActive(Unit(parent))) {
 		return
 	}
 	for _, u := range autoHelpers(parent) {
-		if !IsEnabled(Unit(u)) {
+		if trimmed {
+			if !IsEnabled(Unit(u)) {
+				continue
+			}
+		} else if !IsEnabled(Unit(u)) {
 			_ = Systemctl("enable", Unit(u))
 		}
 		if !IsActive(Unit(u)) {

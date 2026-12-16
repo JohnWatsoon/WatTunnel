@@ -521,6 +521,11 @@ func main() {
 	hp := wat.HostProfile()
 	nTun := tunnelCount(*cfgPath)
 	memLim, memBud := memDefaults(hp.TotalRAMMB, nTun)
+	if hp.TotalRAMMB > 0 && hp.TotalRAMMB <= 2560 && nTun > 4 {
+		ram := int64(hp.TotalRAMMB) << 20
+		memLim = max(ram/3/int64(nTun), 48<<20)
+		memBud = max(ram/8/int64(nTun), 16<<20)
+	}
 	bud := int64(*memBudget) << 20
 	if bud <= 0 && hp.TotalRAMMB > 0 {
 		bud = memBud

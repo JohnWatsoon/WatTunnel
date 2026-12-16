@@ -1513,7 +1513,24 @@ func tunnelHead(w io.Writer, n, r, car string, ti *tunnelInfo) {
 	if eng != "" {
 		fmt.Fprintln(w, "  "+kv("Engine", strings.TrimPrefix(eng, " · ")))
 	}
+	if hasStaleUnits(n) {
+		fmt.Fprintln(w, "  "+YEL+"! running older binary in RAM — press r to restart once and activate updates"+RST)
+	}
 	fmt.Fprintln(w)
+}
+
+func hasStaleUnits(n string) bool {
+	if IsActive(Unit(n)) && isStale(n) {
+		return true
+	}
+	if IsAutoKharej(n) {
+		for _, u := range autoHelpers(n) {
+			if IsActive(Unit(u)) && isStale(u) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // tunnelKharejKeyWanted gates the tunnel page's K row ("Kharej view") and its
@@ -1554,6 +1571,13 @@ func tunnelPage(n string) {
 		run := "stopped"
 		if IsActive(Unit(n)) {
 			run = "active"
+		} else if IsAutoKharej(n) {
+			for _, h := range autoHelpers(n) {
+				if IsActive(Unit(h)) {
+					run = "active"
+					break
+				}
+			}
 		}
 		car := Cfg(n, "carrier")
 		d := buildDeck(n, r, run, car)
@@ -1631,7 +1655,7 @@ func tunnelPage(n string) {
 		case "s":
 			fmt.Fprintln(Stdout)
 			if run == "active" {
-				_ = p2Systemctl("stop", Unit(n))
+				_ = StopFamily(n)
 				Ok("Stopped (it still starts at boot if enabled).")
 			} else {
 				p2StartUnit(n)
@@ -1639,10 +1663,10 @@ func tunnelPage(n string) {
 		case "e":
 			fmt.Fprintln(Stdout)
 			if IsEnabled(Unit(n)) {
-				_ = p2Systemctl("disable", Unit(n))
+				_ = autoForEachUnit(n, "disable")
 				Ok("Will NOT start at boot.")
 			} else {
-				_ = p2Systemctl("enable", Unit(n))
+				_ = autoForEachUnit(n, "enable")
 				Ok("Will start at boot.")
 			}
 		case "0", "esc":
@@ -1787,7 +1811,11 @@ func p2StartUnit(n string) bool {
 	}
 	if step("Starting "+Unit(n), func() bool { return unitUp(n) }) {
 		if IsAutoKharej(n) {
+			trimmed := AutoIsTrimmed(n)
 			for _, u := range autoHelpers(n) {
+				if trimmed && !IsEnabled(Unit(u)) {
+					continue
+				}
 				unitUp(u)
 			}
 		}

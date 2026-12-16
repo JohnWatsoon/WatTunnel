@@ -1241,7 +1241,18 @@ func statusAll() bool {
 func autoForEachUnit(parent, act string) bool {
 	units := []string{parent}
 	if IsAutoKharej(parent) {
-		units = append(units, autoHelpers(parent)...)
+		trimmed := AutoIsTrimmed(parent)
+		for _, u := range autoHelpers(parent) {
+			enabled := p2Systemctl("is-enabled", "-q", Unit(u)) == nil
+			active := p2Systemctl("is-active", "-q", Unit(u)) == nil
+			if trimmed && (act == "start" || act == "enable") && !enabled {
+				continue
+			}
+			if trimmed && act == "restart" && !enabled && !active {
+				continue
+			}
+			units = append(units, u)
+		}
 	}
 	for _, u := range units {
 		var err error
@@ -1251,11 +1262,11 @@ func autoForEachUnit(parent, act string) bool {
 				err = fmt.Errorf("start")
 			}
 		case "stop":
-			_ = systemctlQ("stop", Unit(u))
+			_ = p2Systemctl("stop", Unit(u))
 		case "restart":
-			err = systemctlQ("restart", Unit(u))
+			err = p2Systemctl("restart", Unit(u))
 		case "enable", "disable":
-			_ = systemctlQ(act, Unit(u))
+			_ = p2Systemctl(act, Unit(u))
 		}
 		if err != nil && u == parent {
 			return false
@@ -1263,8 +1274,8 @@ func autoForEachUnit(parent, act string) bool {
 	}
 	if act == "stop" && IsAutoKharej(parent) {
 		w := P.Prefix + "-autowatch-" + parent + ".service"
-		_ = systemctlQ("stop", w)
-		_ = systemctlQ("reset-failed", w)
+		_ = p2Systemctl("stop", w)
+		_ = p2Systemctl("reset-failed", w)
 	}
 	return true
 }

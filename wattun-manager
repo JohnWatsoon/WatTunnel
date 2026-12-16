@@ -2745,10 +2745,22 @@ unit_up() { # name : enable + start, wait up to 10 s for "active"
   return 1
 }
 auto_for_each_unit() { # parent action(start|stop|restart|enable|disable)
-  local parent=$1 act=$2 u
-  local -a units=("$parent")
+  local parent=$1 act=$2 u trimmed=0
+  [ -f "$CONF/$parent.trimmed" ] && trimmed=1
+  local -a units=()
+  if [ "$trimmed" = 1 ] && { [ "$act" = start ] || [ "$act" = enable ] || [ "$act" = restart ]; }; then
+    u_enabled "$parent" && units+=("$parent")
+  else
+    units+=("$parent")
+  fi
   if is_auto_kharej "$parent"; then
-    while IFS= read -r u; do [ -n "$u" ] && units+=("$u"); done < <(auto_helpers "$parent")
+    while IFS= read -r u; do
+      [ -n "$u" ] || continue
+      if [ "$trimmed" = 1 ] && { [ "$act" = start ] || [ "$act" = enable ] || [ "$act" = restart ]; }; then
+        u_enabled "$u" || continue
+      fi
+      units+=("$u")
+    done < <(auto_helpers "$parent")
   fi
   for u in "${units[@]}"; do
     case "$act" in
@@ -2771,7 +2783,10 @@ start_unit() { # name : with feedback (starts hidden auto helpers too)
   systemctl is-active -q "${WAT_PREFIX}@$n" && systemctl restart "${WAT_PREFIX}@$n" 2>/dev/null
   if step "Starting ${WAT_PREFIX}@$n" unit_up "$n"; then
     if is_auto_kharej "$n"; then
-      for u in $(auto_helpers "$n"); do unit_up "$u" >/dev/null 2>&1 || true; done
+      for u in $(auto_helpers "$n"); do
+        [ -f "$CONF/$n.trimmed" ] && ! u_enabled "$u" && continue
+        unit_up "$u" >/dev/null 2>&1 || true
+      done
     fi
     return 0
   fi
@@ -4711,6 +4726,7 @@ auto_watch() { # name : run by systemd-run; poll /stats clients, write the compa
 auto_sync_companion() { # name : called by heal() on Kharej to create/update hidden NAME-r whenever Iran's IP appears or changes
   local n=$1 cdn='' ip cur_ip
   is_auto_kharej "$n" || return 0
+  [ -f "$CONF/$n.trimmed" ] && return 0
   u_active "$n" || return 0
   [ -f "$CONF/$n.token" ] && read_token "$(cat "$CONF/$n.token")" && cdn=$T_SNI
   ip=$(auto_detect_iran_ip "$n" "$cdn")
@@ -4847,6 +4863,7 @@ auto_sync_helper_settings() { # parent [single_helper] : propagate shared server
 auto_needs_reopen() { # name -> 0 when an auto Kharej tunnel was narrowed/finalized or is missing planned carriers/helpers
   local n=$1 cur_d cur_r c exp_ext u
   is_auto_kharej "$n" || return 1
+  [ -f "$CONF/$n.trimmed" ] && return 1
   if [ -f "$CONF/$n.finalized" ] || [ -f "$CONF/$n.keepopen" ] \
      || [ -f "$RUN/$n.autoprune.done" ] || [ -f "$RUN/$n.autoprune" ] \
      || [ -f "$RUN/$n.autowiden" ] || [ -f "$RUN/$n.autowiden.down" ] \
@@ -4909,7 +4926,7 @@ auto_reopen() { # name : reopen all planned carriers of an auto Kharej tunnel (m
     [ -n "$(cfg "$n" path)" ] || set_value "$n" path "${T_PATH:-/wat}"
   fi
   rm -f "$RUN/$n.autoprune" "$RUN/$n.autoprune.done" "$CONF/$n.finalized" "$CONF/$n.keepopen" \
-        "$RUN/$n.autowiden" "$RUN/$n.autowiden.down" "$RUN/$n.abandoned"
+        "$CONF/$n.trimmed" "$RUN/$n.autowiden" "$RUN/$n.autowiden.down" "$RUN/$n.abandoned"
   d=$(plan_part "$T_AUTO" d); auto_plan_lists "$T_AUTO"; dl=$AP_D; rl=$AP_R
   auto_set_carriers "$n" "$dl" "$rl" || return 1
   fw_open "$(fw_port_list "$dl" "$d")" >/dev/null 2>&1 || true
@@ -4957,13 +4974,20 @@ auto_migrate_all() { # [announce=0] : migrate any legacy narrowed/finalized auto
   return 0
 }
 
-heal_auto_helpers() { # parent : keep hidden auto helpers running whenever their parent is active and enabled
-  local parent=$1 u
+heal_auto_helpers() { # parent : keep hidden auto helpers running whenever their parent (or a trimmed kept helper) is enabled/active
+  local parent=$1 u trimmed=0
   is_auto_kharej "$parent" || return 0
-  u_enabled "$parent" || return 0
-  u_active "$parent" || return 0
+  [ -f "$CONF/$parent.trimmed" ] && trimmed=1
+  if [ "$trimmed" = 0 ]; then
+    u_enabled "$parent" || return 0
+    u_active "$parent" || return 0
+  fi
   for u in $(auto_helpers "$parent"); do
-    u_enabled "$u" || systemctl enable "${WAT_PREFIX}@$u" >/dev/null 2>&1
+    if [ "$trimmed" = 1 ]; then
+      u_enabled "$u" || continue
+    else
+      u_enabled "$u" || systemctl enable "${WAT_PREFIX}@$u" >/dev/null 2>&1
+    fi
     if ! u_active "$u"; then
       logger -t wattun-heal "auto helper $u is down, restarting"
       systemctl restart "${WAT_PREFIX}@$u" >/dev/null 2>&1

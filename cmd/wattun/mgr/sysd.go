@@ -75,7 +75,7 @@ func ShowProp(unit, prop string) string {
 	if err != nil {
 		return ""
 	}
-	return string(out)
+	return strings.TrimSpace(string(out))
 }
 
 // Journal mirrors the failure path in start_tunnel:
