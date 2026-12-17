@@ -2638,6 +2638,11 @@ const fastRtxGaps = 3
 // afterAck feeds the pacer and declares losses once an ack's packets are marked.
 func (s *Session) afterAck(largest uint64, delay time.Duration, newly int, rtt time.Duration, now time.Time) {
 	s.cc.inflight = s.inflight // post-ack, so the PROBE_RTT drain-floor guard in sample() sees the current queue
+	if s.cc.draining && s.cc.probeLowAt.IsZero() && s.inflight <= s.cc.drainFloor() {
+		// Latch the drain-floor hit right as ACKs empty the pipe: afterAck wakes pump() immediately now, so
+		// build() can emit the next 16 KB packet before the 50 ms cc.tick() runs and hide the dip above drainFloor().
+		s.cc.probeLowAt = now
+	}
 	s.cc.onDelivered(newly)
 	if rtt > 0 {
 		s.cc.sample(rtt, now)
