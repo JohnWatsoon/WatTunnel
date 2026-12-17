@@ -410,6 +410,10 @@ func (c *cc) reliableLossV2(sent, lost int) bool {
 		} else if lost > 0 {
 			c.relLossMul = max(c.relLossMul*0.97, 1)
 		}
+	} else if c.relLossMul > 1 {
+		// Clean tick (zero loss, zero spurious): smoothly unwind relLossMul back toward 1.0 (~20 s from 8x) so an
+		// earlier TCP-reorder burst does not pin PTO at 4.0 s permanently during subsequent quiet/interactive use (4.6.4).
+		c.relLossMul = max(c.relLossMul*0.995, 1)
 	}
 	real := lost - spur // genuine wire drops: the congestion signal
 	if real < 0 {
@@ -824,6 +828,20 @@ func (c *cc) cwnd() int {
 		rtt = 100 * time.Millisecond
 	}
 	return int(c.rate*rtt.Seconds()*2) + 40*c.maxPlain
+}
+
+// prioPTO is the PTO for interactive-only packets (young streams / handshakes / pings) on reliable carriers:
+// never stretched by relLossMul, so a config ping that hits a silently blackholed TCP pool socket retransmits onto
+// a healthy sibling in ~500 ms instead of timing out behind a 4 s bulk-reorder timer (4.6.4).
+func (c *cc) prioPTO() time.Duration {
+	d := 3*c.srtt + 4*c.rttvar
+	if d < 120*time.Millisecond {
+		d = 120 * time.Millisecond
+	}
+	if c.reliable && d < reliablePTO {
+		d = reliablePTO
+	}
+	return d
 }
 
 // pto is how long an unacknowledged packet may stay out before it is presumed lost.

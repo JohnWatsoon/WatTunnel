@@ -1775,7 +1775,7 @@ same session. Datagrams are not retransmitted and are dropped when a queue is fu
 - Config: add `N/udp` to the `ports:` list on both ends. A plain `N` (or `N/tcp`) is TCP.
 - Flag: `-udp PORT` or `-udp listenPort:serverPort[@bind][,...]` on the client.
 - The server only forwards to UDP ports that are listed as `/udp`. A TCP-only list allows no UDP.
-- Idle flows are closed after `udp-idle` (default 60 s).
+- Idle flows are closed after `udp-idle` (default 180 s, covering WireGuard's 120 s rekey window without keepalive).
 - Both ends need wattun 1.2.0 or newer.
 - Big datagrams (2.5.0): a datagram larger than one tunnel packet (about 1350 bytes on udp, 590 on the default
   icmp) is sent in up to 64 pieces and rebuilt on the other end, so WireGuard's default MTU 1420 works. Both ends
@@ -1877,7 +1877,7 @@ The server allowlist is the **target** ports, so the exit server's list contains
 | `allow-clients` | empty (every source) | server (3.3.0) | Restricts holders of the PSK/token to these source addresses: comma/space separated IPv4/IPv6 addresses or CIDR prefixes that may open a session; any other source is dropped before admission (an unauthenticated source could not admit anyway). Admission only — an established session is never re-checked, so a NAT/roaming client keeps working. Only a carrier that reports the client's own IP can be filtered (direct icmp/udp/tcp/tls/gre/ipip and a bond of them): a CDN carrier (`ws`, `wss`, `h2`, `h2c`, `grpc`) or `sni` makes the combination a startup error, and with `reverse` the list is ignored with a warning. A source the carrier cannot attribute to an IP fails closed. The deny log is rate-limited over the whole server (3 lines/s, burst 3) with the suppressed count reported. See "Client allowlist". |
 | `allow-clients-file` | | server (3.3.0) | File with the `allow-clients` list (comma/space/newline separated), read once at startup; replaces `-allow-clients`. Must be under `/etc/wattun` (the unit runs with `ProtectHome=yes`, so a list under `/root` or `/home` would not be readable): any other path is a startup error. An empty file is a startup error, never "allow every source". |
 | `udp` | | client | UDP forwards, `PORT` or `listenPort:serverPort[@bind]`. |
-| `udp-idle` | 60s | both | Close UDP flows idle this long. |
+| `udp-idle` | 180s | both | Close UDP flows idle this long. |
 | `tls-cert`, `tls-key` | in-memory self-signed | server (client with `reverse`) | Certificate files for tls, wss, h2 and grpc, on whichever side listens. |
 | `sni` | | client (server with `reverse`) | Server name in the TLS ClientHello, set on whichever side dials. |
 | `tls-pin` | | client (server with `reverse`) | Hex sha256 of the listener's certificate. Also makes the dialing side check it. Without it the dialer does not verify the certificate. |
@@ -2028,7 +2028,7 @@ Every flag can also be a config key. Flags win over the file.
 | `-path-probe-max D` | 0 (30s) | Client, bonded carriers: maximum probe backoff for dead paths (default 30s; blackout mode 6s). |
 | `-map l:s[,...]` | | Client: listen port to server port. `l:s@127.0.0.1` keeps a port private. |
 | `-udp SPEC` | | Client: UDP forwards. |
-| `-udp-idle D` | `60s` | UDP flow idle timeout. |
+| `-udp-idle D` | `180s` | UDP flow idle timeout. |
 | `-bind ADDR` | `0.0.0.0` | Client listen address. |
 | `-src-ip ADDR` | | Client: outbound source IP address for carriers (per-carrier `-src-ip-NAME` in a bond). |
 | `-port-offset N` | 0 | Added to every client listen port. |

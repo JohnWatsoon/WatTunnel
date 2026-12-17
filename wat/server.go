@@ -19,10 +19,11 @@ type RawIO interface {
 }
 
 type rxPkt struct {
-	p    []byte
-	slab *rxSlab // non-nil when p borrows a refcounted pool slab; released on next subIO.Recv
-	lane int
-	src  net.Addr
+	p      []byte
+	slab   *rxSlab // non-nil when p borrows a refcounted pool slab; released on next subIO.Recv
+	lane   int
+	src    net.Addr
+	masked bool // header already unmasked in Server.run so Session.handlePacket skips the second ChaCha20 block (4.6.4)
 }
 
 // slabReceiver is the internal fast path implemented by pool RawIOs (TCPPoolServer, ReverseDialRaw) so Server.run
@@ -132,6 +133,13 @@ func (b *subIO) Backlogged() bool {
 }
 
 func (b *subIO) Recv() ([]byte, int, net.Addr, error) {
+	p, lane, src, _, err := b.recvMasked()
+	return p, lane, src, err
+}
+
+// recvMasked is the internal server receive path (maskedReceiver) that also reports whether Server.run already
+// unmasked p[:hdrLen], eliminating a redundant 20-round ChaCha20 block per received packet.
+func (b *subIO) recvMasked() ([]byte, int, net.Addr, bool, error) {
 	if b.prevSlab != nil {
 		b.prevSlab.put()
 		b.prevSlab = nil
@@ -146,9 +154,9 @@ func (b *subIO) Recv() ([]byte, int, net.Addr, error) {
 		} else if !b.srv.ownsRecv {
 			b.prev = r.p
 		}
-		return r.p, r.lane, r.src, nil
+		return r.p, r.lane, r.src, r.masked, nil
 	case <-b.done:
-		return nil, 0, nil, errors.New("wat: session closed")
+		return nil, 0, nil, false, errors.New("wat: session closed")
 	}
 }
 
@@ -579,13 +587,15 @@ func (srv *Server) run() {
 			continue
 		}
 		// The header is plain (an older peer) or masked (hdrmask.go): a known plain session id decides, else the masked
-		// reading is tried. The packet goes on as received; the session unmasks it itself.
+		// reading is tried. When Server.run already unmasked the header, pass the unmasked header and masked=true so
+		// Session.handlePacket does not recompute the ChaCha20 keystream a second time on every packet (4.6.4).
 		hdr := [hdrLen]byte(p)
 		ss := find(binary.BigEndian.Uint64(hdr[:]))
+		wasMasked := false
 		if ss == nil && srv.hk != nil {
 			mh := unmaskedHdr(srv.hk, p)
 			if m := find(binary.BigEndian.Uint64(mh[:])); m != nil {
-				hdr, ss = mh, m
+				hdr, ss, wasMasked = mh, m, true
 			}
 		}
 		if ss != nil {
@@ -610,7 +620,10 @@ func (srv *Server) run() {
 				continue
 			}
 			if ss = srv.admit(hdr, p, src); ss == nil && srv.hk != nil {
-				ss = srv.admit(unmaskedHdr(srv.hk, p), p, src)
+				mh := unmaskedHdr(srv.hk, p)
+				if ss = srv.admit(mh, p, src); ss != nil {
+					hdr, wasMasked = mh, true
+				}
 			}
 			if ss == nil {
 				slab.put()
@@ -619,24 +632,33 @@ func (srv *Server) run() {
 			cacheSID, cacheSS, cacheGen = ss.io.sid, ss, srv.gen.Load()
 		}
 		if slab != nil {
+			if wasMasked {
+				copy(p[:hdrLen], hdr[:])
+			}
 			select {
-			case ss.io.inbox <- rxPkt{p: p, slab: slab, lane: lane, src: src}:
+			case ss.io.inbox <- rxPkt{p: p, slab: slab, lane: lane, src: src, masked: wasMasked}:
 			default: // overloaded: a dropped datagram is just loss
 				slab.put()
 			}
 			continue
 		}
 		if srv.ownsRecv {
+			if wasMasked {
+				copy(p[:hdrLen], hdr[:])
+			}
 			select {
-			case ss.io.inbox <- rxPkt{p: p, lane: lane, src: src}:
+			case ss.io.inbox <- rxPkt{p: p, lane: lane, src: src, masked: wasMasked}:
 			default: // overloaded: a dropped datagram is just loss
 			}
 			continue
 		}
 		buf := getPkt(len(p))
 		copy(buf, p)
+		if wasMasked {
+			copy(buf[:hdrLen], hdr[:])
+		}
 		select {
-		case ss.io.inbox <- rxPkt{p: buf, lane: lane, src: src}:
+		case ss.io.inbox <- rxPkt{p: buf, lane: lane, src: src, masked: wasMasked}:
 		default: // overloaded: a dropped datagram is just loss
 			putPkt(buf)
 		}

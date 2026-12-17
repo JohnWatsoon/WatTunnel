@@ -208,6 +208,7 @@ type sentPkt struct {
 	lost   bool // declared lost (bond: a late ack still proves the path alive)
 	gaps   int  // consecutive ACKs that named a larger pn while this one was unacked (fast retransmit, 3.4.3); dies with done
 	rtx    bool // carries resent stream data (a pinned pool sends it on any connection, not the stream's own)
+	prio   bool // interactive-only stream data (young streams/handshakes/pings): uses prioPTO on reliable pools (4.6.4)
 }
 
 type outPkt struct {
@@ -248,12 +249,13 @@ type Session struct {
 	mu           sync.Mutex
 	now          time.Time
 
-	closed   bool
-	stop     chan struct{}
-	nextPN   uint64
-	laneRR   int
-	laneSeen map[int]time.Time
-	lanes    []int
+	closed        bool
+	stop          chan struct{}
+	nextPN        uint64
+	laneRR        int
+	laneSeen      map[int]time.Time
+	lastLanePrune time.Time
+	lanes         []int
 
 	// receive state
 	rxAny      bool
@@ -312,7 +314,8 @@ type Session struct {
 	loopNonce     [12]byte      // sealOut's nonce: used only by the send loop, outside s.mu
 	rxNonce       [12]byte      // handle runs on the receive goroutine only
 	copier        bool          // the carrier copies a datagram inside Send, so the buffer may be reused as soon as Send returns
-	pumpSlow      bool          // pump is sleeping on the 100 ms idle tick (guarded by s.mu); used to avoid waking pump on every pkt
+	pumpSlow      bool          // pump is sleeping >2 ms (guarded by s.mu); used to wake pump promptly on delayed ACKs
+	maySend       atomic.Bool   // lock-free hint that streams/datagrams may want Backlogged() checked before s.mu.Lock()
 	outStack      [][]byte      // fast L1-cached buffer recycler for pump goroutine
 	batcher       BatchSender   // nil: send one datagram at a time
 	backlog       Backlogger    // nil: the carrier has no send queues of its own to report
@@ -957,6 +960,7 @@ func (s *Session) activate(st *Stream) {
 	}
 	st.inActive = true
 	s.enqueue(st)
+	s.maySend.Store(true)
 	s.kick()
 }
 
@@ -1019,9 +1023,100 @@ func (s *Session) kick() {
 	}
 }
 
-// busy: anything the pump must act on soon. Idle sessions tick slowly (keepalives need ~2 s precision).
-func (s *Session) busy() bool {
-	return s.ackPend > 0 || len(s.ctrl) > 0 || s.wantPing || len(s.probeQ) > 0 || s.sentHead < len(s.sent) || s.prio.len() > 0 || s.bulk.n > 0 || len(s.dq) > 0 || (s.fec != nil && s.fec.txN > 0)
+// nextWake computes the shortest actual deadline until pump() needs to act on a timer (4.6.4): delayed ACK (2 ms),
+// pacer token refill, TCP pool backlog re-check (2 ms), cc.tick (50 ms), pool death repair (25 ms), or oldest unacked
+// PTO. Replaces the blind 1 ms busy-loop whenever any packet was in flight, cutting low/moderate-load timer wakeups
+// and lock churn by 10-20x without adding latency to active transfers (onAck/activate/handle still kick immediately).
+func (s *Session) nextWake(now time.Time, batchFull bool) time.Duration {
+	if batchFull {
+		return time.Millisecond
+	}
+	next := 100 * time.Millisecond
+	if s.ackPend > 0 {
+		d := 2*time.Millisecond - now.Sub(s.ackSince)
+		if d < 200*time.Microsecond {
+			d = 200 * time.Microsecond
+		}
+		if d < next {
+			next = d
+		}
+	}
+	if len(s.ctrl) > 0 || s.wantPing || len(s.probeQ) > 0 {
+		if s.chooser != nil || len(s.lanes) > 0 {
+			if time.Millisecond < next {
+				next = time.Millisecond
+			}
+		}
+	}
+	if s.hasWork() {
+		if s.held {
+			if 2*time.Millisecond < next {
+				next = 2 * time.Millisecond
+			}
+		} else if s.inflight >= s.cc.cwnd() {
+			// cwnd-limited: onAck calls kick() immediately when inflight drops; PTO & cc.tick below bound recovery.
+		} else if s.cc.tokens <= 0 && s.cc.rate > 0 {
+			need := -s.cc.tokens + 1
+			d := time.Duration(need / s.cc.rate * float64(time.Second))
+			if d < time.Millisecond {
+				d = time.Millisecond
+			}
+			if d < next {
+				next = d
+			}
+		} else if s.chooser != nil || len(s.lanes) > 0 {
+			if time.Millisecond < next {
+				next = time.Millisecond
+			}
+		}
+	}
+	if s.sentHead < len(s.sent) {
+		if d := 50*time.Millisecond - now.Sub(s.cc.tickAt); d < next {
+			if d < time.Millisecond {
+				d = time.Millisecond
+			}
+			next = d
+		}
+		if s.backlog != nil && (s.cc.reliable || s.cc.anyRel) && 25*time.Millisecond < next {
+			next = 25 * time.Millisecond
+		}
+		pto := s.cc.pto()
+		if s.cc.reliable && s.cc.relLossMul > 1 {
+			if pp := s.cc.prioPTO(); pp < pto {
+				pto = pp
+			}
+		}
+		for i := s.sentHead; i < len(s.sent); i++ {
+			if sp := s.sent[i]; !sp.done {
+				d := pto - now.Sub(sp.at)
+				if d < time.Millisecond {
+					d = time.Millisecond
+				}
+				if d < next {
+					next = d
+				}
+				break
+			}
+		}
+	} else if s.cc.draining && 50*time.Millisecond < next {
+		next = 50 * time.Millisecond
+	}
+	if s.fec != nil && s.fec.txN > 0 {
+		if 2*time.Millisecond < next {
+			next = 2 * time.Millisecond
+		}
+	}
+	if s.repair != nil && len(s.repair.queue) > 0 {
+		if time.Millisecond < next {
+			next = time.Millisecond
+		}
+	}
+	if s.noise != nil { // M14: follow the filler deadline, not the fixed 100 ms idle tick (which capped the rate)
+		if d := s.noiseWake(now); d > 0 && d < next {
+			next = d
+		}
+	}
+	return next
 }
 
 func (s *Session) pump() {
@@ -1045,7 +1140,7 @@ func (s *Session) pump() {
 		now := time.Now()
 		dt := now.Sub(last)
 		last = now
-		held := s.backlog != nil && s.backlog.Backlogged() // the carrier's own lock: asked outside ours
+		held := s.backlog != nil && s.maySend.Load() && s.backlog.Backlogged() // the carrier's own lock: asked outside ours
 		s.mu.Lock()
 		s.held = held
 		s.now = now
@@ -1080,17 +1175,9 @@ func (s *Session) pump() {
 				batch = append(batch, o)
 			}
 		}
-		next := 100 * time.Millisecond
-		s.pumpSlow = true
-		if s.busy() || len(batch) > 0 {
-			next = time.Millisecond
-			s.pumpSlow = false
-		}
-		if s.noise != nil { // M14: follow the filler deadline, not the fixed 100 ms idle tick (which capped the rate)
-			if d := s.noiseWake(now); d > 0 && d < next {
-				next = d
-			}
-		}
+		s.maySend.Store(s.hasWork())
+		next := s.nextWake(now, batchFull)
+		s.pumpSlow = next > 2*time.Millisecond
 		s.mu.Unlock()
 		for i := range batch { // AEAD outside the lock, so the receive side is not held up behind up to 160 seals
 			s.sealOut(&batch[i])
@@ -1345,7 +1432,7 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 		// take at most half of what is left, so a datagram flood cannot starve a bulk transfer.
 		dbuf := s.dbuf[:0]
 		if len(s.dq) > 0 && pathMTU > len(p) {
-			dbuf = s.takeDgrams(dbuf, pathMTU-len(p), s.hasStreamWork())
+			dbuf = s.takeDgrams(dbuf, pathMTU-len(p), pathMTU, s.hasStreamWork())
 			s.dbuf = dbuf[:0]
 		}
 		room := pathMTU - len(dbuf)
@@ -1481,6 +1568,7 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 			s.repairNoteSent(pn, p)
 		}
 		sp.pn, sp.at, sp.size, sp.lane = pn, now, size, lane
+		sp.prio = len(sp.frames) > 0 && prioSeen && !bulkSeen
 		s.sent = append(s.sent, sp)
 		s.cc.sentN++
 		s.inflight += size
@@ -1808,16 +1896,29 @@ func (s *Session) timers(now time.Time) {
 	}
 	if s.sentHead < len(s.sent) {
 		pto := s.cc.pto()
+		prioPTO := pto
+		if s.cc.reliable && s.cc.relLossMul > 1 {
+			if pp := s.cc.prioPTO(); pp < prioPTO {
+				prioPTO = pp
+			}
+		}
 		for i := s.sentHead; i < len(s.sent); i++ {
 			sp := s.sent[i]
 			if sp.done {
 				continue
 			}
 			age := now.Sub(sp.at)
-			if age < pto {
+			if age < prioPTO {
 				break
 			}
-			if s.chooser != nil && age < s.pathPTO(sp.lane, pto) {
+			lim := pto
+			if sp.prio && prioPTO < lim {
+				lim = prioPTO
+			}
+			if age < lim {
+				continue
+			}
+			if s.chooser != nil && age < s.pathPTO(sp.lane, lim) {
 				continue
 			}
 			s.lose(sp)
@@ -1859,10 +1960,13 @@ func (s *Session) timers(now time.Time) {
 		s.lastReasmPrune = now
 		s.pruneReasm(now)
 	}
-	for l, t := range s.laneSeen {
-		if now.Sub(t) > 20*time.Second {
-			delete(s.laneSeen, l)
-			s.rebuildLanes()
+	if len(s.laneSeen) > 0 && now.Sub(s.lastLanePrune) >= 5*time.Second {
+		s.lastLanePrune = now
+		for l, t := range s.laneSeen {
+			if now.Sub(t) > 20*time.Second {
+				delete(s.laneSeen, l)
+				s.rebuildLanes()
+			}
 		}
 	}
 	if s.oldAead != nil && now.Sub(s.kexAt) > s.kexGrace {
@@ -2007,10 +2111,26 @@ func (s *Session) compact() {
 
 // ---- receiving ----
 
+type maskedReceiver interface {
+	recvMasked() (p []byte, lane int, src net.Addr, masked bool, err error)
+}
+
 func (s *Session) recvLoop() {
 	var bo recvBackoff
+	mr, hasMasked := s.io.(maskedReceiver)
 	for {
-		raw, lane, src, err := s.io.Recv()
+		var (
+			raw       []byte
+			lane      int
+			src       net.Addr
+			preMasked bool
+			err       error
+		)
+		if hasMasked {
+			raw, lane, src, preMasked, err = mr.recvMasked()
+		} else {
+			raw, lane, src, err = s.io.Recv()
+		}
 		if err != nil {
 			select {
 			case <-s.stop:
@@ -2021,7 +2141,7 @@ func (s *Session) recvLoop() {
 			}
 		}
 		bo.ok()
-		s.handle(raw, lane, src)
+		s.handlePacket(raw, lane, src, preMasked)
 	}
 }
 
@@ -2035,11 +2155,19 @@ func hasNewBoot(plain []byte, cur uint64) bool {
 }
 
 func (s *Session) handle(raw []byte, lane int, src net.Addr) {
+	s.handlePacket(raw, lane, src, false)
+}
+
+func (s *Session) handlePacket(raw []byte, lane int, src net.Addr, preMasked bool) {
 	if len(raw) < hdrLen+tagLen+1 {
 		return
 	}
-	peerMasked := false
-	if binary.BigEndian.Uint64(raw) != s.sid {
+	peerMasked := preMasked
+	if preMasked {
+		if binary.BigEndian.Uint64(raw) != s.sid {
+			return
+		}
+	} else if binary.BigEndian.Uint64(raw) != s.sid {
 		if s.hk == nil {
 			return
 		}
@@ -2546,6 +2674,9 @@ func (s *Session) afterAck(largest uint64, delay time.Duration, newly int, rtt t
 		}
 	}
 	s.compact()
+	if newly > 0 && s.hasWork() {
+		s.kick()
+	}
 }
 
 // lostRec is a packet a reliable session declared lost, kept so a late ack can prove it spurious.

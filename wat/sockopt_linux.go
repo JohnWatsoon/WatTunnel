@@ -46,3 +46,22 @@ func setUserTimeout(tc *net.TCPConn, d time.Duration) {
 		unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_USER_TIMEOUT, int(d.Milliseconds()))
 	})
 }
+
+// tcpRTOState reads TCP_INFO from a pool socket to spot silent middlebox blackholes (packets dropped with no FIN/RST)
+// well before TCP_USER_TIMEOUT (30 s): small interactive writes fit in TCP_NOTSENT_LOWAT so Write never blocks, yet
+// kernel unacked>0 with consecutive RTO retransmits exposes the dead 5-tuple within seconds.
+func tcpRTOState(tc *net.TCPConn) (unacked uint32, retransmits uint8, ok bool) {
+	if tc == nil {
+		return 0, 0, false
+	}
+	rc, err := tc.SyscallConn()
+	if err != nil {
+		return 0, 0, false
+	}
+	rc.Control(func(fd uintptr) {
+		if info, err := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO); err == nil && info != nil {
+			unacked, retransmits, ok = info.Unacked, info.Retransmits, true
+		}
+	})
+	return
+}

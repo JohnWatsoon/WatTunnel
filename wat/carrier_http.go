@@ -367,7 +367,8 @@ type h2Conn struct {
 	w       io.Writer
 	flush   func()
 	closeFn func()
-	mu      sync.Mutex // serialises Write against the handler returning
+	netConn func() net.Conn // optional: exposes the underlying dialed TCP socket to rawTCP (TCP_INFO blackhole detection)
+	mu      sync.Mutex      // serialises Write against the handler returning
 	closed  atomic.Bool
 	done    chan struct{}
 	local   net.Addr
@@ -406,6 +407,12 @@ func (c *h2Conn) Close() error {
 
 func (c *h2Conn) LocalAddr() net.Addr  { return c.local }
 func (c *h2Conn) RemoteAddr() net.Addr { return c.remote }
+func (c *h2Conn) NetConn() net.Conn {
+	if c.netConn != nil {
+		return c.netConn()
+	}
+	return nil
+}
 func (c *h2Conn) SetDeadline(t time.Time) error {
 	return c.SetReadDeadline(t)
 }
@@ -570,6 +577,12 @@ func newH2Client(peer string, conns int, o HTTPClientOptions, grpc bool) (*TCPPo
 			resp.Body.Close()
 			closeTr()
 		}, h2Addr{"client"}, h2Addr{addr})
+		c.netConn = func() net.Conn {
+			if cp := tcpConn.Load(); cp != nil {
+				return *cp
+			}
+			return nil
+		}
 		if grpc {
 			return newGRPCConn(c), nil
 		}

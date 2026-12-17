@@ -24,9 +24,9 @@ import (
 const (
 	dgramQueueMax   = 512     // datagrams waiting to be sent
 	dgramQueueBytes = 1 << 20 // and their total size
-	// Received datagrams waiting for the consumer. Each can be up to MaxDatagram bytes once reassembled, so a deep
-	// queue of large VPN frames would pin hundreds of MB; this only buffers the burst between the UDP consumer's reads.
-	dgramRxCap   = 64
+	// Received datagrams waiting for the consumer. 256 slots absorbs a full WireGuard/QUIC burst (~360 KB at 1.4 KB
+	// MTU) without silent DgramDropRx drops while staying bounded under a malicious 64 KB-fragment peer (4.6.4).
+	dgramRxCap   = 256
 	dgramFragMax = 64 // pieces per datagram
 	fragHdrMax   = 1 + 10 + 3 + 10 + 1 + 1 + 3
 	fragKeep     = 2 * time.Second // an incomplete datagram is dropped after this
@@ -113,6 +113,7 @@ func (s *Session) SendDatagram(flow uint64, port int, p []byte) bool {
 	}
 	s.dq = append(s.dq, frames...)
 	s.dqBytes += n
+	s.maySend.Store(true)
 	s.mu.Unlock()
 	s.kick()
 	return true
@@ -129,11 +130,21 @@ func (s *Session) Done() <-chan struct{} { return s.stop }
 
 // takeDgrams appends queued frames to dst while they fit in room. With shared set (streams also want this packet)
 // the first datagram may use all of room but further ones only the first half, so streams keep progressing.
-func (s *Session) takeDgrams(dst []byte, room int, shared bool) []byte {
+// pathMTU is the full plaintext budget of an empty packet on the chosen path: if a queued frame exceeds even an empty
+// packet AND no live path fits it (e.g. -mtu-adapt clamped every leg below a queued WireGuard datagram), drop it
+// rather than head-of-line stalling the entire datagram queue (4.6.4).
+func (s *Session) takeDgrams(dst []byte, room, pathMTU int, shared bool) []byte {
 	limit := room
 	for len(s.dq) > 0 {
 		f := s.dq[0]
 		if len(dst)+len(f) > limit {
+			if len(dst) == 0 && room == pathMTU && len(f) > pathMTU && !s.anyPathFits(len(f)+overhead) {
+				s.dq[0] = nil
+				s.dq = s.dq[1:]
+				s.dqBytes -= len(f)
+				s.stats.DgramDropSize++
+				continue
+			}
 			break
 		}
 		dst = append(dst, f...)
@@ -152,6 +163,38 @@ func (s *Session) takeDgrams(dst []byte, room int, shared bool) []byte {
 		s.dq, s.dqBytes = nil, 0
 	}
 	return dst
+}
+
+// anyPathFits reports whether any configured bond leg can carry a wireSize-byte sealed packet without exceeding its
+// current effective MTU (including any active Hornet-MTU clamp). Single-carrier sessions compare against maxPlain.
+func (s *Session) anyPathFits(wireSize int) bool {
+	if s.chooser == nil {
+		return wireSize <= s.maxPlain+overhead
+	}
+	cl, hasClamp := s.chooser.(PathClamp)
+	n := s.chooser.NumPaths()
+	for i := 0; i < n; i++ {
+		prof := s.chooser.PathProfile(i)
+		lim := prof.MaxMTU
+		if lim <= 0 {
+			lim = prof.MTU
+		}
+		if lim <= 0 {
+			lim = MaxPayload
+		}
+		if prof.NoDirect && prof.MTU > 0 && prof.MTU < lim {
+			lim = prof.MTU
+		}
+		if hasClamp {
+			if c := cl.PathClamp(i); c > 0 && c < lim {
+				lim = c
+			}
+		}
+		if wireSize <= lim {
+			return true
+		}
+	}
+	return false
 }
 
 // onDgram runs under s.mu: copy and hand over without blocking.

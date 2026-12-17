@@ -126,18 +126,20 @@ type poolRx struct {
 
 // poolConn is one framed connection with its own bounded send queue.
 type poolConn struct {
-	c      net.Conn
-	q      chan []byte
-	qb     atomic.Int64 // bytes in q (3.0.0: the backlog and the least-queued choice count bytes)
-	done   chan struct{}
-	once   sync.Once
-	wbusy  atomic.Int64  // unix ns when the writer entered a socket write that has not returned yet, 0 when idle
-	rx     atomic.Uint64 // datagrams received
-	tx     atomic.Uint64 // datagrams handed to the socket
-	lastRx atomic.Int64  // unix ns of the newest received datagram (idle reaper; 0 = none yet)
-	lastTx atomic.Int64  // unix ns of the newest socket write (idle reaper; 0 = none yet)
-	txSize atomic.Uint64 // bytes handed to the socket (churn byte axis)
-	born   time.Time
+	c       net.Conn
+	tc      *net.TCPConn // cached rawTCP(c) for TCP_INFO blackhole probing (nil on server h2 streams / mock conns)
+	q       chan []byte
+	qb      atomic.Int64 // bytes in q (3.0.0: the backlog and the least-queued choice count bytes)
+	done    chan struct{}
+	once    sync.Once
+	wbusy   atomic.Int64  // unix ns when the writer entered a socket write that has not returned yet, 0 when idle
+	suspect atomic.Bool   // TCP_INFO saw consecutive unacked RTOs: skip in leastQueued/pinned while siblings live (4.6.4)
+	rx      atomic.Uint64 // datagrams received
+	tx      atomic.Uint64 // datagrams handed to the socket
+	lastRx  atomic.Int64  // unix ns of the newest received datagram (idle reaper; 0 = none yet)
+	lastTx  atomic.Int64  // unix ns of the newest socket write (idle reaper; 0 = none yet)
+	txSize  atomic.Uint64 // bytes handed to the socket (churn byte axis)
+	born    time.Time
 
 	rxMark  uint64 // owned by the pool's health check (judgeSlow)
 	lowWins int
@@ -174,7 +176,23 @@ func PoolTCPCCInUse() string {
 const (
 	poolStall     = 300 * time.Millisecond
 	poolStallKill = 5 * time.Second
+
+	// TCP_INFO silent-blackhole thresholds (4.6.4): when a DPI flow-cutter drops packets without RST, small writes
+	// still succeed into TCP_NOTSENT_LOWAT so wbusy stays 0 while kernel TCP RTOs accumulate. Marking suspect at 3
+	// consecutive unacked RTOs (~1.4 s) routes interactive traffic onto healthy siblings immediately; killing at 5
+	// (~6.2 s, or 6 solo) recycles the dead 5-tuple long before TCP_USER_TIMEOUT (30 s).
+	poolRTOSuspect  = 3
+	poolRTOKill     = 5
+	poolRTOKillSolo = 6
 )
+
+var (
+	tcpRTOProbe        = tcpRTOState // test seam for deterministic blackhole tests on all platforms
+	poolBlackholeKills atomic.Int64
+)
+
+// PoolBlackholeKills is how many pool connections this process closed after TCP_INFO showed consecutive unacked RTOs.
+func PoolBlackholeKills() int64 { return poolBlackholeKills.Load() }
 
 // Anti-DoS bounds on the pool listener (audit 2026-11-03). A stranger can open a connection and send only the
 // 8-byte pool id: before these bounds, 4096 such conns held every pool slot forever (a 64 KB read slab and a
@@ -224,9 +242,55 @@ func tunePoolSocket(c net.Conn) {
 
 func newPoolConn(c net.Conn) *poolConn {
 	tunePoolSocket(c)
-	pc := &poolConn{c: c, q: make(chan []byte, poolQueue), done: make(chan struct{}), born: time.Now()}
+	pc := &poolConn{c: c, tc: rawTCP(c), q: make(chan []byte, poolQueue), done: make(chan struct{}), born: time.Now()}
 	poolLive.Store(pc, struct{}{})
 	return pc
+}
+
+// sweepBlackholes inspects TCP_INFO on each live pool connection: marks sockets with >= poolRTOSuspect consecutive
+// unacked RTOs as suspect (so Send skips them while a healthy sibling exists), and closes sockets stuck at
+// >= poolRTOKill RTOs when a healthy sibling exists (or >= poolRTOKillSolo when all sockets are stuck).
+func sweepBlackholes(conns []*poolConn) {
+	type probeRes struct {
+		pc      *poolConn
+		unacked uint32
+		retrans uint8
+	}
+	var stuck []probeRes
+	healthy := 0
+	for _, pc := range conns {
+		if pc == nil {
+			continue
+		}
+		select {
+		case <-pc.done:
+			continue
+		default:
+		}
+		unacked, retrans, ok := tcpRTOProbe(pc.tc)
+		if !ok {
+			if pc.suspect.Load() {
+				pc.suspect.Store(false)
+			}
+			healthy++
+			continue
+		}
+		if unacked > 0 && retrans >= poolRTOSuspect {
+			pc.suspect.Store(true)
+			stuck = append(stuck, probeRes{pc, unacked, retrans})
+		} else {
+			if pc.suspect.Load() {
+				pc.suspect.Store(false)
+			}
+			healthy++
+		}
+	}
+	for _, s := range stuck {
+		if (healthy > 0 && s.retrans >= poolRTOKill) || s.retrans >= poolRTOKillSolo {
+			poolBlackholeKills.Add(1)
+			s.pc.fail()
+		}
+	}
 }
 
 // poolLive holds every open pool connection of the process, for PoolConnStats.
@@ -589,7 +653,7 @@ func pinnedConnTrusted(conns []*poolConn, lane int, ts *trustedIPs) *poolConn {
 		return nil
 	}
 	pc := conns[(lane-PinLaneBase)%len(conns)]
-	if pc == nil || (ts != nil && !trustedHas(ts, pc.ip)) || pc.full() || pc.stalledFor(time.Now().UnixNano()) > poolStall {
+	if pc == nil || (ts != nil && !trustedHas(ts, pc.ip)) || pc.full() || pc.suspect.Load() || pc.stalledFor(time.Now().UnixNano()) > poolStall {
 		return nil
 	}
 	select {
@@ -686,7 +750,7 @@ func backlogOfTrusted(conns []*poolConn, ts *trustedIPs) (full, live bool) {
 		n++
 		room := !pc.full()
 		freeAny = freeAny || room
-		if pc.stalledFor(now) > poolStall {
+		if pc.suspect.Load() || pc.stalledFor(now) > poolStall {
 			continue
 		}
 		unstalled++
@@ -748,6 +812,9 @@ func leastQueuedTrusted(conns []*poolConn, start int, ts *trustedIPs) *poolConn 
 			if d > poolStallKill {
 				stuck = append(stuck, pc)
 			}
+			continue
+		}
+		if pc.suspect.Load() {
 			continue
 		}
 		if l < bl {
@@ -1007,10 +1074,13 @@ func (c *TCPPoolClient) healthLoop() {
 			// such a conn only when a packet is sent, and a backlogged session sends nothing: when every conn stalls
 			// at once (prod 2026-10-26) this sweep is what frees the slots to redial (3.0.1).
 			for i := range c.slots {
-				if pc := c.slots[i].Load(); pc != nil && pc.stalledFor(now.UnixNano()) > poolStallKill {
+				pc := c.slots[i].Load()
+				conns[i] = pc
+				if pc != nil && pc.stalledFor(now.UnixNano()) > poolStallKill {
 					pc.fail()
 				}
 			}
+			sweepBlackholes(conns)
 			// churn (2.8.0): recycle the connections that hit their budget. At most one per tick, oldest first,
 			// so a recycle never lands in the same tick as a slow-connection kill (two closures in one tick halve
 			// the judged traffic at once and read as one coordinated event) and the per-connection share the
@@ -1024,9 +1094,6 @@ func (c *TCPPoolClient) healthLoop() {
 			}
 			if c.keepSlow.Load() {
 				continue
-			}
-			for i := range c.slots {
-				conns[i] = c.slots[i].Load()
 			}
 			if pc := judgeSlow(conns, now); pc != nil {
 				poolSlowKills.Add(1)
@@ -1214,7 +1281,7 @@ func (c *TCPPoolClient) Send(p []byte, path int) error {
 	}
 	if path >= PinLaneBase && len(c.slots) > skip { // pinned first, exactly like pinnedConn
 		if cand := c.slots[skip+(path-PinLaneBase)%(len(c.slots)-skip)].Load(); cand != nil &&
-			!cand.full() && cand.stalledFor(now) <= poolStall {
+			!cand.full() && !cand.suspect.Load() && cand.stalledFor(now) <= poolStall {
 			select {
 			case <-cand.done:
 			default:
@@ -1222,8 +1289,8 @@ func (c *TCPPoolClient) Send(p []byte, path int) error {
 			}
 		}
 	}
-	// leastQueued: rotate start, prefer unstalled, then shortest queue. Bulk first looks outside the express lane,
-	// then at every conn, so it still has a way out while the other slots dial (as pickConn on the server).
+	// leastQueued: rotate start, prefer unstalled and non-suspect, then shortest queue. Bulk first looks outside the
+	// express lane, then at every conn, so it still has a way out while the other slots dial (as pickConn on the server).
 	for from := skip; pc == nil && from >= 0; from-- {
 		start := int(c.rr.Add(1))
 		var best, any *poolConn
@@ -1243,7 +1310,7 @@ func (c *TCPPoolClient) Send(p []byte, path int) error {
 			default:
 			}
 			l := cand.qb.Load()
-			if cand.stalledFor(now) <= poolStall && l < bl {
+			if !cand.suspect.Load() && cand.stalledFor(now) <= poolStall && l < bl {
 				best, bl = cand, l
 			}
 			if l < al {
@@ -1394,7 +1461,7 @@ func (c *TCPPoolClient) backlogFrom(from int) (full, live bool) {
 		n++
 		room := !pc.full()
 		freeAny = freeAny || room
-		if pc.stalledFor(now) > poolStall {
+		if pc.suspect.Load() || pc.stalledFor(now) > poolStall {
 			continue
 		}
 		unstalled++
@@ -1637,6 +1704,7 @@ func (s *TCPPoolServer) healthLoop() {
 						pc.fail()
 					}
 				}
+				sweepBlackholes(cs)
 			}
 			nowNano := now.UnixNano()
 			for _, cs := range pools { // idle conns: a stranger can hold a slot only for a bounded time (audit 2026-11-03)

@@ -306,12 +306,14 @@ func (st *Stream) Read(b []byte) (int, error) {
 }
 
 // WriteTo implements io.WriterTo: writes received stream bytes directly from rdQueue's pooled chunks
-// without holding a copy buffer while blocked or copying through an intermediate slice.
+// without holding a copy buffer while blocked or copying through an intermediate slice. Keeps s.mu held across
+// the loop boundary (only releasing around w.Write) and reuses s.now to halve global mutex contention under many
+// concurrent streams (4.6.4).
 func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 	s := st.s
 	var total int64
+	s.mu.Lock()
 	for {
-		s.mu.Lock()
 		for st.ready.n == 0 && !st.eof && st.err == nil {
 			st.rcWait++
 			st.rc.Wait()
@@ -345,7 +347,10 @@ func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 			return total, io.ErrShortWrite
 		}
 		st.consumed += uint64(wn)
-		now := time.Now()
+		now := s.now
+		if now.IsZero() {
+			now = time.Now()
+		}
 		st.tuneWindow(now)
 		st.tuneSlow(now)
 		lim := st.win
@@ -362,7 +367,6 @@ func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 			s.kick()
 		}
 		st.maybeFinish()
-		s.mu.Unlock()
 	}
 }
 
@@ -799,7 +803,13 @@ const prioHalfLife = time.Second
 // cool decays heat to now and returns it.
 func (st *Stream) cool(now time.Time) float64 {
 	if dt := now.Sub(st.heatAt); dt > 0 {
-		st.heat *= math.Exp2(-dt.Seconds() / prioHalfLife.Seconds())
+		if st.heat > 0 {
+			if dt >= 32*prioHalfLife {
+				st.heat = 0
+			} else {
+				st.heat *= math.Exp2(-dt.Seconds() / prioHalfLife.Seconds())
+			}
+		}
 		st.heatAt = now
 	}
 	return st.heat

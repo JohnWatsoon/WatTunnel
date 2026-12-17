@@ -108,7 +108,7 @@ func main() {
 	peer := flag.String("peer", "", "client: server IP; the pool carriers (tcp|tls|ws|wss|h2|h2c|grpc) take host:port and may list several, comma separated, which the pool connections spread over (client only, 2.2.0); the F19 shaped carriers take the same host:port form, with a bare host using the carrier's conventional port")
 	maps := flag.String("map", "", "client: listenPort:serverPort[,...]")
 	udpMaps := flag.String("udp", "", "client: UDP forwarding, PORT or listenPort:serverPort[@bind][,...] (both ends need wattun >= 1.2.0)")
-	udpIdle := flag.Duration("udp-idle", 60*time.Second, "UDP flows with no traffic for this long are closed")
+	udpIdle := flag.Duration("udp-idle", 180*time.Second, "UDP flows with no traffic for this long are closed (180s covers WireGuard's 120s rekey window without keepalive)")
 	bind := flag.String("bind", "0.0.0.0", "client: listen address")
 	offset := flag.Int("port-offset", 0, "client: add this to every listen port (second slot)")
 	lanes := flag.Int("lanes", 4, "client: ICMP identifiers to stripe over")
