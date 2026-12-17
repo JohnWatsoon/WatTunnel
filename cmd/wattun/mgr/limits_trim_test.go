@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -186,5 +187,264 @@ func TestAutoIPRestartsExistingCompanionAndResetRunState(t *testing.T) {
 	if atStop || atAct != "" || atGSkip != "" || atMovedMB != 0 || atPlan != "" || atStreams != 0 || atCtlHit.Load() != 0 {
 		t.Fatalf("atResetRunState left dirty state: stop=%v act=%q gskip=%q mb=%d plan=%q streams=%d hit=%d",
 			atStop, atAct, atGSkip, atMovedMB, atPlan, atStreams, atCtlHit.Load())
+	}
+}
+
+func TestCompactStatsAndPairedMaxMBFallback(t *testing.T) {
+	// 1. jsonString parses both compact and spaced JSON emitted by /stats.
+	for _, s := range []string{`{"version":"4.6.3","carrier":"tcp"}`, `{"version": "4.6.3", "carrier": "tcp"}`} {
+		if got := jsonString(s, "version"); got != "4.6.3" {
+			t.Fatalf("jsonString(%s, version) = %q, want 4.6.3", s, got)
+		}
+		if got := jsonString(s, "carrier"); got != "tcp" {
+			t.Fatalf("jsonString(%s, carrier) = %q, want tcp", s, got)
+		}
+	}
+
+	setTempConf(t)
+	active := map[string]bool{
+		Unit("iran-2"):         true,
+		Unit("srv2"):           false,
+		Unit("srv2-e-etherip"): true,
+		Unit("srv3"):           true,
+		Unit("srv3-e-etherip"): true,
+		Unit("srv3-r"):         true,
+	}
+	var sysCalls []string
+	origSys := sysdRun
+	origTr := statsClient.Transport
+	t.Cleanup(func() {
+		sysdRun = origSys
+		statsClient.Transport = origTr
+	})
+	sysdRun = func(args ...string) error {
+		sysCalls = append(sysCalls, strings.Join(args, " "))
+		if len(args) == 0 {
+			return nil
+		}
+		u := args[len(args)-1]
+		switch args[0] {
+		case "is-active", "is-enabled":
+			if active[u] {
+				return nil
+			}
+			return fmt.Errorf("inactive: %s", u)
+		case "stop", "disable":
+			active[u] = false
+		case "start", "restart", "enable":
+			active[u] = true
+		}
+		return nil
+	}
+	statsClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var body string
+		switch r.URL.Host {
+		case "127.0.0.1:19801": // iran-2: compact /stats 4.6.3
+			body = `{"alive":true,"version":"4.6.3","sessions":1}`
+		case "127.0.0.1:19802": // srv2-e-etherip: compact /stats 4.6.3, trimmed shape-only helper active while parent stopped
+			body = `{"alive":true,"version":"4.6.3","clients":[{"ip":"198.51.100.7","carrier":""}]}`
+		case "127.0.0.1:19803": // srv3: compact /stats on tcp
+			body = `{"alive":true,"version":"4.6.3","sessions":1,"clients":[{"ip":"198.51.100.8","carrier":"tcp"}],"carriers":[{"name":"tcp","alive":true}]}`
+		case "127.0.0.1:19804": // srv3-r: idle
+			body = `{"alive":false,"carriers":[]}`
+		case "127.0.0.1:19805": // srv3-e-etherip: idle
+			body = `{"alive":false,"clients":[]}`
+		default:
+			return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+
+	// 2. Paired Iran tunnel whose Kharej channel fails: max-mbps saves locally & hot-reloads with warning.
+	os.WriteFile(filepath.Join(P.Conf, "iran-2.yml"), []byte("mode: client\ncarrier: etherip\npeer: 1.2.3.4\npairing: true\nmetrics: 127.0.0.1:19801\nports:\n  - 4446\n"), 0o600)
+	if !canHotReloadMaxMB("iran-2") {
+		t.Fatal("canHotReloadMaxMB(iran-2) = false on compact 4.6.3 /stats")
+	}
+	note, err := ApplySettingsNote("iran-2", map[string]string{"max-mbps": "0.5"})
+	if err != nil {
+		t.Fatalf("ApplySettingsNote(iran-2, max-mbps=0.5) failed when scepter unreachable: %v", err)
+	}
+	if got := Cfg("iran-2", "max-mbps"); got != "0.5" {
+		t.Fatalf("iran-2 max-mbps = %q, want 0.5", got)
+	}
+	if !strings.Contains(note, "warning:") || !strings.Contains(note, "no restart") {
+		t.Fatalf("ApplySettingsNote note = %q, want local hot-reload + exit-server warning", note)
+	}
+
+	// 3. Trimmed shape-only Kharej tunnel (parent stopped, -e-etherip active) still qualifies for hot-reload
+	// and stops+disables idle parent during trim.
+	tok2 := MakeToken("auto", "1.2.3.4", "k2", "/p", "", "", "443", "", "d=udp:8443,etherip;e=1")
+	os.WriteFile(filepath.Join(P.Conf, "srv2.token"), []byte(tok2+"\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "srv2.yml"), []byte("mode: server\ncarrier: udp\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "srv2.trimmed"), []byte("etherip\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "srv2-e-etherip.yml"), []byte("mode: server\ncarrier: etherip\nmetrics: 127.0.0.1:19802\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "srv2-e-etherip.autoext"), []byte("srv2\n"), 0o600)
+	if !canHotReloadMaxMB("srv2") {
+		t.Fatal("canHotReloadMaxMB(srv2) = false for active trimmed shape-only helper")
+	}
+
+	// 4. Compact /stats on auto Kharej parent srv3 detects tcp and stops+disables unused helpers.
+	tok3 := MakeToken("auto", "1.2.3.4", "k3", "/p", "", "", "443", "", "d=udp:8443,tcp:8444,etherip;r=tcp:9443;e=1")
+	os.WriteFile(filepath.Join(P.Conf, "srv3.token"), []byte(tok3+"\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "srv3.key"), []byte("k3\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "srv3.yml"), []byte("mode: server\ncarrier: icmp+udp+tcp\nlisten-udp: \":8443\"\nlisten-tcp: \":8444\"\nmetrics: 127.0.0.1:19803\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "srv3-r.yml"), []byte("mode: server\ncarrier: tcp\nreverse: true\nmetrics: 127.0.0.1:19804\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "srv3-e-etherip.yml"), []byte("mode: server\ncarrier: etherip\nmetrics: 127.0.0.1:19805\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "srv3-e-etherip.autoext"), []byte("srv3\n"), 0o600)
+
+	if ip := autoDetectIranIP("srv3", ""); ip != "198.51.100.8" {
+		t.Fatalf("autoDetectIranIP compact = %q, want 198.51.100.8", ip)
+	}
+	res, err := AutoTrimCarriers("srv3")
+	if err != nil {
+		t.Fatalf("AutoTrimCarriers(srv3) compact failed: %v", err)
+	}
+	if len(res.KeptDirect) != 1 || res.KeptDirect[0] != "tcp" {
+		t.Fatalf("AutoTrimCarriers(srv3) KeptDirect = %v, want [tcp]", res.KeptDirect)
+	}
+	if got := Cfg("srv3", "carrier"); got != "tcp" {
+		t.Fatalf("srv3 carrier = %q, want tcp", got)
+	}
+	_ = sysCalls
+}
+
+func TestAutoTrimStopsIdleParentUnit(t *testing.T) {
+	setTempConf(t)
+	var cmds []string
+	active := map[string]bool{Unit("t2"): true, Unit("t2-e-etherip"): true}
+	origSys, origTr := sysdRun, statsClient.Transport
+	t.Cleanup(func() { sysdRun, statsClient.Transport = origSys, origTr })
+	sysdRun = func(args ...string) error {
+		cmds = append(cmds, strings.Join(args, " "))
+		if len(args) > 0 && args[0] == "is-active" {
+			if active[args[len(args)-1]] {
+				return nil
+			}
+			return fmt.Errorf("inactive")
+		}
+		return nil
+	}
+	statsClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "127.0.0.1:19811":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"alive":false,"clients":[]}`))}, nil
+		case "127.0.0.1:19812":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"alive":true,"clients":[{"ip":"198.51.100.9","carrier":""}]}`))}, nil
+		}
+		return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})
+	tok := MakeToken("auto", "1.2.3.4", "k", "/p", "", "", "443", "", "d=udp:8443,etherip;e=1")
+	os.WriteFile(filepath.Join(P.Conf, "t2.token"), []byte(tok+"\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "t2.yml"), []byte("mode: server\ncarrier: udp\nmetrics: 127.0.0.1:19811\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "t2-e-etherip.yml"), []byte("mode: server\ncarrier: etherip\nmetrics: 127.0.0.1:19812\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "t2-e-etherip.autoext"), []byte("t2\n"), 0o600)
+	if _, err := AutoTrimCarriers("t2"); err != nil {
+		t.Fatalf("AutoTrimCarriers(t2): %v", err)
+	}
+	joined := strings.Join(cmds, "\n")
+	if !strings.Contains(joined, "stop wattun@t2") || !strings.Contains(joined, "disable wattun@t2") {
+		t.Fatalf("AutoTrimCarriers did not both stop and disable idle parent t2; cmds:\n%s", joined)
+	}
+}
+
+func TestAutoTrimReverseViaEdgesAndStopsHelpers(t *testing.T) {
+	tmp := t.TempDir()
+	origP := P
+	origSysd := sysdRun
+	defer func() {
+		P = origP
+		sysdRun = origSysd
+	}()
+	P = Paths{
+		Prefix: "wattun",
+		Conf:   tmp,
+		Run:    tmp,
+		MConf:  filepath.Join(tmp, ".manager.conf"),
+	}
+	var calls []string
+	sysdRun = func(args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+
+	srvR := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/stats" {
+			_, _ = w.Write([]byte(`{"alive":true,"sessions":1,"clients":[{"ip":"198.51.100.10","carrier":""}],"edges":[{"addr":"198.51.100.10:21508","up":true}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srvR.Close()
+
+	srv404 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv404.Close()
+
+	tok := MakeToken("auto", "198.51.100.10:443", "deadbeefdeadbeefdeadbeefdeadbeef", "/wat", "", "", "8080", "", "v=4;d=tcp:443,vxlan:21509;r=tcp:21507,ws:21508;e=1")
+	if err := os.WriteFile(filepath.Join(tmp, "pico.token"), []byte(tok+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "pico.iranip"), []byte("198.51.100.10\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "pico.yml"), []byte("mode: server\ncarrier: tcp\nlisten-tcp: \":443\"\nkey: deadbeefdeadbeefdeadbeefdeadbeef\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rYml := "mode: server\nreverse: true\ncarrier: tcp+ws\npeer-tcp: 198.51.100.10:21507\npeer-ws: 198.51.100.10:21508\nkey: deadbeefdeadbeefdeadbeefdeadbeef\nmetrics: " + srvR.Listener.Addr().String() + "\n"
+	if err := os.WriteFile(filepath.Join(tmp, "pico-r.yml"), []byte(rYml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	vxlanYml := "mode: server\ncarrier: vxlan\nlisten: \":21509\"\nkey: deadbeefdeadbeefdeadbeefdeadbeef\nmetrics: " + srv404.Listener.Addr().String() + "\n"
+	if err := os.WriteFile(filepath.Join(tmp, "pico-e-vxlan.yml"), []byte(vxlanYml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "pico-e-vxlan.autoext"), []byte("pico\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "pico-e-ptcp.yml"), []byte("mode: server\ncarrier: tcp\nlisten: \":21510\"\nkey: deadbeefdeadbeefdeadbeefdeadbeef\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := AutoTrimCarriers("pico")
+	if err != nil {
+		t.Fatalf("AutoTrimCarriers returned unexpected error: %v", err)
+	}
+	if len(res.KeptDirect) != 0 || len(res.KeptExt) != 0 {
+		t.Fatalf("unexpected kept direct/ext: direct=%v ext=%v", res.KeptDirect, res.KeptExt)
+	}
+	if len(res.KeptReverse) != 1 || res.KeptReverse[0] != "ws" {
+		t.Fatalf("expected KeptReverse=[ws], got %v", res.KeptReverse)
+	}
+	if got := Cfg("pico-r", "carrier"); got != "ws" {
+		t.Fatalf("expected pico-r carrier=ws, got %q", got)
+	}
+	if got := Cfg("pico-r", "peer-ws"); got != "198.51.100.10:21508" {
+		t.Fatalf("expected pico-r peer-ws=198.51.100.10:21508, got %q", got)
+	}
+	if got := Cfg("pico-r", "peer-tcp"); got != "" {
+		t.Fatalf("expected pico-r peer-tcp cleared, got %q", got)
+	}
+	trimmedRaw, err := os.ReadFile(filepath.Join(tmp, "pico.trimmed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(trimmedRaw) != "r:ws\n" {
+		t.Fatalf("expected pico.trimmed='r:ws\\n', got %q", string(trimmedRaw))
+	}
+
+	joined := strings.Join(calls, "\n")
+	for _, want := range []string{
+		"stop wattun@pico-e-vxlan",
+		"disable wattun@pico-e-vxlan",
+		"stop wattun@pico-e-ptcp",
+		"disable wattun@pico-e-ptcp",
+		"stop wattun@pico",
+		"disable wattun@pico",
+		"restart wattun@pico-r",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing expected systemd call %q in:\n%s", want, joined)
+		}
 	}
 }

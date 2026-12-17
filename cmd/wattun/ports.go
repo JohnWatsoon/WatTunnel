@@ -189,8 +189,9 @@ type bucket struct {
 
 func newBucket(rate int64) *bucket {
 	b := float64(rate) / 10
-	if b < 32<<10 {
-		b = 32 << 10
+	minBurst := min(float64(32<<10), max(float64(rate), float64(4<<10)))
+	if b < minBurst {
+		b = minBurst
 	}
 	return &bucket{rate: float64(rate), burst: b, tokens: b, last: time.Now()}
 }

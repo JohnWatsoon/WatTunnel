@@ -13,6 +13,7 @@
 package mgr
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -663,6 +664,34 @@ func autoExtStart(parent string) {
 	}
 }
 
+type statsLiveInfo struct {
+	Alive    bool `json:"alive"`
+	Sessions int  `json:"sessions"`
+	Clients  []struct {
+		IP      string `json:"ip"`
+		Carrier string `json:"carrier"`
+	} `json:"clients"`
+	Carriers []struct {
+		Name  string `json:"name"`
+		Alive bool   `json:"alive"`
+	} `json:"carriers"`
+	Edges []struct {
+		Addr string `json:"addr"`
+		Up   bool   `json:"up"`
+	} `json:"edges"`
+}
+
+func parseStatsLive(s string) (statsLiveInfo, bool) {
+	var info statsLiveInfo
+	if strings.TrimSpace(s) == "" {
+		return info, false
+	}
+	if err := json.Unmarshal([]byte(s), &info); err != nil {
+		return info, false
+	}
+	return info, true
+}
+
 // auto_ext_live — child units with a live client; status 1 when a running child's
 // /stats cannot be read (unknown keeps every shape instead of guessing; H1), 2 when
 // the parent has no children at all.
@@ -674,6 +703,21 @@ func autoExtLive(parent string) (live []string, status int) {
 			continue
 		}
 		s := StatsRaw(n)
+		if info, ok := parseStatsLive(s); ok {
+			isLive := info.Alive
+			if !isLive {
+				for _, cl := range info.Clients {
+					if cl.IP != "" {
+						isLive = true
+						break
+					}
+				}
+			}
+			if isLive {
+				live = append(live, n)
+			}
+			continue
+		}
 		if s != "" && (strings.Contains(s, `"clients"`) || strings.Contains(s, `"alive"`)) {
 			arr := jsonFieldArray(s, "clients")
 			if strings.Contains(arr, `"ip"`) || strings.Contains(arr, `"age_ms"`) || strings.Contains(s, `"alive": true`) {
@@ -719,12 +763,20 @@ func jsonFieldArray(s, field string) string {
 }
 
 func jsonString(s, key string) string {
-	re := `"` + key + `": "`
-	i := strings.Index(s, re)
+	pat := `"` + key + `"`
+	i := strings.Index(s, pat)
 	if i < 0 {
 		return ""
 	}
-	rest := s[i+len(re):]
+	rest := strings.TrimSpace(s[i+len(pat):])
+	if !strings.HasPrefix(rest, ":") {
+		return ""
+	}
+	rest = strings.TrimSpace(rest[1:])
+	if !strings.HasPrefix(rest, `"`) {
+		return ""
+	}
+	rest = rest[1:]
 	if j := strings.Index(rest, `"`); j >= 0 {
 		return rest[:j]
 	}
@@ -1079,6 +1131,22 @@ func autoDetectIranIP(name, cdn string) string {
 		if s == "" {
 			continue
 		}
+		if info, ok := parseStatsLive(s); ok {
+			for _, cl := range info.Clients {
+				ip := cl.IP
+				if ip == "" || (!isIPv4(ip) && !strings.Contains(ip, ":")) {
+					continue
+				}
+				if isCDNCarrier(cl.Carrier) {
+					if cdn == "" && cdnIP == "" {
+						cdnIP = ip
+					}
+				} else {
+					return ip
+				}
+			}
+			continue
+		}
 		for _, obj := range strings.Split(strings.ReplaceAll(jsonFieldArray(s, "clients"), "},", "}\n"), "\n") {
 			car := jsonString(obj, "carrier")
 			ip := jsonString(obj, "ip")
@@ -1100,7 +1168,7 @@ func autoDetectIranIP(name, cdn string) string {
 // auto_sync_companion — called by heal() on Kharej: create/update NAME-r whenever
 // Iran's IP appears or changes.
 func autoSyncCompanion(name string) {
-	if !IsAutoKharej(name) || !IsActive(Unit(name)) {
+	if !IsAutoKharej(name) || !IsActive(Unit(name)) || AutoIsTrimmed(name) {
 		return
 	}
 	tok, _ := readTokFile(name)
@@ -1147,27 +1215,70 @@ func autoIP(name, ip string) error {
 // =====================================================================================
 
 // auto_live — live carrier picks: direct, reverse companion, extended shapes.
+// reverseCarriersFromEdges identifies active reverse carriers on multi-leg reverse units whose
+// /stats omit carrier names and only report connected peer endpoints in edges[].
+func reverseCarriersFromEdges(unit string, info statsLiveInfo) []string {
+	upEdges := map[string]bool{}
+	for _, e := range info.Edges {
+		if e.Up && e.Addr != "" {
+			upEdges[strings.TrimSpace(e.Addr)] = true
+		}
+	}
+	if len(upEdges) == 0 {
+		return nil
+	}
+	raw := mustRead(filepath.Join(P.Conf, unit+".yml"))
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(raw, "\n") {
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = line[:idx]
+		}
+		line = strings.TrimSpace(line)
+		colon := strings.IndexByte(line, ':')
+		if colon <= 0 {
+			continue
+		}
+		k := strings.Trim(strings.TrimSpace(line[:colon]), "\"'")
+		if !strings.HasPrefix(k, "peer-") {
+			continue
+		}
+		v := strings.Trim(strings.TrimSpace(line[colon+1:]), "\"'")
+		if v != "" && upEdges[v] {
+			if c := strings.TrimPrefix(k, "peer-"); c != "" {
+				out = appendUnique(out, c)
+			}
+		}
+	}
+	return out
+}
+
 func autoLive(name string) (anD, anR, anE []string) {
 	if s := StatsRaw(name); s != "" {
 		var live []string
-		for _, m := range []string{"clients", "carriers"} {
-			for _, obj := range strings.Split(strings.ReplaceAll(jsonFieldArray(s, m), "},", "}\n"), "\n") {
-				if m == "carriers" && !strings.Contains(obj, `"alive": true`) {
-					continue
-				}
-				v := jsonString(obj, "carrier")
-				if v == "" {
-					v = jsonString(obj, "name")
-				}
-				if v != "" {
-					live = appendUnique(live, v)
+		if info, ok := parseStatsLive(s); ok {
+			for _, cl := range info.Clients {
+				if cl.Carrier != "" {
+					live = appendUnique(live, cl.Carrier)
 				}
 			}
-		}
-		// 3.3.8: a finalized single-carrier tunnel has empty carriers[]
-		if len(live) == 0 && strings.Contains(s, `"alive": true`) {
-			if one := Cfg(name, "carrier"); one != "" && !strings.Contains(one, "+") {
-				live = []string{one}
+			for _, cr := range info.Carriers {
+				if cr.Alive && cr.Name != "" {
+					live = appendUnique(live, cr.Name)
+				}
+			}
+			// 3.3.8: a finalized single-carrier tunnel has empty carriers[]; reverse units may expose edges[] instead
+			if len(live) == 0 && info.Alive {
+				if IsReverse(name) {
+					live = reverseCarriersFromEdges(name, info)
+				}
+				if len(live) == 0 {
+					if one := Cfg(name, "carrier"); one != "" && !strings.Contains(one, "+") {
+						live = []string{one}
+					}
+				}
 			}
 		}
 		if IsReverse(name) {
@@ -1178,21 +1289,29 @@ func autoLive(name string) (anD, anR, anE []string) {
 	}
 	if s := StatsRaw(name + "-r"); s != "" {
 		var live []string
-		for _, obj := range strings.Split(strings.ReplaceAll(jsonFieldArray(s, "carriers"), "},", "}\n"), "\n") {
-			if strings.Contains(obj, `"alive": true`) {
-				if v := jsonString(obj, "name"); v != "" {
-					live = appendUnique(live, v)
+		if info, ok := parseStatsLive(s); ok {
+			for _, cl := range info.Clients {
+				if cl.Carrier != "" {
+					live = appendUnique(live, cl.Carrier)
 				}
 			}
-		}
-		if len(live) == 0 && strings.Contains(s, `"alive": true`) {
-			if one := Cfg(name+"-r", "carrier"); one != "" && !strings.Contains(one, "+") {
-				live = []string{one}
+			for _, cr := range info.Carriers {
+				if cr.Alive && cr.Name != "" {
+					live = appendUnique(live, cr.Name)
+				}
+			}
+			if len(live) == 0 && info.Alive {
+				live = reverseCarriersFromEdges(name+"-r", info)
+				if len(live) == 0 {
+					if one := Cfg(name+"-r", "carrier"); one != "" && !strings.Contains(one, "+") {
+						live = []string{one}
+					}
+				}
 			}
 		}
 		anR = live
 	}
-	if live, st := autoExtLive(name); st == 0 {
+	if live, st := autoExtLive(name); st == 0 || len(live) > 0 {
 		for _, u := range live {
 			anE = append(anE, strings.TrimPrefix(u, name+"-e-"))
 		}
@@ -1200,9 +1319,7 @@ func autoLive(name string) (anD, anR, anE []string) {
 	return
 }
 
-// in_use — the types Iran is connected through ("udp", "tcp+wss", "r:icmp", "vxlan").
-func inUse(name string) string {
-	anD, anR, anE := autoLive(name)
+func liveSummary(anD, anR, anE []string) string {
 	var parts []string
 	parts = append(parts, anD...)
 	for _, c := range anR {
@@ -1210,6 +1327,12 @@ func inUse(name string) string {
 	}
 	parts = append(parts, anE...)
 	return strings.Join(parts, "+")
+}
+
+// in_use — the types Iran is connected through ("udp", "tcp+wss", "r:icmp", "vxlan").
+func inUse(name string) string {
+	anD, anR, anE := autoLive(name)
+	return liveSummary(anD, anR, anE)
 }
 
 // auto_set_carriers — rewrite the carrier lists of NAME and NAME-r from the token plan.
@@ -1342,6 +1465,7 @@ func extFWSpec(c, p string) string {
 // auto_drop_unit — stop, disable and delete one internal helper unit (F17 keeps a port
 // another tunnel also owns).
 func autoDropUnit(u string) {
+	_ = Stop(Unit(u))
 	_ = Disable(Unit(u))
 	p := portOf(Cfg(u, "listen"))
 	if f := extFWSpec(Cfg(u, "carrier"), p); f != "" && isAutoExt(u) {
@@ -1396,7 +1520,7 @@ func autoSyncHelperSettings(parent, only string) {
 			}
 			out = append(out, l)
 		}
-		_ = writeFile0600(f, strings.Join(out, "\n"))
+		_ = writeFile0600(f, strings.TrimRight(strings.Join(out, "\n"), "\n")+"\n")
 	}
 }
 
@@ -1514,7 +1638,7 @@ func autoReopen(n string) error {
 			}
 			out = append(out, l)
 		}
-		_ = writeFile0600(f, strings.Join(out, "\n"))
+		_ = writeFile0600(f, strings.TrimRight(strings.Join(out, "\n"), "\n")+"\n")
 		if Cfg(n, "path") == "" {
 			p := tok.Path
 			if p == "" {
@@ -1602,22 +1726,41 @@ func AutoTrimCarriers(n string) (TrimResult, error) {
 	if !IsAutoKharej(n) {
 		return res, fmt.Errorf("'%s' is not an auto exit tunnel", n)
 	}
-	if _, st := autoExtLive(n); st == 1 {
+	liveExt, extSt := autoExtLive(n)
+	anD, anR, anE := autoLive(n)
+	if extSt == 1 && len(anD) == 0 && len(anR) == 0 && len(liveExt) == 0 {
 		return res, fmt.Errorf("could not read /stats of a running helper on '%s'; refusing to trim blind", n)
 	}
-	anD, anR, anE := autoLive(n)
 	if len(anD) == 0 && len(anR) == 0 && len(anE) == 0 {
 		return res, fmt.Errorf("no active carrier detected on '%s'; connect the entry server first so trimming knows what to keep", n)
 	}
+	trimmedSig := liveSummary(anD, anR, anE)
 	res.KeptDirect, res.KeptReverse, res.KeptExt = anD, anR, anE
 	keepExt := map[string]bool{}
 	for _, c := range anE {
 		keepExt[autoExtChild(n, c)] = true
 	}
+	dropped := map[string]bool{}
 	for _, u := range autoExtNames(n) {
 		if !keepExt[u] {
 			autoDropUnit(u)
 			res.Dropped = append(res.Dropped, u)
+			dropped[u] = true
+		}
+	}
+	// Legacy shape/probe helpers without an .autoext marker still stay running unless swept explicitly.
+	for _, extra := range []string{"ptcp", "spray"} {
+		u := autoExtChild(n, extra)
+		if keepExt[u] || dropped[u] {
+			continue
+		}
+		if fileExists(filepath.Join(P.Conf, u+".yml")) ||
+			fileExists(filepath.Join(P.Conf, u+".autoext")) ||
+			ShowProp(Unit(u), "ActiveState") == "active" ||
+			ShowProp(Unit(u), "UnitFileState") == "enabled" {
+			autoDropUnit(u)
+			res.Dropped = append(res.Dropped, u)
+			dropped[u] = true
 		}
 	}
 	if fileExists(filepath.Join(P.Conf, n+"-r.yml")) {
@@ -1637,12 +1780,13 @@ func AutoTrimCarriers(n string) (TrimResult, error) {
 		}
 		_ = Restart(Unit(n))
 	} else {
-		// Only shape-only (-e-*) or reverse (-r) helper(s) are live: stop the idle main bond unit while
+		// Only shape-only (-e-*) or reverse (-r) helper(s) are live: stop and disable the idle main bond unit while
 		// preserving NAME.yml and NAME.token so settings, ports and Reopen remain intact.
+		_ = Stop(Unit(n))
 		_ = Disable(Unit(n))
 		res.Dropped = append(res.Dropped, n+" (stopped)")
 	}
-	_ = writeFile0600(filepath.Join(P.Conf, n+".trimmed"), inUse(n)+"\n")
+	_ = writeFile0600(filepath.Join(P.Conf, n+".trimmed"), trimmedSig+"\n")
 	return res, nil
 }
 

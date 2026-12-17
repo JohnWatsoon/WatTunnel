@@ -257,25 +257,29 @@ func runningVer(n string) string {
 	return jsonString(StatsRaw(n), "version")
 }
 
-// canHotReloadMaxMB reports whether tunnel N (and, on auto Kharej, every active helper) is running a binary
-// that hot-reloads max-mbps without restarting (>= 4.6.3).
+// canHotReloadMaxMB reports whether every active unit of tunnel N (including active auto helpers) runs a binary
+// that hot-reloads max-mbps without restarting (>= 4.6.3) and is not running an unlinked pre-update binary in RAM.
 func canHotReloadMaxMB(n string) bool {
-	if !IsActive(Unit(n)) || verCompare(runningVer(n), "4.6.3") < 0 {
-		return false
-	}
+	units := []string{n}
 	if IsAutoKharej(n) {
-		for _, h := range autoHelpers(n) {
-			if IsActive(Unit(h)) && verCompare(runningVer(h), "4.6.3") < 0 {
-				return false
-			}
+		units = append(units, autoHelpers(n)...)
+	}
+	anyActive := false
+	for _, u := range units {
+		if !IsActive(Unit(u)) {
+			continue
+		}
+		anyActive = true
+		if isStale(u) || verCompare(runningVer(u), "4.6.3") < 0 {
+			return false
 		}
 	}
-	return true
+	return anyActive
 }
 
 // ApplySettings checks SET against tunnel N's options, changes the both-ends keys (and max-mbps when paired)
 // on Kharej first, then writes locally and restarts only when a key requires a restart.
-// Nothing changes here when Kharej refuses.
+// Nothing changes here when Kharej refuses a BothEnds key.
 func ApplySettings(n string, set map[string]string) error {
 	_, err := ApplySettingsNote(n, set)
 	return err
@@ -317,6 +321,8 @@ func ApplySettingsNote(n string, set map[string]string) (string, error) {
 			remote[k] = v
 		}
 	}
+	remoteWarn := ""
+	remoteSynced := false
 	if len(remote)+len(rdrop) > 0 {
 		if !IsPaired(n) {
 			if needPair {
@@ -325,13 +331,21 @@ func ApplySettingsNote(n string, set map[string]string) (string, error) {
 		} else {
 			_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": KharejTwin(n, nil), "set": remote, "drop": rdrop})
 			if err != nil {
-				return "", fmt.Errorf("The exit server did not answer, nothing changed: %v", err)
-			}
-			if refused != "" {
-				if onlyMaxMB && strings.Contains(strings.ToLower(refused), "own") {
-					return "", fmt.Errorf("The exit server runs an older binary that cannot hot-reload max-mbps on its pairing tunnel; update the exit server first")
+				if needPair {
+					return "", fmt.Errorf("The exit server did not answer, nothing changed: %v", err)
 				}
-				return "", fmt.Errorf("The exit server refused, nothing changed: %s", refused)
+				remoteWarn = fmt.Sprintf(" (warning: exit server did not sync: %v; set max-mbps on the exit server too for download limit)", err)
+			} else if refused != "" {
+				if needPair {
+					return "", fmt.Errorf("The exit server refused, nothing changed: %s", refused)
+				}
+				if onlyMaxMB && strings.Contains(strings.ToLower(refused), "own") {
+					remoteWarn = " (warning: exit server runs an older binary on its pairing tunnel; set max-mbps on the exit server too for download limit)"
+				} else {
+					remoteWarn = fmt.Sprintf(" (warning: exit server refused sync: %s; set max-mbps on the exit server too for download limit)", refused)
+				}
+			} else {
+				remoteSynced = true
 			}
 		}
 	}
@@ -339,15 +353,15 @@ func ApplySettingsNote(n string, set map[string]string) (string, error) {
 		return "", err
 	}
 	if onlyMaxMB && canHotReloadMaxMB(n) {
-		if len(remote)+len(rdrop) > 0 {
+		if remoteSynced {
 			return "Speed limit saved on both servers. Applies within a few seconds, no restart.", nil
 		}
-		return "Speed limit saved. Applies within a few seconds, no restart.", nil
+		return "Speed limit saved. Applies within a few seconds, no restart." + remoteWarn, nil
 	}
 	if err := RestartFamily(n); err != nil {
 		return "", fmt.Errorf("saved, but %s did not restart: %v", n, err)
 	}
-	return "Settings applied. " + n + " restarted.", nil
+	return "Settings applied. " + n + " restarted." + remoteWarn, nil
 }
 
 // ACPreset applies anti-censorship preset P to tunnel N. When this end dials, it returns the console command to
