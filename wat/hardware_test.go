@@ -34,19 +34,19 @@ func TestHardwareProfileParallelism(t *testing.T) {
 
 func TestProfileForResources(t *testing.T) {
 	lean := HardwareProfile{
-		Tier: TierLean, DefaultPoolConns: 8, DefaultSessions: 1,
-		WinCap: 4 << 20, MaxSessionWin: 32 << 20, PoolLowat: 64 << 10,
+		Tier: TierLean, DefaultPoolConns: 4, DefaultSessions: 1,
+		WinCap: 4 << 20, MaxSessionWin: 24 << 20, PoolLowat: 64 << 10, SockBuf: 1 << 20,
 	}
 	standard := HardwareProfile{
-		Tier: TierStandard, DefaultPoolConns: 16, DefaultSessions: 2,
-		WinCap: 16 << 20, MaxSessionWin: 64 << 20, PoolLowat: 128 << 10,
+		Tier: TierStandard, DefaultPoolConns: 8, DefaultSessions: 1,
+		WinCap: 8 << 20, MaxSessionWin: 48 << 20, PoolLowat: 128 << 10, SockBuf: 2 << 20,
 	}
 	high := HardwareProfile{
-		Tier: TierHighPerf, DefaultPoolConns: 24, DefaultSessions: 2,
-		WinCap: 32 << 20, MaxSessionWin: 128 << 20, PoolLowat: 256 << 10,
+		Tier: TierHighPerf, DefaultPoolConns: 16, DefaultSessions: 2,
+		WinCap: 16 << 20, MaxSessionWin: 96 << 20, PoolLowat: 256 << 10, SockBuf: 4 << 20,
 	}
 	high4 := high
-	high4.DefaultPoolConns, high4.DefaultSessions = 32, 2
+	high4.DefaultPoolConns, high4.DefaultSessions = 24, 2
 
 	for _, tc := range []struct {
 		name               string
@@ -57,10 +57,10 @@ func TestProfileForResources(t *testing.T) {
 		{"negative RAM", 4, -1, 4, lean},
 		{"tiny RAM", 4, 1, 4, lean},
 		{"low memory overrides CPUs", 8, 1024, 8, lean},
-		{"below lean boundary", 2, 1535, 2, lean},
-		{"at lean boundary", 4, 1536, 4, lean},
-		{"above lean boundary", 2, 1537, 2, standard},
-		{"standard four CPUs", 4, 2048, 4, standard},
+		{"2GB two CPUs stays lean", 2, 2048, 2, lean},
+		{"at lean boundary", 4, 2560, 4, lean},
+		{"above lean boundary", 2, 2561, 2, standard},
+		{"standard four CPUs", 4, 3072, 4, standard},
 		{"below high boundary", 2, 3499, 2, standard},
 		{"at high boundary", 2, 3500, 2, high},
 		{"above high boundary", 2, 3501, 2, high},

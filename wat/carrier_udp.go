@@ -12,7 +12,7 @@ import (
 // The udp carrier: one UDP datagram = one session packet. No crypto, framing or retransmit here; the session
 // already encrypts, authenticates and repairs loss. Pair it with Config.MaxPayload up to 1400.
 
-const udpSockBuf = 4 << 20 // absorb bursts: a kernel-dropped datagram is loss the session must repair
+// No constant udpSockBuf: socket buffers scale via sockBufSize() in hardware.go.
 
 // udpProfile: a UDP datagram can carry 1400 B without fragmenting on a 1500 MTU path, and an 8 MB/s start (the pacer
 // still backs off on delay) avoids spending a third of a short transfer ramping up from 1.5 MB/s (bench link, 2026-10-09).
@@ -161,8 +161,8 @@ func NewUDPClientAddr(peer string, laddr *net.UDPAddr) (*UDPClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.SetReadBuffer(udpSockBuf)
-	c.SetWriteBuffer(udpSockBuf)
+	c.SetReadBuffer(sockBufSize())
+	c.SetWriteBuffer(sockBufSize())
 	return &UDPClient{c: c, rbuf: make([]byte, 65536), bx: newUDPBatch(c)}, nil
 }
 
@@ -316,8 +316,8 @@ func NewUDPServer(addr string) (*UDPServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.SetReadBuffer(udpSockBuf)
-	c.SetWriteBuffer(udpSockBuf)
+	c.SetReadBuffer(sockBufSize())
+	c.SetWriteBuffer(sockBufSize())
 	return &UDPServer{c: c, rbuf: make([]byte, 65536), bx: newUDPBatch(c)}, nil
 }
 

@@ -1403,7 +1403,7 @@ func p2TunnelHeader(n, r string) {
 			}
 		}
 	}
-	right := GRY + "· " + Cfg(n, "carrier") + RST
+	right := GRY + "· " + displayCarrier(n, nil) + RST
 	if term == "up" && rate > 0 {
 		right += " " + GRY + "·" + RST + " ↓" + Human(rate) + "/s"
 	} else if term == "up" {
@@ -1507,7 +1507,7 @@ func tunnelHead(w io.Writer, n, r, car string, ti *tunnelInfo) {
 	fmt.Fprintln(w, "  "+kv("Usage", Human(ti.In)+" in · "+Human(ti.Out)+" out"))
 	fmt.Fprintln(w, "  "+kv("Ports", PortsSummary(n, uiW()-16)))
 	eng := BinVersion()
-	if u := UptimeOf(n); u != "" {
+	if u := familyUptime(n); u != "" {
 		eng += " · up " + u
 	}
 	if eng != "" {
@@ -1579,13 +1579,13 @@ func tunnelPage(n string) {
 				}
 			}
 		}
-		car := Cfg(n, "carrier")
+		ti := tinfo(n)
+		car := displayCarrier(n, ti)
 		d := buildDeck(n, r, run, car)
 		items := deckItems(d)
 		if tunnelKharejKeyWanted(n) { // the paired Kharej side, one key away
 			items = append(items, Item{Key: "K", Label: "On exit server", Desc: "this tunnel's exit side: carrier, settings, restart, logs"})
 		}
-		ti := tinfo(n)
 		if first { // land on what this state most likely needs
 			first = false
 			want := "l"
@@ -1729,6 +1729,44 @@ func orStr(s, def string) string {
 		return s
 	}
 	return def
+}
+
+func trimmedCarrierLabel(n string) string {
+	if !IsAutoKharej(n) || !AutoIsTrimmed(n) {
+		return ""
+	}
+	return strings.TrimSpace(mustRead(filepath.Join(P.Conf, n+".trimmed")))
+}
+
+func displayCarrier(n string, ti *tunnelInfo) string {
+	if s := trimmedCarrierLabel(n); s != "" {
+		return s
+	}
+	if IsAutoKharej(n) && AutoIsTrimmed(n) {
+		if ti != nil && ti.LivePick != "" {
+			return ti.LivePick
+		}
+		if in := inUse(n); in != "" {
+			return in
+		}
+	}
+	return Cfg(n, "carrier")
+}
+
+func familyUptime(n string) string {
+	if IsActive(Unit(n)) {
+		return UptimeOf(n)
+	}
+	if IsAutoKharej(n) {
+		for _, h := range autoHelpers(n) {
+			if IsActive(Unit(h)) {
+				if u := UptimeOf(h); u != "" {
+					return u
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // FamilyEnabled reports whether tunnel N (or any kept helper of a trimmed auto Kharej tunnel) starts at boot.

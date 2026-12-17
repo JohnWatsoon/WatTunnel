@@ -93,8 +93,8 @@ func NewICMPIOSource(server, reverse bool, peerIP, srcIP string, key []byte, kin
 	if !server || reverse && peerIP != "" {
 		io.dst = &net.IPAddr{IP: net.ParseIP(peerIP).To4()}
 	}
-	c.SetReadBuffer(8 << 20)
-	c.SetWriteBuffer(8 << 20)
+	c.SetReadBuffer(sockBufSize())
+	c.SetWriteBuffer(sockBufSize())
 	want := io.repType // what we receive: the requesting end gets replies, the answering end gets requests
 	if !io.sendsReq {
 		want = io.reqType

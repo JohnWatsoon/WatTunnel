@@ -113,8 +113,8 @@ func NewUDPReverseListener(addr string, psk []byte) (*UDPReverseListener, error)
 	if err != nil {
 		return nil, err
 	}
-	c.SetReadBuffer(udpSockBuf)
-	c.SetWriteBuffer(udpSockBuf)
+	c.SetReadBuffer(sockBufSize())
+	c.SetWriteBuffer(sockBufSize())
 	return &UDPReverseListener{c: c, key: punchKey(psk), rbuf: make([]byte, 65536), bx: newUDPBatch(c)}, nil
 }
 

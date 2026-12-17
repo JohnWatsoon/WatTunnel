@@ -98,8 +98,8 @@ func NewRawIPIO(gre, server bool, peerIP, srcIP string, key []byte) (*RawIPIO, e
 	if !server {
 		r.dst = &net.IPAddr{IP: dstIP}
 	}
-	c.SetReadBuffer(8 << 20)
-	c.SetWriteBuffer(8 << 20)
+	c.SetReadBuffer(sockBufSize())
+	c.SetWriteBuffer(sockBufSize())
 	if err := attachFilter(c, rawIPFilter(gre, r.key, r.in[r.me()])); err != nil {
 		c.Close()
 		return nil, err
