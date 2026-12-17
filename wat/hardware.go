@@ -22,6 +22,7 @@ type HardwareProfile struct {
 	WinCap           uint64
 	MaxSessionWin    uint64
 	PoolLowat        int
+	SockBuf          int
 }
 
 var (
@@ -38,11 +39,18 @@ func HostProfile() HardwareProfile {
 	return hostProfile
 }
 
+func sockBufSize() int {
+	if n := HostProfile().SockBuf; n > 0 {
+		return n
+	}
+	return 1 << 20
+}
+
 func profileForResources(cpus, ram int) HardwareProfile {
 	cpus = max(1, cpus)
 	ram = max(0, ram)
 	tier := TierStandard
-	if ram <= 1536 || cpus <= 1 {
+	if ram <= 2560 || cpus <= 1 {
 		tier = TierLean
 	} else if ram >= 3500 && cpus >= 2 {
 		tier = TierHighPerf
@@ -50,34 +58,36 @@ func profileForResources(cpus, ram int) HardwareProfile {
 
 	conns := 8
 	sessions := 1
-	winCap := uint64(16 << 20)
-	maxSessWin := uint64(64 << 20)
+	winCap := uint64(8 << 20)
+	maxSessWin := uint64(48 << 20)
 	lowat := 128 << 10
+	sockBuf := 2 << 20
 
 	switch tier {
 	case TierLean:
-		conns = 8
+		conns = 4
 		sessions = 1
 		winCap = 4 << 20 // Pin to the base window to bound per-stream buffering.
-		maxSessWin = 32 << 20
+		maxSessWin = 24 << 20
 		lowat = 64 << 10
+		sockBuf = 1 << 20
 	case TierStandard:
-		conns = 16
-		if cpus >= 2 {
-			sessions = 2
-		}
-		winCap = 16 << 20
-		maxSessWin = 64 << 20
+		conns = 8
+		sessions = 1
+		winCap = 8 << 20
+		maxSessWin = 48 << 20
 		lowat = 128 << 10
+		sockBuf = 2 << 20
 	case TierHighPerf:
-		conns = 24
+		conns = 16
 		if cpus >= 4 {
-			conns = 32
+			conns = 24
 		}
 		sessions = 2 // 4 sessions on one pair: 147 MB/s, 2 sessions: 261 (their pacers read each other's queue, 3.2.0)
-		winCap = 32 << 20
-		maxSessWin = 128 << 20
+		winCap = 16 << 20
+		maxSessWin = 96 << 20
 		lowat = 256 << 10
+		sockBuf = 4 << 20
 	}
 
 	return HardwareProfile{
@@ -89,5 +99,6 @@ func profileForResources(cpus, ram int) HardwareProfile {
 		WinCap:           winCap,
 		MaxSessionWin:    maxSessWin,
 		PoolLowat:        lowat,
+		SockBuf:          sockBuf,
 	}
 }

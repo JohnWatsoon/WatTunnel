@@ -408,7 +408,8 @@ func tinfo(name string) *tunnelInfo {
 // synthetic alive row from its flat stats. TI_AUTO=1: never downgraded to
 // degraded (the bash guards the downgrade on TI_AUTO=0).
 func tinfoAutoKharej(name string) *tunnelInfo {
-	ti := &tunnelInfo{State: "stopped", Live: p1Cfg(name, "carrier"), Auto: true}
+	fallbackCar := orStr(trimmedCarrierLabel(name), p1Cfg(name, "carrier"))
+	ti := &tunnelInfo{State: "stopped", Live: fallbackCar, Auto: true}
 	units := append([]string{name}, p1AutoHelpers(name)...)
 	on, miss, anyUp := false, 0, false
 	var sumIn, sumOut, sumRate float64
@@ -514,7 +515,7 @@ func tinfoAutoKharej(name string) *tunnelInfo {
 	ti.Sess, ti.Streams, ti.DgramFlows = sumSess, sumStreams, sumDF
 	ti.RTT, ti.MinRTT, ti.Loss = bestRTT, bestMin, bestLoss
 	ti.LivePick = strings.Join(live, "+")
-	ti.Live = orStr(ti.LivePick, p1Cfg(name, "carrier"))
+	ti.Live = orStr(ti.LivePick, fallbackCar)
 	ti.Cars = cars
 	ti.CarCount = len(cars)
 	return ti

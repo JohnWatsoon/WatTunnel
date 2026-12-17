@@ -161,14 +161,22 @@ func (st *Stream) sendCap() int {
 // Over the process memory budget every stream holds at most sendStage (3.2.0: a server with 32 clients was OOM-killed
 // at 2.7 GB of send buffers).
 func (st *Stream) writeCap() int {
-	if sndHeld.Load() > memBudget.Load() {
+	bud := memBudget.Load()
+	if sndHeld.Load() > bud {
 		return sendStage
 	}
 	room := 0
 	if st.peerMax > st.sbase {
 		room = int(min(st.peerMax-st.sbase, st.s.winCap))
 	}
-	return min(st.sendCap(), room+sendStage)
+	cap := min(st.sendCap(), room+sendStage)
+	if n := len(st.s.streams); n > 32 && bud > 0 {
+		fair := max(int(bud/int64(n)), sendStage)
+		if fair < cap {
+			cap = fair
+		}
+	}
+	return cap
 }
 
 // tuneSlow shrinks the window this end advertises while the local reader, not the tunnel, sets the pace. A user on a

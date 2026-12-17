@@ -62,8 +62,8 @@ func NewShapedRaw(name string, server bool, peerIP, srcIP string, key []byte) (*
 	if !server {
 		r.dst = &net.IPAddr{IP: dstIP}
 	}
-	c.SetReadBuffer(8 << 20)
-	c.SetWriteBuffer(8 << 20)
+	c.SetReadBuffer(sockBufSize())
+	c.SetWriteBuffer(sockBufSize())
 	// M15: drop every packet of this protocol that is not addressed to this receiver in the kernel, before the Go loop.
 	// H9: the strip repeats the direction check, so filter and userspace agree.
 	if err := attachFilter(c, rawShapeFilter(s, r.k, server)); err != nil {

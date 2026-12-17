@@ -117,6 +117,7 @@ func main() {
 	maxMB := flag.Float64("max-mbps", 0, "pace ceiling, MB/s per direction, per session (0 = the carrier default: 16 for a lone icmp carrier, 1250 (10 Gbit, i.e. no practical cap) otherwise; in a bond only the icmp path is held to 16 (3.2.0, before: the whole bond); 2.4.18, before: 200; 2.3.0, before: 16 for all)")
 	slackMs := flag.Int("slack-ms", 8, "tolerated RTT growth before slowing down, ms")
 	metrics := flag.String("metrics", "", "serve JSON stats on this address (e.g. 127.0.0.1:19700)")
+	enablePprof := flag.Bool("pprof", false, "expose /debug/pprof/ on the loopback -metrics server (diagnostic use only)")
 	allowLo := flag.Int("allow-min", 1, "server: lowest target port a client may ask for")
 	allowHi := flag.Int("allow-max", 65535, "server: highest target port")
 	allowList := flag.String("allow-ports", "", "server: comma list of target ports clients may reach (overrides allow-min/max)")
@@ -533,6 +534,9 @@ func main() {
 	wat.SetMemBudget(bud)
 	if os.Getenv("GOMEMLIMIT") == "" && hp.TotalRAMMB > 0 { // the GC works harder near a third of the RAM instead of letting garbage double the heap (1024 streams: 1.8 GB peak at RAM/2)
 		rdebug.SetMemoryLimit(memLim)
+	}
+	if os.Getenv("GOGC") == "" && (hp.Tier == wat.TierLean || (hp.TotalRAMMB > 0 && hp.TotalRAMMB <= 2560)) {
+		rdebug.SetGCPercent(50)
 	}
 	if nTun > 1 && hp.TotalRAMMB > 0 && (*memBudget <= 0 || os.Getenv("GOMEMLIMIT") == "") {
 		log.Printf("%d tunnel configs in %s: memory defaults split %d ways (limit %d MB, mem-budget %d MB unless set)", nTun, filepath.Dir(*cfgPath), nTun, memLim>>20, memBud>>20)
@@ -1262,22 +1266,24 @@ func main() {
 		}
 		return tun.list[0].CarrierStats() // bonded carriers run one session
 	}
-	// /stats/history's ring (P4) also feeds Scepter's `history` command (3.5.0), so it now runs with or without
-	// -metrics; one 5 s sampler is negligible and the cockpit should not depend on a local metrics port.
+	// /stats/history's ring (P4) also feeds Scepter's `history` command (3.5.0); only sample every 5 s when a
+	// loopback metrics endpoint or an armed Scepter server management channel can read it.
 	hist := newStatsHistory()
-	go func() {
-		for range time.Tick(5 * time.Second) {
-			st := stats()
-			s := historySample{T: time.Now().Unix(), RateBps: st.RateBps,
-				SrttMs: float64(st.SRTT) / 1e6, Streams: st.Streams, Alive: alive(),
-				BytesIn: uint64(st.BytesIn), BytesOut: uint64(st.BytesOut), PktsOut: uint64(st.PktsOut), Retrans: uint64(st.Retrans)}
-			if st.LossPct > 0 { // 0 = not measured yet (cc's last judged interval); omit the key then
-				lp := st.LossPct
-				s.LossPct = &lp
+	if *metrics != "" || (server && cfg.Pairing != nil) {
+		go func() {
+			for range time.Tick(5 * time.Second) {
+				st := stats()
+				s := historySample{T: time.Now().Unix(), RateBps: st.RateBps,
+					SrttMs: float64(st.SRTT) / 1e6, Streams: st.Streams, Alive: alive(),
+					BytesIn: uint64(st.BytesIn), BytesOut: uint64(st.BytesOut), PktsOut: uint64(st.PktsOut), Retrans: uint64(st.Retrans)}
+				if st.LossPct > 0 { // 0 = not measured yet (cc's last judged interval); omit the key then
+					lp := st.LossPct
+					s.LossPct = &lp
+				}
+				hist.add(s)
 			}
-			hist.add(s)
-		}
-	}()
+		}()
+	}
 	side = "c"
 	if server {
 		side = "s"
@@ -1317,8 +1323,10 @@ func main() {
 			}
 			ln := mln
 			mux := http.NewServeMux()
-			mux.HandleFunc("/debug/pprof/", guard(pprof.Index))
-			mux.HandleFunc("/debug/pprof/profile", guard(pprof.Profile))
+			if *enablePprof {
+				mux.HandleFunc("/debug/pprof/", guard(pprof.Index))
+				mux.HandleFunc("/debug/pprof/profile", guard(pprof.Profile))
+			}
 			// /stats/history (P4, 2026-11-21): 5 s samples of the same totals /stats computes, 60-entry ring
 			mux.HandleFunc("/stats/history", guard(hist.serveHTTP))
 			// /scepter (3.5.0): the doctor's ONLY view of the management plane (plan D2/A.3) — pairing UUID,
@@ -2266,7 +2274,7 @@ func bridge(c net.Conn, st *wat.Stream, tag string, ps *portStat, server bool) {
 	var up, down int64
 	var upErr, downErr error
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		n, err := ps.copy(st, c, !server)
@@ -2278,16 +2286,13 @@ func bridge(c net.Conn, st *wat.Stream, tag string, ps *portStat, server bool) {
 		}
 		st.CloseWrite()
 	}()
-	go func() {
-		defer wg.Done()
-		n, err := ps.copy(c, st, server)
-		down, downErr = n, err
-		if tc, ok := c.(*net.TCPConn); ok && err == nil {
-			tc.CloseWrite()
-		} else if err != nil {
-			c.Close()
-		}
-	}()
+	n, err := ps.copy(c, st, server)
+	down, downErr = n, err
+	if tc, ok := c.(*net.TCPConn); ok && err == nil {
+		tc.CloseWrite()
+	} else if err != nil {
+		c.Close()
+	}
 	wg.Wait()
 	c.Close()
 	st.CloseRead() // local conn is gone: drop any unread data so the stream reaps instead of lingering (no local TCP behind it)

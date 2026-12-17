@@ -529,3 +529,37 @@ func TestTrimmedAutoFamilyNeverRevivesIdleParent(t *testing.T) {
 		t.Fatalf("StartFamily state wrong: parent=%v helper=%v", active[Unit("t2")], active[Unit("t2-e-etherip")])
 	}
 }
+
+func TestTrimmedCarrierDisplay(t *testing.T) {
+	tmp := t.TempDir()
+	origP := P
+	defer func() { P = origP }()
+	P = Paths{Prefix: "wattun", Conf: tmp, Run: tmp, MConf: filepath.Join(tmp, ".manager.conf")}
+
+	tok := MakeToken("auto", "198.51.100.10:443", "deadbeefdeadbeefdeadbeefdeadbeef", "/wat", "", "", "8080", "", "v=4;d=icmp,etherip:21509;r=ws:21508;e=1")
+	if err := os.WriteFile(filepath.Join(tmp, "mehran-2.token"), []byte(tok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "mehran-2.yml"), []byte("mode: server\ncarrier: icmp+udp+tcp+tls+wss\nkey: deadbeefdeadbeefdeadbeefdeadbeef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "mehran-2.trimmed"), []byte("etherip\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := displayCarrier("mehran-2", nil); got != "etherip" {
+		t.Fatalf("displayCarrier(mehran-2) = %q, want %q", got, "etherip")
+	}
+
+	if err := os.WriteFile(filepath.Join(tmp, "pico.token"), []byte(tok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "pico.yml"), []byte("mode: server\ncarrier: icmp+udp+tcp\nkey: deadbeefdeadbeefdeadbeefdeadbeef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "pico.trimmed"), []byte("r:ws\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := displayCarrier("pico", nil); got != "r:ws" {
+		t.Fatalf("displayCarrier(pico) = %q, want %q", got, "r:ws")
+	}
+}
