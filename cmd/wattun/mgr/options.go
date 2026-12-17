@@ -202,8 +202,18 @@ func SetTunnelOptions(n string, set map[string]string) error {
 	return nil
 }
 
-// SetBoot turns tunnel N's start at boot on or off.
+// SetBoot turns tunnel N's start at boot on or off (for trimmed auto Kharej tunnels, acts only on kept units).
 func SetBoot(n string, on bool) error {
+	if IsAutoKharej(n) {
+		act := "disable"
+		if on {
+			act = "enable"
+		}
+		if !autoForEachUnit(n, act) {
+			return fmt.Errorf("could not %s %s", act, n)
+		}
+		return nil
+	}
 	if on {
 		return systemctlErr("enable", Unit(n))
 	}
@@ -235,7 +245,7 @@ var acKharejName = map[string]string{"cloudflare": "cf", "conservative": "low-ch
 
 // Settings is tunnel N's Settings tab.
 func Settings(n string) TunnelSettings {
-	st := TunnelSettings{Options: TunnelOptions(n), Boot: IsEnabled(Unit(n))}
+	st := TunnelSettings{Options: TunnelOptions(n), Boot: FamilyEnabled(n)}
 	cr := Cfg(n, "carrier")
 	if cr != "icmp" && !IsPoolList(cr) {
 		return st

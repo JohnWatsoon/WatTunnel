@@ -1277,7 +1277,7 @@ func buildDeck(n, r, run, car string) *deck {
 		stopLab, stopDesc = "Stop", "active"
 	}
 	bootDesc := "off · toggle"
-	if IsEnabled(Unit(n)) {
+	if FamilyEnabled(n) {
 		bootDesc = "on · toggle"
 	}
 	pcnt := len(YmlMaps(n))
@@ -1662,7 +1662,7 @@ func tunnelPage(n string) {
 			}
 		case "e":
 			fmt.Fprintln(Stdout)
-			if IsEnabled(Unit(n)) {
+			if FamilyEnabled(n) {
 				_ = autoForEachUnit(n, "disable")
 				Ok("Will NOT start at boot.")
 			} else {
@@ -1729,6 +1729,50 @@ func orStr(s, def string) string {
 		return s
 	}
 	return def
+}
+
+// FamilyEnabled reports whether tunnel N (or any kept helper of a trimmed auto Kharej tunnel) starts at boot.
+func FamilyEnabled(n string) bool {
+	if IsEnabled(Unit(n)) {
+		return true
+	}
+	if IsAutoKharej(n) {
+		for _, h := range autoHelpers(n) {
+			if IsEnabled(Unit(h)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// StartFamily starts tunnel N and, for an auto exit tunnel, its kept helpers without reviving an
+// intentionally trimmed-out idle parent unit.
+func StartFamily(n string) error {
+	var firstErr error
+	trimmed := IsAutoKharej(n) && AutoIsTrimmed(n)
+	if !trimmed || autoTrimmedKeepsParent(n) {
+		firstErr = Start(Unit(n))
+	}
+	if IsAutoKharej(n) {
+		helpers := autoHelpers(n)
+		anyEnabled := false
+		for _, h := range helpers {
+			if IsEnabled(Unit(h)) {
+				anyEnabled = true
+				break
+			}
+		}
+		for _, h := range helpers {
+			if trimmed && anyEnabled && !IsEnabled(Unit(h)) {
+				continue
+			}
+			if err := Start(Unit(h)); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
 }
 
 // RestartFamily restarts tunnel N and, for an auto exit tunnel, every active helper (NAME-r, NAME-e-*)
@@ -1806,6 +1850,30 @@ func kharejTrimFlow(n string) {
 // start_unit (bash 2366): the sandbox template, enable + wait for active, the
 // hidden auto helpers, and the last log lines when it fails.
 func p2StartUnit(n string) bool {
+	if IsAutoKharej(n) && AutoIsTrimmed(n) && !autoTrimmedKeepsParent(n) {
+		helpers := autoHelpers(n)
+		anyEnabled := false
+		for _, u := range helpers {
+			if IsEnabled(Unit(u)) {
+				anyEnabled = true
+				break
+			}
+		}
+		started := false
+		for _, u := range helpers {
+			if anyEnabled && !IsEnabled(Unit(u)) {
+				continue
+			}
+			if step("Starting "+Unit(u), func() bool { return unitUp(u) }) {
+				started = true
+			}
+		}
+		if started {
+			return true
+		}
+		Err("Tunnel '" + n + "' failed to start.")
+		return false
+	}
 	if IsActive(Unit(n)) { // a process left from an earlier config (same name) would keep its old peer and listen
 		_ = Systemctl("restart", Unit(n))
 	}

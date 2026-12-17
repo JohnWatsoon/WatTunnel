@@ -48,7 +48,7 @@ func IsEnabled(unit string) bool { return systemctlOK("is-enabled", "-q", unit) 
 
 // Start/Stop/Restart/Enable/Disable mirror the exact invocations the manager
 // uses (quiet where the bash redirects to /dev/null).
-func Start(unit string) error   { return Systemctl("start", unit) }
+func Start(unit string) error   { return systemctlErr("start", unit) }
 func Stop(unit string) error    { return systemctlErr("stop", unit) }
 func Restart(unit string) error { return systemctlErr("restart", unit) }
 func Enable(unit string) error {

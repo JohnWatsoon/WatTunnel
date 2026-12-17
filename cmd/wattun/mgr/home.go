@@ -1236,24 +1236,53 @@ func statusAll() bool {
 	return true
 }
 
+// autoTrimmedKeepsParent reports whether a trimmed auto Kharej tunnel still uses its parent unit
+// (i.e. has at least one kept direct carrier in NAME.trimmed, or parent itself is enabled/active).
+func autoTrimmedKeepsParent(parent string) bool {
+	if p2Systemctl("is-enabled", "-q", Unit(parent)) == nil || p2Systemctl("is-active", "-q", Unit(parent)) == nil {
+		return true
+	}
+	sig := strings.TrimSpace(mustRead(filepath.Join(P.Conf, parent+".trimmed")))
+	if sig == "" {
+		return false
+	}
+	for _, part := range strings.Split(sig, "+") {
+		part = strings.TrimSpace(part)
+		if part == "" || strings.HasPrefix(part, "r:") || isExtCarrier(part) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // autoForEachUnit applies act to a tunnel and, for an auto Kharej tunnel, its
-// hidden helpers (bash auto_for_each_unit). false when the parent failed.
+// hidden helpers (bash auto_for_each_unit). false when a target unit failed.
 func autoForEachUnit(parent, act string) bool {
-	units := []string{parent}
+	var units []string
+	trimmed := IsAutoKharej(parent) && AutoIsTrimmed(parent)
+	if !trimmed || act == "stop" || act == "disable" || autoTrimmedKeepsParent(parent) {
+		units = append(units, parent)
+	}
 	if IsAutoKharej(parent) {
-		trimmed := AutoIsTrimmed(parent)
-		for _, u := range autoHelpers(parent) {
+		helpers := autoHelpers(parent)
+		anyEnabledHelper := false
+		for _, u := range helpers {
+			if p2Systemctl("is-enabled", "-q", Unit(u)) == nil || p2Systemctl("is-active", "-q", Unit(u)) == nil {
+				anyEnabledHelper = true
+				break
+			}
+		}
+		for _, u := range helpers {
 			enabled := p2Systemctl("is-enabled", "-q", Unit(u)) == nil
 			active := p2Systemctl("is-active", "-q", Unit(u)) == nil
-			if trimmed && (act == "start" || act == "enable") && !enabled {
-				continue
-			}
-			if trimmed && act == "restart" && !enabled && !active {
+			if trimmed && anyEnabledHelper && (act == "start" || act == "enable" || act == "restart") && !enabled && !active {
 				continue
 			}
 			units = append(units, u)
 		}
 	}
+	okAll := true
 	for _, u := range units {
 		var err error
 		switch act {
@@ -1268,8 +1297,8 @@ func autoForEachUnit(parent, act string) bool {
 		case "enable", "disable":
 			_ = p2Systemctl(act, Unit(u))
 		}
-		if err != nil && u == parent {
-			return false
+		if err != nil && (u == parent || trimmed) {
+			okAll = false
 		}
 	}
 	if act == "stop" && IsAutoKharej(parent) {
@@ -1277,7 +1306,7 @@ func autoForEachUnit(parent, act string) bool {
 		_ = p2Systemctl("stop", w)
 		_ = p2Systemctl("reset-failed", w)
 	}
-	return true
+	return okAll
 }
 
 // unitUp enables and starts a tunnel and waits up to 10 s for it to stay active.

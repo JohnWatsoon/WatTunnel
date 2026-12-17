@@ -448,3 +448,84 @@ func TestAutoTrimReverseViaEdgesAndStopsHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestTrimmedAutoFamilyNeverRevivesIdleParent(t *testing.T) {
+	setTempConf(t)
+	enabled := map[string]bool{Unit("t2"): false, Unit("t2-e-etherip"): true}
+	active := map[string]bool{Unit("t2"): false, Unit("t2-e-etherip"): true}
+	var cmds []string
+	origSys := sysdRun
+	origP2 := p2Systemctl
+	t.Cleanup(func() { sysdRun, p2Systemctl = origSys, origP2 })
+	stub := func(args ...string) error {
+		cmds = append(cmds, strings.Join(args, " "))
+		if len(args) == 0 {
+			return nil
+		}
+		u := args[len(args)-1]
+		switch args[0] {
+		case "is-enabled":
+			if enabled[u] {
+				return nil
+			}
+			return fmt.Errorf("disabled")
+		case "is-active":
+			if active[u] {
+				return nil
+			}
+			return fmt.Errorf("inactive")
+		case "enable":
+			enabled[u] = true
+		case "disable":
+			enabled[u] = false
+		case "start", "restart":
+			active[u] = true
+		case "stop":
+			active[u] = false
+		}
+		return nil
+	}
+	sysdRun = stub
+	p2Systemctl = stub
+
+	tok := MakeToken("auto", "1.2.3.4", "k", "/p", "", "", "443", "", "d=udp:8443,etherip;e=1")
+	os.WriteFile(filepath.Join(P.Conf, "t2.token"), []byte(tok+"\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "t2.yml"), []byte("mode: server\ncarrier: udp\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "t2.trimmed"), []byte("etherip\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "t2-e-etherip.yml"), []byte("mode: server\ncarrier: etherip\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "t2-e-etherip.autoext"), []byte("t2\n"), 0o600)
+
+	if !FamilyEnabled("t2") {
+		t.Fatal("FamilyEnabled(t2) = false when trimmed helper t2-e-etherip is enabled")
+	}
+	// Restart via autoForEachUnit must touch only t2-e-etherip, not idle parent t2.
+	if !autoForEachUnit("t2", "restart") {
+		t.Fatal("autoForEachUnit(t2, restart) failed")
+	}
+	if active[Unit("t2")] {
+		t.Fatalf("autoForEachUnit(t2, restart) wrongly started idle parent t2; cmds=%v", cmds)
+	}
+	// Disabling then re-enabling boot must keep idle parent t2 disabled and re-enable t2-e-etherip.
+	if err := SetBoot("t2", false); err != nil {
+		t.Fatalf("SetBoot(false): %v", err)
+	}
+	if FamilyEnabled("t2") {
+		t.Fatal("FamilyEnabled(t2) still true after SetBoot(false)")
+	}
+	if err := SetBoot("t2", true); err != nil {
+		t.Fatalf("SetBoot(true): %v", err)
+	}
+	if enabled[Unit("t2")] || !enabled[Unit("t2-e-etherip")] {
+		t.Fatalf("SetBoot(true) state wrong: parent=%v helper=%v", enabled[Unit("t2")], enabled[Unit("t2-e-etherip")])
+	}
+	// StopFamily + StartFamily must only stop/start t2-e-etherip, never idle parent t2.
+	if err := StopFamily("t2"); err != nil {
+		t.Fatalf("StopFamily: %v", err)
+	}
+	if err := StartFamily("t2"); err != nil {
+		t.Fatalf("StartFamily: %v", err)
+	}
+	if active[Unit("t2")] || !active[Unit("t2-e-etherip")] {
+		t.Fatalf("StartFamily state wrong: parent=%v helper=%v", active[Unit("t2")], active[Unit("t2-e-etherip")])
+	}
+}

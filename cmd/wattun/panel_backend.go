@@ -599,10 +599,9 @@ func parseRemoteTunnels(r mgr.ScepterResult) []panel.RemoteTunnel {
 
 func (mgrBackend) Unit(name, action string) error {
 	defer dropTunnels()
-	u := mgr.Unit(name)
 	switch action {
 	case "start":
-		return mgr.Start(u)
+		return mgr.StartFamily(name)
 	case "stop":
 		return mgr.StopFamily(name)
 	case "restart":
