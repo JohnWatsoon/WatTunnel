@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -274,12 +273,15 @@ type Session struct {
 	rxAt       time.Time
 	ackPend    int
 	ackSince   time.Time
-	lastRecv   time.Time // cleared after 30 s of silence (the session then counts as dead)
-	srcPort    int       // server: last UDP source port of the peer, for udp-hop detection (3.3.9)
-	srcHops    int       // server: how often that port changed
-	lastAuth   time.Time // same, never cleared: what LastRecv reports
+	lastRecv   time.Time    // cleared after 30 s of silence (the session then counts as dead)
+	srcPort    int          // server: last UDP source port of the peer, for udp-hop detection (3.3.9)
+	srcHops    int          // server: how often that port changed
+	lastAuth   time.Time    // same, never cleared: what LastRecv reports
+	lastAuthNS atomic.Int64 // lock-free unix ns mirror of lastAuth for Alive() and LastRecv() (4.6.5)
 
 	streams       map[uint64]*Stream
+	lastRxSID     uint64 // 1-entry cache for onStream (cleared on delete/reset)
+	lastRxSt      *Stream
 	tomb          map[uint64]time.Time
 	lastTombPrune time.Time
 	nextSID       uint64
@@ -296,20 +298,26 @@ type Session struct {
 	wantPing      bool
 	pingGap       time.Duration // idle time before the next keepalive: PingEvery, re-rolled after each ping (nextPingGap)
 	hk            []byte        // header-mask key (nil: NoMask)
+	hkWords       hdrMaskWords  // precomputed little-endian key words for maskHdrWords
 	masked        atomic.Bool   // seal outgoing packets with a masked header: the client's guess, the server's echo of what it received
 	maskFlip      time.Time     // client: when the masked/plain guess last changed while no packet had authenticated (-legacy-mask-flip only)
 	peerMaskOK    atomic.Bool   // the peer's padding carried the "I read masked headers" byte (hdrmask.go): a client that guessed plain then switches to masked for good
 	stats         Stats
 	openBuf       []byte
+	openBatchBuf  []byte        // recvLoop-owned scratch for batched decrypt (freed when quiet)
+	wakeList      []*Stream     // streams to wakeReaders once after a batched recv pass (under s.mu)
+	deferWake     bool          // true while applying a recv batch under s.mu
 	noWinTune     bool          // tests: behave like a peer that never advertises more than the implicit window
 	winCap        uint64        // per-stream window ceiling this end advertises: cfg.WinMax, or auto-tuned from host profile (stream.go)
 	maxSessionWin uint64        // total window growth beyond base windows per session: auto-tuned from host profile (stream.go)
 	winExtra      uint64        // sum over streams of (win - streamWindow): the auto-tuned growth in use
 	winSlack      uint64        // bytes a peer's largest datagram may overshoot the advertised stream window
 	maxPlain      int           // plaintext bytes per datagram: cfg.MaxPayload - header - tag
+	outCap        int           // max wire packet capacity for outStack (actual carrier/bond MTU, not always 16 KB)
 	explicitMTU   bool          // caller provided Config.MaxPayload > 0
 	plainBuf      []byte        // reused packet assembly buffer for non-copier carriers (build runs under s.mu)
 	nextOut       []byte        // staged out buffer for zero-copy build on copier carriers (reused when build emits nothing)
+	lastIdleTrim  time.Time     // last time idle session caches (outStack, spFree, slices) were released
 	txNonce       [12]byte      // seal runs under s.mu; kept here because an array passed to the AEAD interface escapes to the heap
 	loopNonce     [12]byte      // sealOut's nonce: used only by the send loop, outside s.mu
 	rxNonce       [12]byte      // handle runs on the receive goroutine only
@@ -463,6 +471,7 @@ func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 	}
 	if !cfg.NoMask {
 		s.hk = hdrMaskKey(cfg.Key)
+		s.hkWords = newHdrMaskWords(s.hk)
 		s.masked.Store(!cfg.Server)
 	}
 	s.cc.reliable = prof.Reliable
@@ -493,8 +502,9 @@ func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 	}
 	if copies(pio) {
 		s.copier = true
+	} else {
+		s.plainBuf = make([]byte, 0, s.maxPlain)
 	}
-	s.plainBuf = make([]byte, 0, s.maxPlain)
 	s.dgIn = make(chan Datagram, dgramRxCap)
 	if ch, ok := pio.(PathChooser); ok && ch.NumPaths() > 0 {
 		s.chooser = ch
@@ -532,6 +542,7 @@ func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 		}
 	}
 	s.cc.maxPlain = s.maxPlain
+	s.outCap = max(s.maxPlain+overhead, s.cc.maxPathPlain+overhead)
 	if cfg.FEC {
 		s.fec = newFec()
 		s.fec.gate.onLoss, s.fec.gate.offLoss = cfg.FECOnLoss, cfg.FECOffLoss // F11: zero = no gate (3.3.0)
@@ -1008,6 +1019,11 @@ func (s *Session) hasWork() bool {
 	return len(s.dq) > 0 || s.hasStreamWork()
 }
 
+// hasQueuedWork is an O(1) check used on the hot ACK path to avoid scanning stream queues on every packet.
+func (s *Session) hasQueuedWork() bool {
+	return len(s.dq) > 0 || s.prio.len() > 0 || s.bulk.n > 0
+}
+
 func (s *Session) hasStreamWork() bool {
 	work := func(st *Stream) bool { return !st.dead && st.sendable() }
 	return s.prio.any(work) || s.bulk.any(work)
@@ -1031,6 +1047,10 @@ func (s *Session) nextWake(now time.Time, batchFull bool) time.Duration {
 	if batchFull {
 		return time.Millisecond
 	}
+	return s.nextWakeWork(now, s.hasWork())
+}
+
+func (s *Session) nextWakeWork(now time.Time, work bool) time.Duration {
 	next := 100 * time.Millisecond
 	if s.ackPend > 0 {
 		d := 2*time.Millisecond - now.Sub(s.ackSince)
@@ -1048,7 +1068,7 @@ func (s *Session) nextWake(now time.Time, batchFull bool) time.Duration {
 			}
 		}
 	}
-	if s.hasWork() {
+	if work {
 		if s.held {
 			if 2*time.Millisecond < next {
 				next = 2 * time.Millisecond
@@ -1124,16 +1144,26 @@ func (s *Session) pump() {
 	defer timer.Stop()
 	last := time.Now()
 	var batch []outPkt
+	runNow := false
 	for {
-		select {
-		case <-s.stop:
-			return
-		case <-timer.C:
-		case <-s.wake:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
+		if runNow {
+			runNow = false
+			select {
+			case <-s.stop:
+				return
+			default:
+			}
+		} else {
+			select {
+			case <-s.stop:
+				return
+			case <-timer.C:
+			case <-s.wake:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
 				}
 			}
 		}
@@ -1175,16 +1205,24 @@ func (s *Session) pump() {
 				batch = append(batch, o)
 			}
 		}
-		s.maySend.Store(s.hasWork())
-		next := s.nextWake(now, batchFull)
-		s.pumpSlow = next > 2*time.Millisecond
+		work := s.hasWork()
+		s.maySend.Store(work)
+		var next time.Duration
+		if batchFull {
+			// Batch hit the L2-cache byte/count cap while more work may be ready: loop immediately without touching the timer heap.
+			s.pumpSlow = false
+			runNow = true
+		} else {
+			next = s.nextWakeWork(now, work)
+			s.pumpSlow = next > 2*time.Millisecond
+		}
 		s.mu.Unlock()
 		for i := range batch { // AEAD outside the lock, so the receive side is not held up behind up to 160 seals
 			s.sealOut(&batch[i])
 		}
 		if s.masked.Load() {
 			for _, o := range batch {
-				maskHdr(s.hk, o.p)
+				maskHdrWords(&s.hkWords, o.p)
 			}
 		}
 		if s.batcher != nil && len(batch) > 1 {
@@ -1192,11 +1230,9 @@ func (s *Session) pump() {
 		} else {
 			s.sendEach(batch)
 		}
-		if batchFull {
-			// Batch hit the L2-cache byte/count cap while more work may be ready: drain without waiting for the 1 ms timer.
-			s.kick()
+		if !runNow {
+			timer.Reset(next)
 		}
-		timer.Reset(next)
 	}
 }
 
@@ -1955,6 +1991,29 @@ func (s *Session) timers(now time.Time) {
 				delete(s.tomb, id)
 			}
 		}
+		if len(s.tomb) == 0 {
+			s.tomb = map[uint64]time.Time{} // release map buckets after heavy stream churn
+		}
+	}
+	// Reclaim cached per-session buffers when quiet so idle sessions sit near zero RAM (4.6.5).
+	if s.sentHead == len(s.sent) && now.Sub(s.lastSend) > 10*time.Second && now.Sub(s.lastIdleTrim) > 10*time.Second {
+		s.lastIdleTrim = now
+		if len(s.outStack) > 0 {
+			clear(s.outStack)
+			s.outStack = nil
+		}
+		s.nextOut = nil
+		if len(s.spFree) > 16 {
+			clear(s.spFree[16:])
+			s.spFree = s.spFree[:16]
+		}
+		if cap(s.sent) > 256 && len(s.sent) == 0 {
+			s.sent = nil
+			s.sentHead = 0
+		}
+		if cap(s.rxSince) > 256 && len(s.rxSince) == 0 {
+			s.rxSince = nil
+		}
 	}
 	if len(s.reasm) > 0 && now.Sub(s.lastReasmPrune) >= fragKeep {
 		s.lastReasmPrune = now
@@ -2115,8 +2174,65 @@ type maskedReceiver interface {
 	recvMasked() (p []byte, lane int, src net.Addr, masked bool, err error)
 }
 
+// rxItem is one received datagram drained by a batch-capable PacketIO (subIO, TCPPoolClient, ReverseListenIO).
+type rxItem struct {
+	p      []byte
+	lane   int
+	src    net.Addr
+	masked bool
+}
+
+type batchReceiver interface {
+	recvBatch(dst []rxItem) (int, error)
+}
+
+type decPkt struct {
+	pn         uint64
+	lane       int
+	src        net.Addr
+	rawLen     int
+	start, end int
+	peerMasked bool
+	bootReset  bool
+}
+
 func (s *Session) recvLoop() {
 	var bo recvBackoff
+	if br, ok := s.io.(batchReceiver); ok {
+		var rawBatch [16]rxItem
+		var decBatch [16]decPkt
+		var lastBatchAt time.Time
+		singleStreak := 0
+		for {
+			n, err := br.recvBatch(rawBatch[:])
+			if err != nil {
+				select {
+				case <-s.stop:
+					return
+				default:
+					bo.fail(err, s.cfg.Logf, "session receive")
+					continue
+				}
+			}
+			bo.ok()
+			if n == 1 {
+				it := rawBatch[0]
+				s.handlePacket(it.p, it.lane, it.src, it.masked)
+				if cap(s.openBatchBuf) > 0 {
+					if singleStreak++; singleStreak >= 1024 {
+						singleStreak = 0
+						if time.Since(lastBatchAt) > 10*time.Second {
+							s.openBatchBuf = nil
+						}
+					}
+				}
+				continue
+			}
+			singleStreak = 0
+			lastBatchAt = time.Now()
+			s.handleBatch(rawBatch[:n], decBatch[:0])
+		}
+	}
 	mr, hasMasked := s.io.(maskedReceiver)
 	for {
 		var (
@@ -2145,6 +2261,100 @@ func (s *Session) recvLoop() {
 	}
 }
 
+// handleBatch decrypts a burst of ready datagrams outside s.mu and applies all of them under a single s.mu lock,
+// amortizing mutex contention, time.Now(), and reader wakeups under heavy load (4.6.5).
+func (s *Session) handleBatch(items []rxItem, dec []decPkt) {
+	k := s.rxKeys.Load()
+	if k == nil { // still in initial kex handshake: process sequentially
+		for _, it := range items {
+			s.handlePacket(it.p, it.lane, it.src, it.masked)
+		}
+		return
+	}
+	first, fall := k[0], k[1]
+	s.openBatchBuf = s.openBatchBuf[:0]
+	for _, it := range items {
+		raw := it.p
+		if len(raw) < hdrLen+tagLen+1 {
+			continue
+		}
+		peerMasked := it.masked
+		if it.masked {
+			if binary.BigEndian.Uint64(raw) != s.sid {
+				continue
+			}
+		} else if binary.BigEndian.Uint64(raw) != s.sid {
+			if s.hk == nil {
+				continue
+			}
+			maskHdrWords(&s.hkWords, raw)
+			if binary.BigEndian.Uint64(raw) != s.sid {
+				continue
+			}
+			peerMasked = true
+		}
+		pn := binary.BigEndian.Uint64(raw[8:])
+		if (pn&dirServerBit != 0) == s.cfg.Server {
+			continue
+		}
+		dup := s.rxDup(pn)
+		var dupNow time.Time
+		if dup {
+			dupNow = time.Now()
+			if s.cfg.Server || s.peerBoot == 0 || dupNow.Sub(s.dupCheckAt) < 50*time.Millisecond {
+				continue
+			}
+		}
+		copy(s.rxNonce[4:], raw[8:16])
+		start := len(s.openBatchBuf)
+		out, err := first.Open(s.openBatchBuf, s.rxNonce[:], raw[hdrLen:], raw[:8])
+		if err != nil && fall != nil {
+			out, err = fall.Open(s.openBatchBuf[:start], s.rxNonce[:], raw[hdrLen:], raw[:8])
+		}
+		if err != nil {
+			if dup {
+				s.dupCheckAt = dupNow
+			}
+			continue
+		}
+		s.openBatchBuf = out
+		end := len(s.openBatchBuf)
+		bootReset := dup && hasNewBoot(s.openBatchBuf[start:end], s.peerBoot)
+		if dup && !bootReset {
+			s.openBatchBuf = s.openBatchBuf[:start]
+			s.dupCheckAt = dupNow
+			continue
+		}
+		if s.hk != nil && s.masked.Load() != peerMasked && (s.cfg.Server || !s.peerMaskOK.Load()) {
+			s.masked.Store(peerMasked)
+		}
+		dec = append(dec, decPkt{
+			pn: pn, lane: it.lane, src: it.src, rawLen: len(raw),
+			start: start, end: end, peerMasked: peerMasked, bootReset: bootReset,
+		})
+	}
+	if len(dec) == 0 {
+		return
+	}
+	now := time.Now()
+	s.mu.Lock()
+	s.now = now
+	s.deferWake = true
+	for _, d := range dec {
+		s.applyDecryptedLocked(d.pn, d.lane, d.src, d.rawLen, s.openBatchBuf[d.start:d.end], d.bootReset, now)
+	}
+	s.deferWake = false
+	for i, st := range s.wakeList {
+		st.wakePending = false
+		if st.rcWait > 0 {
+			st.rc.Broadcast()
+		}
+		s.wakeList[i] = nil
+	}
+	s.wakeList = s.wakeList[:0]
+	s.mu.Unlock()
+}
+
 func hasNewBoot(plain []byte, cur uint64) bool {
 	if len(plain) < 2 || plain[0] != frBoot {
 		return false
@@ -2171,7 +2381,7 @@ func (s *Session) handlePacket(raw []byte, lane int, src net.Addr, preMasked boo
 		if s.hk == nil {
 			return
 		}
-		maskHdr(s.hk, raw)
+		maskHdrWords(&s.hkWords, raw)
 		if binary.BigEndian.Uint64(raw) != s.sid {
 			return
 		}
@@ -2236,6 +2446,10 @@ func (s *Session) handlePacket(raw []byte, lane int, src net.Addr, preMasked boo
 		s.kexShared = nil
 		s.pubRxKeys()
 	}
+	s.applyDecryptedLocked(pn, lane, src, len(raw), plain, bootReset, now)
+}
+
+func (s *Session) applyDecryptedLocked(pn uint64, lane int, src net.Addr, rawLen int, plain []byte, bootReset bool, now time.Time) {
 	if !bootReset && s.rxDup(pn) { // re-check under the lock: only authenticated duplicates count (audit 2026-10-22)
 		if s.rxLargest-pn >= s.replayWin {
 			s.stats.RxTooOld++
@@ -2258,8 +2472,9 @@ func (s *Session) handlePacket(raw []byte, lane int, src net.Addr, preMasked boo
 		s.repairKeep(pn, plain)
 	}
 	s.lastRecv, s.lastAuth = now, now
+	s.lastAuthNS.Store(now.UnixNano())
 	s.stats.PktsIn++
-	s.stats.BytesIn += uint64(len(raw))
+	s.stats.BytesIn += uint64(rawLen)
 	if s.cfg.Server {
 		s.noteSrcPort(src)
 		s.io.SetPeer(src)
@@ -2509,17 +2724,21 @@ func (s *Session) parse(b []byte, now time.Time, src net.Addr) (eliciting bool) 
 func rxRoom(n int) bool { return rxHeld.Load()+int64(n) <= memBudget.Load() }
 
 func (s *Session) onStream(sid, off uint64, data []byte, fin bool) {
-	st := s.streams[sid]
-	if st == nil {
-		if !s.cfg.Server || len(s.streams) >= maxStreams {
-			return
+	st := s.lastRxSt
+	if st == nil || s.lastRxSID != sid {
+		st = s.streams[sid]
+		if st == nil {
+			if !s.cfg.Server || len(s.streams) >= maxStreams {
+				return
+			}
+			if t, gone := s.tomb[sid]; gone && (sid != 0 || s.now.Sub(t) < ScepterTomb) {
+				return
+			}
+			st = s.newStream(sid)
+			s.acceptQ = append(s.acceptQ, st)
+			s.acceptC.Signal()
 		}
-		if t, gone := s.tomb[sid]; gone && (sid != 0 || s.now.Sub(t) < ScepterTomb) {
-			return
-		}
-		st = s.newStream(sid)
-		s.acceptQ = append(s.acceptQ, st)
-		s.acceptC.Signal()
+		s.lastRxSID, s.lastRxSt = sid, st
 	}
 	end := off + uint64(len(data))
 	if end < off { // offset+len wrapped: an authenticated but hostile peer must not bypass the window check
@@ -2555,8 +2774,21 @@ func (s *Session) onAck(largest uint64, delay time.Duration, rs rangeSet, now ti
 	// in flight (a direct pool) capped one session near 50-60 MB/s on one core while 4 sessions together moved 140+
 	// (field 2026-10-16).
 	live := s.sent[s.sentHead:]
+	j := 0
 	for _, r := range rs {
-		j := sort.Search(len(live), func(k int) bool { return live[k].pn >= r.lo })
+		if j < len(live) && live[j].pn < r.lo {
+			// Inline binary search in live[j:]: avoids sort.Search closure overhead and advances monotonically across sorted rs.
+			lo, hi := j, len(live)
+			for lo < hi {
+				mid := int(uint(lo+hi) >> 1)
+				if live[mid].pn < r.lo {
+					lo = mid + 1
+				} else {
+					hi = mid
+				}
+			}
+			j = lo
+		}
 		for ; j < len(live) && live[j].pn < r.hi; j++ {
 			s.ackOne(live[j], largest, delay, now, &newly, &rtt, &acked)
 		}
@@ -2679,7 +2911,7 @@ func (s *Session) afterAck(largest uint64, delay time.Duration, newly int, rtt t
 		}
 	}
 	s.compact()
-	if newly > 0 && s.hasWork() {
+	if newly > 0 && s.hasQueuedWork() && s.inflight < s.cc.cwnd() && (s.held || s.pumpSlow || s.cc.tokens > 0) {
 		s.kick()
 	}
 }
@@ -2700,6 +2932,12 @@ const (
 // spurious. Each is counted once (the pacer discounts it from congestion loss and stretches its loss timer), and
 // records older than lostKeep are dropped.
 func (s *Session) matchLost(rs rangeSet, largest uint64, now time.Time) {
+	// Fast O(1) skip when the oldest entry hasn't expired and the ACK's lowest range sits past the newest lost pn.
+	if len(rs) > 0 && now.Sub(s.lostRing[0].at) <= lostKeep {
+		if rs[0].lo > s.lostRing[len(s.lostRing)-1].pn || largest < s.lostRing[0].pn {
+			return
+		}
+	}
 	keep := s.lostRing[:0]
 	for _, r := range s.lostRing {
 		if now.Sub(r.at) > lostKeep {
@@ -2732,20 +2970,29 @@ func (s *Session) CarrierStats() []CarrierStat {
 // IO returns the underlying PacketIO of the session.
 func (s *Session) IO() PacketIO { return s.io }
 
-// Alive reports whether an authenticated packet from the peer arrived recently. A keepalive gap is 0.6-1.4x
-// PingEvery (nextPingGap) and each ping is acked at once, so 3x PingEvery covers a raised -ping-every.
+// Alive reports whether an authenticated packet from the peer arrived recently. Lock-free via lastAuthNS so
+// high-rate UDP forwarding and /stats polling never contend on s.mu (4.6.5).
 func (s *Session) Alive() bool {
+	lim := max(10*time.Second, 3*s.cfg.PingEvery)
+	if ns := s.lastAuthNS.Load(); ns != 0 {
+		return time.Now().UnixNano()-ns < lim.Nanoseconds()
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return !s.lastAuth.IsZero() && time.Since(s.lastAuth) < max(10*time.Second, 3*s.cfg.PingEvery)
+	t := s.lastAuth
+	s.mu.Unlock()
+	return !t.IsZero() && time.Since(t) < lim
 }
 
 // LastRecv is when the last authenticated packet from the peer arrived (zero: none yet). Unlike Alive's clock it is
 // never reset, so a monitor can see how long the link has been silent.
 func (s *Session) LastRecv() time.Time {
+	if ns := s.lastAuthNS.Load(); ns != 0 {
+		return time.Unix(0, ns)
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.lastAuth
+	t := s.lastAuth
+	s.mu.Unlock()
+	return t
 }
 
 // LastPN is the highest packet number this session authenticated, used as the replay watermark when it closes.

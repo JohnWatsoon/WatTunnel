@@ -40,6 +40,8 @@ const udpShapeDomain = "github.com/JohnWatsoon/WatTunnel/udpshape:v1:"
 
 const dnscryptMin = 256 // DNSCrypt pads every message to a multiple of 64 and the minimum is 256 bytes
 
+var zero64 [64]byte
+
 type udpShape struct {
 	name string
 	port int
@@ -169,7 +171,7 @@ func (s *udpShaper) frame(out, payload []byte, orig [8]byte) []byte {
 			out = append(out, 0)
 		}
 		for len(out) < dnscryptMin {
-			out = append(out, make([]byte, 64)...)
+			out = append(out, zero64[:]...)
 		}
 		return out
 	case "ntp-direct":

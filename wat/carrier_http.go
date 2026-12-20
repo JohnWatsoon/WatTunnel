@@ -316,9 +316,10 @@ func newHTTPPoolServer(addr string, o HTTPServerOptions, mk func(*httpListener) 
 	protos.SetHTTP2(o.Secure)
 	protos.SetUnencryptedHTTP2(!o.Secure)
 	l.srv = &http.Server{Handler: mk(l), ReadHeaderTimeout: 10 * time.Second, Protocols: &protos,
-		// Go's default 1 MB receive window per stream caps one h2 pool conn at ~11 MB/s on a 90 ms path (field 2026-10-27:
-		// forward h2/grpc upload 19-24 MB/s, reverse download 32, against 37-49 for tcp/tls/ws).
-		HTTP2:    &http.HTTP2Config{MaxReadFrameSize: 1 << 20, MaxReceiveBufferPerStream: 8 << 20, MaxReceiveBufferPerConnection: 32 << 20},
+		// Go's default 1 MB receive window per stream caps one h2 pool conn at ~11 MB/s on a 90 ms path.
+		// 2 MB/stream (4 MB/conn) across 16-32 pool conns gives 32-64 MB aggregate BDP (>350 MB/s at 90 ms)
+		// without letting each idle/slow transport park 8-32 MB of HTTP/2 buffers (4.6.5).
+		HTTP2:    &http.HTTP2Config{MaxReadFrameSize: 128 << 10, MaxReceiveBufferPerStream: 2 << 20, MaxReceiveBufferPerConnection: 4 << 20},
 		ErrorLog: log.New(io.Discard, "", 0)}
 	var serve func() error
 	if o.Secure {
@@ -479,7 +480,7 @@ func newH2Client(peer string, conns int, o HTTPClientOptions, grpc bool) (*TCPPo
 			// utls connections are not *tls.Conn, which net/http needs to see to speak h2 over them; the x/net
 			// HTTP/2 transport has no such limit. The engine has already insisted on ALPN h2.
 			tr := &http2.Transport{
-				MaxReadFrameSize: 1 << 20,
+				MaxReadFrameSize: 128 << 10,
 				DialTLSContext: func(ctx context.Context, _, a string, _ *tls.Config) (net.Conn, error) {
 					c, err := eng.dial(ctx, a)
 					if err == nil {
@@ -501,7 +502,7 @@ func newH2Client(peer string, conns int, o HTTPClientOptions, grpc bool) (*TCPPo
 			protos.SetUnencryptedHTTP2(!o.Secure)
 			dialer := &net.Dialer{Timeout: 5 * time.Second, LocalAddr: o.TLS.LocalAddr}
 			tr := &http.Transport{Protocols: &protos, DisableKeepAlives: true, ForceAttemptHTTP2: true,
-				HTTP2: &http.HTTP2Config{MaxReadFrameSize: 1 << 20, MaxReceiveBufferPerStream: 8 << 20, MaxReceiveBufferPerConnection: 32 << 20},
+				HTTP2: &http.HTTP2Config{MaxReadFrameSize: 128 << 10, MaxReceiveBufferPerStream: 2 << 20, MaxReceiveBufferPerConnection: 4 << 20},
 				DialContext: func(ctx context.Context, netw, a string) (net.Conn, error) {
 					c, err := dialer.DialContext(ctx, netw, a)
 					if err != nil {

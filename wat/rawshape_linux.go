@@ -119,9 +119,13 @@ func (r *ShapedRawIO) SendBatchTo(ps [][]byte, lanes []int, dst net.Addr) error 
 		}
 		return first
 	}
-	bufs := make([]*[]byte, len(ps))
-	for k := range bufs {
-		bufs[k] = shapedRawBufs.Get().(*[]byte)
+	var bufArr [160]*[]byte
+	bufs := bufArr[:0]
+	if len(ps) > len(bufArr) {
+		bufs = make([]*[]byte, 0, len(ps))
+	}
+	for range ps {
+		bufs = append(bufs, shapedRawBufs.Get().(*[]byte))
 	}
 	err := r.tx.write(len(ps), dst, func(k int, m *ipv4.Message) {
 		*bufs[k] = r.frame((*bufs[k])[:0], ps[k])

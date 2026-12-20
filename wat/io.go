@@ -62,7 +62,8 @@ type RawBatchSender interface {
 	SendBatchTo(ps [][]byte, lanes []int, dst net.Addr) error
 }
 
-// batchWanted: WAT_BATCH unset = batching on for the ICMP carrier (v1.8.0), off for the others; "0" = off; any other value = on.
+// batchWanted: WAT_BATCH unset = batching on for ICMP (v1.8.0) and connection-pool carriers (4.6.5), off for UDP
+// unless WAT_BATCH=1; "0" = off everywhere; any other value = on everywhere.
 func batchWanted(pio any) bool {
 	switch os.Getenv("WAT_BATCH") {
 	case "0":
@@ -71,8 +72,11 @@ func batchWanted(pio any) bool {
 		if s, ok := pio.(*subIO); ok {
 			pio = s.srv.raw
 		}
-		_, icmp := pio.(*ICMPIO)
-		return icmp
+		switch pio.(type) {
+		case *ICMPIO, *TCPPoolClient, *TCPPoolServer, *ReverseListenIO, *ReverseDialRaw:
+			return true
+		}
+		return false
 	}
 	return true
 }

@@ -13,6 +13,19 @@ func (r *rangeSet) add(lo, hi uint64) {
 		return
 	}
 	s := *r
+	// Fast path: 99%+ of packet numbers and in-order stream ACKs extend or append to the tail.
+	if n := len(s); n == 0 {
+		*r = append(s, rng{lo, hi})
+		return
+	} else if last := &s[n-1]; lo > last.hi {
+		*r = append(s, rng{lo, hi})
+		return
+	} else if lo >= last.lo {
+		if hi > last.hi {
+			last.hi = hi
+		}
+		return
+	}
 	i := sort.Search(len(s), func(i int) bool { return s[i].hi >= lo })
 	j := i
 	for j < len(s) && s[j].lo <= hi {

@@ -149,11 +149,24 @@ func (w *wsConn) writeFrameLocked(op byte, p []byte) error {
 	return err
 }
 
+type wsVecScratch struct {
+	h    [14]byte
+	bufs net.Buffers
+	iovs [2][]byte
+}
+
+var wsVecPool = sync.Pool{New: func() any { return new(wsVecScratch) }}
+
 func writeWSTCP(tc *net.TCPConn, hdr, p []byte) error {
-	var h [14]byte
-	n := copy(h[:], hdr)
-	bufs := net.Buffers{h[:n], p}
-	_, err := bufs.WriteTo(tc)
+	sc := wsVecPool.Get().(*wsVecScratch)
+	n := copy(sc.h[:], hdr)
+	sc.iovs[0] = sc.h[:n]
+	sc.iovs[1] = p
+	sc.bufs = net.Buffers(sc.iovs[:])
+	_, err := sc.bufs.WriteTo(tc)
+	sc.iovs[1] = nil
+	sc.bufs = nil
+	wsVecPool.Put(sc)
 	return err
 }
 

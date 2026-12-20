@@ -521,7 +521,7 @@ func main() {
 	hp := wat.HostProfile()
 	nTun := tunnelCount(*cfgPath)
 	memLim, memBud := memDefaults(hp.TotalRAMMB, nTun)
-	if hp.TotalRAMMB > 0 && hp.TotalRAMMB <= 2560 && nTun > 4 {
+	if hp.TotalRAMMB > 0 && hp.TotalRAMMB <= 2560 && nTun > 1 {
 		ram := int64(hp.TotalRAMMB) << 20
 		memLim = max(ram/3/int64(nTun), 48<<20)
 		memBud = max(ram/8/int64(nTun), 16<<20)
@@ -531,6 +531,9 @@ func main() {
 		bud = memBud
 	}
 	wat.SetMemBudget(bud)
+	if os.Getenv("GOGC") == "" { // with pooled hot paths, GOGC=60 trims steady-state RSS ~25% at negligible CPU cost (4.6.5)
+		rdebug.SetGCPercent(60)
+	}
 	if os.Getenv("GOMEMLIMIT") == "" && hp.TotalRAMMB > 0 { // the GC works harder near a third of the RAM instead of letting garbage double the heap (1024 streams: 1.8 GB peak at RAM/2)
 		rdebug.SetMemoryLimit(memLim)
 	}
@@ -2261,14 +2264,14 @@ func dbg(f string, a ...any) {
 var side = "c"
 
 // bridge pipes c <-> st counting into ps; server = c is the target service, so c->st is the "down" direction.
+// Runs st->c inline on the caller goroutine so each forwarded connection uses 1 child goroutine instead of 2 (4.6.5).
 func bridge(c net.Conn, st *wat.Stream, tag string, ps *portStat, server bool) {
 	t0 := time.Now()
 	var up, down int64
 	var upErr, downErr error
-	var wg sync.WaitGroup
-	wg.Add(2)
+	done := make(chan struct{})
 	go func() {
-		defer wg.Done()
+		defer close(done)
 		n, err := ps.copy(st, c, !server)
 		up, upErr = n, err
 		if err != nil {
@@ -2278,17 +2281,13 @@ func bridge(c net.Conn, st *wat.Stream, tag string, ps *portStat, server bool) {
 		}
 		st.CloseWrite()
 	}()
-	go func() {
-		defer wg.Done()
-		n, err := ps.copy(c, st, server)
-		down, downErr = n, err
-		if tc, ok := c.(*net.TCPConn); ok && err == nil {
-			tc.CloseWrite()
-		} else if err != nil {
-			c.Close()
-		}
-	}()
-	wg.Wait()
+	down, downErr = ps.copy(c, st, server)
+	if tc, ok := c.(*net.TCPConn); ok && downErr == nil {
+		tc.CloseWrite()
+	} else if downErr != nil {
+		c.Close()
+	}
+	<-done
 	c.Close()
 	st.CloseRead() // local conn is gone: drop any unread data so the stream reaps instead of lingering (no local TCP behind it)
 	dbg("%s done in %v: tcp->stream %d B (%v), stream->tcp %d B (%v)", tag, time.Since(t0).Round(time.Millisecond), up, upErr, down, downErr)

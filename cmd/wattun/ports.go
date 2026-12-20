@@ -352,13 +352,14 @@ func (p *portStat) dgram(up bool, n int) {
 // connections are idle or carry small requests, and two 32 KB buffers per connection were ~40 MB of a 200 MB heap at
 // ~1300 connections (field 2026-10-12, 2.4.7 heap profiles on both ends).
 const (
-	copyBufMin = 4 << 10
+	copyBufMin = 2 << 10
 	copyBufMax = 32 << 10
 )
 
-// copyBufs recycles copy buffers as concrete array pointers (4, 8, 16, 32 KB), avoiding per-put slice-header heap
-// allocations.
+// copyBufs recycles copy buffers as concrete array pointers (2, 4, 8, 16, 32 KB), avoiding per-put slice-header heap
+// allocations and keeping idle/interactive connections at 2 KB instead of 4-32 KB (4.6.5).
 var (
+	copyPool2K  = sync.Pool{New: func() any { return new([2 << 10]byte) }}
 	copyPool4K  = sync.Pool{New: func() any { return new([4 << 10]byte) }}
 	copyPool8K  = sync.Pool{New: func() any { return new([8 << 10]byte) }}
 	copyPool16K = sync.Pool{New: func() any { return new([16 << 10]byte) }}
@@ -370,10 +371,12 @@ func copyBufClass(size int) int { return bits.Len(uint(size/copyBufMin)) - 1 }
 func getCopyBuf(size int) []byte {
 	switch copyBufClass(size) {
 	case 0:
-		return copyPool4K.Get().(*[4 << 10]byte)[:]
+		return copyPool2K.Get().(*[2 << 10]byte)[:]
 	case 1:
-		return copyPool8K.Get().(*[8 << 10]byte)[:]
+		return copyPool4K.Get().(*[4 << 10]byte)[:]
 	case 2:
+		return copyPool8K.Get().(*[8 << 10]byte)[:]
+	case 3:
 		return copyPool16K.Get().(*[16 << 10]byte)[:]
 	default:
 		return copyPool32K.Get().(*[32 << 10]byte)[:]
@@ -382,6 +385,8 @@ func getCopyBuf(size int) []byte {
 
 func putCopyBuf(b []byte) {
 	switch cap(b) {
+	case 2 << 10:
+		copyPool2K.Put((*[2 << 10]byte)(b[:2<<10]))
 	case 4 << 10:
 		copyPool4K.Put((*[4 << 10]byte)(b[:4<<10]))
 	case 8 << 10:
@@ -474,7 +479,7 @@ func (p *portStat) copy(dst io.Writer, src io.Reader, up bool) (int64, error) {
 				buf = getCopyBuf(next)
 				smallReads = 0
 			} else if len(buf) > copyBufMin && n < len(buf)/4 {
-				if smallReads++; smallReads >= 4 {
+				if smallReads++; smallReads >= 2 {
 					next := len(buf) / 2
 					putCopyBuf(buf)
 					buf = getCopyBuf(next)

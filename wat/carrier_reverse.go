@@ -25,6 +25,10 @@ func (r *ReverseListenIO) Send(p []byte, path int) error {
 	return r.ps.SendTo(p, path, poolAddr{key: reverseKey})
 }
 
+func (r *ReverseListenIO) SendBatch(ps [][]byte, lanes []int) error {
+	return r.ps.SendBatchTo(ps, lanes, poolAddr{key: reverseKey})
+}
+
 // PeerAuthenticated pins the merged reverse pool to a source address that delivered a packet the session could
 // authenticate. Without it, any stranger who opened a TCP connection to the listener joined the one pool, received
 // the tunnel's packets (the send side picks the least-queued connection) and could hold every slot.
@@ -37,6 +41,7 @@ func (r *ReverseListenIO) PeerAuthenticated(a net.Addr) {
 }
 
 func (r *ReverseListenIO) Recv() ([]byte, int, net.Addr, error) { return r.ps.Recv() }
+func (r *ReverseListenIO) recvBatch(dst []rxItem) (int, error)  { return r.ps.recvBatch(dst) }
 func (r *ReverseListenIO) SetPeer(net.Addr)                     {}
 func (r *ReverseListenIO) Close() error                         { return r.ps.Close() }
 
@@ -53,6 +58,9 @@ func NewReverseDialRaw(c *TCPPoolClient) *ReverseDialRaw { return &ReverseDialRa
 func (r *ReverseDialRaw) Recv() ([]byte, int, net.Addr, error) { return r.c.Recv() }
 func (r *ReverseDialRaw) SendTo(p []byte, lane int, _ net.Addr) error {
 	return r.c.Send(p, lane)
+}
+func (r *ReverseDialRaw) SendBatchTo(ps [][]byte, lanes []int, _ net.Addr) error {
+	return r.c.SendBatch(ps, lanes)
 }
 func (r *ReverseDialRaw) Close() error { return r.c.Close() }
 

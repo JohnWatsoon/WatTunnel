@@ -153,15 +153,16 @@ func ownsRecvOf(x any) bool {
 var pingFrame = []byte{frPing} // shared: control frames are never modified
 
 func (s *Session) getOut(n int) []byte {
+	want := max(n, s.outCap, s.maxPlain+overhead)
 	if s.copier {
 		if len(s.outStack) > 0 {
 			b := s.outStack[len(s.outStack)-1]
-			if cap(b) >= n {
+			if cap(b) >= want {
 				s.outStack = s.outStack[:len(s.outStack)-1]
 				return b[:hdrLen]
 			}
 		}
-		return make([]byte, hdrLen, max(n, s.maxPlain+overhead, directMTU+overhead))
+		return make([]byte, hdrLen, want)
 	}
 	return make([]byte, hdrLen, n)
 }
@@ -171,11 +172,23 @@ func (s *Session) takeNextOut() []byte {
 		s.nextOut = nil
 		return b[:hdrLen]
 	}
-	return s.getOut(max(s.maxPlain+overhead, directMTU+overhead))
+	return s.getOut(max(s.outCap, s.maxPlain+overhead))
 }
 
 func (s *Session) putOut(b []byte) {
-	if s.copier && len(s.outStack) < 256 {
+	if !s.copier {
+		return
+	}
+	// Hold one full pump batch (<= 160 pkts, <= 256 KB total) so active batches never spill to heap, while keeping
+	// per-session cache <= ~320 KB (16 KB TCP -> 20 bufs, 4 KB WS -> 68 bufs, 1.4 KB UDP / 640 B ICMP -> 160 bufs).
+	// Idle sessions drop outStack completely after 10 s in timers().
+	capMax := 160
+	if s.outCap > 0 {
+		if m := (256<<10)/s.outCap + 4; m < capMax {
+			capMax = m
+		}
+	}
+	if len(s.outStack) < capMax {
 		s.outStack = append(s.outStack, b)
 	}
 }
@@ -191,7 +204,7 @@ func (s *Session) newSent() *sentPkt {
 }
 
 func (s *Session) freeSent(sp *sentPkt) {
-	if len(s.spFree) >= 4096 {
+	if len(s.spFree) >= 512 {
 		return
 	}
 	clear(sp.ctrl)

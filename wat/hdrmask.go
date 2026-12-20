@@ -26,10 +26,37 @@ func hdrMaskKey(psk []byte) []byte {
 	return h[:]
 }
 
+// hdrMaskWords holds the 8 little-endian uint32 words of a 32-byte header-mask key, precomputed once per session/server
+// so every packet skips 8 binary.LittleEndian.Uint32 loads and key-length checks.
+type hdrMaskWords [8]uint32
+
+func newHdrMaskWords(key []byte) hdrMaskWords {
+	var w hdrMaskWords
+	if len(key) == 32 {
+		w[0] = binary.LittleEndian.Uint32(key[0:4])
+		w[1] = binary.LittleEndian.Uint32(key[4:8])
+		w[2] = binary.LittleEndian.Uint32(key[8:12])
+		w[3] = binary.LittleEndian.Uint32(key[12:16])
+		w[4] = binary.LittleEndian.Uint32(key[16:20])
+		w[5] = binary.LittleEndian.Uint32(key[20:24])
+		w[6] = binary.LittleEndian.Uint32(key[24:28])
+		w[7] = binary.LittleEndian.Uint32(key[28:32])
+	}
+	return w
+}
+
 // hdrKeystream is the mask for pkt's header, seeded by the 12 bytes after it (RFC 8439 ChaCha20 block 0, first 16 B).
 // Computed directly in stack registers with no heap/cipher-struct setup per packet; wire-identical to chacha20.
 func hdrKeystream(key, pkt []byte) (ks [hdrLen]byte, ok bool) {
 	if len(key) != 32 || len(pkt) < hdrLen+12 {
+		return ks, false
+	}
+	w := newHdrMaskWords(key)
+	return hdrKeystreamWords(&w, pkt)
+}
+
+func hdrKeystreamWords(kw *hdrMaskWords, pkt []byte) (ks [hdrLen]byte, ok bool) {
+	if len(pkt) < hdrLen+12 {
 		return ks, false
 	}
 	nonce := pkt[hdrLen : hdrLen+12]
@@ -39,14 +66,8 @@ func hdrKeystream(key, pkt []byte) (ks [hdrLen]byte, ok bool) {
 		c2 = 0x79622d32
 		c3 = 0x6b206574
 	)
-	k0 := binary.LittleEndian.Uint32(key[0:4])
-	k1 := binary.LittleEndian.Uint32(key[4:8])
-	k2 := binary.LittleEndian.Uint32(key[8:12])
-	k3 := binary.LittleEndian.Uint32(key[12:16])
-	k4 := binary.LittleEndian.Uint32(key[16:20])
-	k5 := binary.LittleEndian.Uint32(key[20:24])
-	k6 := binary.LittleEndian.Uint32(key[24:28])
-	k7 := binary.LittleEndian.Uint32(key[28:32])
+	k0, k1, k2, k3 := kw[0], kw[1], kw[2], kw[3]
+	k4, k5, k6, k7 := kw[4], kw[5], kw[6], kw[7]
 	n0 := binary.LittleEndian.Uint32(nonce[0:4])
 	n1 := binary.LittleEndian.Uint32(nonce[4:8])
 	n2 := binary.LittleEndian.Uint32(nonce[8:12])
@@ -145,6 +166,25 @@ func maskHdr(key, pkt []byte) {
 			pkt[i] ^= ks[i]
 		}
 	}
+}
+
+func maskHdrWords(kw *hdrMaskWords, pkt []byte) {
+	if ks, ok := hdrKeystreamWords(kw, pkt); ok {
+		for i := range ks {
+			pkt[i] ^= ks[i]
+		}
+	}
+}
+
+func unmaskedHdrWords(kw *hdrMaskWords, pkt []byte) (hdr [hdrLen]byte, ok bool) {
+	ks, ok := hdrKeystreamWords(kw, pkt)
+	if !ok {
+		return hdr, false
+	}
+	for i := range hdr {
+		hdr[i] = pkt[i] ^ ks[i]
+	}
+	return hdr, true
 }
 
 // unmaskedHdr returns the header pkt would have if it were masked, leaving pkt alone (the server's demux reads the

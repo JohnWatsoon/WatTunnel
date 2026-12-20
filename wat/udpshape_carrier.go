@@ -7,6 +7,7 @@ package wat
 
 import (
 	"net"
+	"net/netip"
 	"sync"
 )
 
@@ -14,8 +15,9 @@ var shapedUDPBufs = sync.Pool{New: func() any { b := make([]byte, 0, 2048); retu
 
 // ShapedUDPClient is the client PacketIO of one phase-2 UDP-shaped carrier.
 type ShapedUDPClient struct {
-	u  *UDPClient
-	sh *udpShaper
+	u     *UDPClient
+	sh    *udpShaper
+	isNTP bool
 }
 
 // NewShapedUDPClient dials host:port (usually the shape's conventional port) as the given shaped carrier.
@@ -33,25 +35,38 @@ func NewShapedUDPClientAddr(name, peer string, laddr *net.UDPAddr, key []byte) (
 	if err != nil {
 		return nil, err
 	}
-	return &ShapedUDPClient{u: u, sh: sh}, nil
+	return &ShapedUDPClient{u: u, sh: sh, isNTP: name == "ntp-direct"}, nil
 }
 
 func (c *ShapedUDPClient) Send(p []byte, lane int) error {
 	bp := shapedUDPBufs.Get().(*[]byte)
 	defer shapedUDPBufs.Put(bp)
-	*bp = c.sh.frame((*bp)[:0], p, c.sh.lastPeerTs())
+	var orig [8]byte
+	if c.isNTP {
+		orig = c.sh.lastPeerTs()
+	}
+	*bp = c.sh.frame((*bp)[:0], p, orig)
 	return c.u.Send(*bp, lane)
 }
 
 func (c *ShapedUDPClient) SendBatch(ps [][]byte, lanes []int) error {
-	bufs := make([]*[]byte, len(ps))
-	framed := make([][]byte, len(ps))
-	orig := c.sh.lastPeerTs()
+	var bufArr [160]*[]byte
+	var frameArr [160][]byte
+	bufs := bufArr[:0]
+	framed := frameArr[:0]
+	if len(ps) > len(bufArr) {
+		bufs = make([]*[]byte, 0, len(ps))
+		framed = make([][]byte, 0, len(ps))
+	}
+	var orig [8]byte
+	if c.isNTP {
+		orig = c.sh.lastPeerTs()
+	}
 	for i := range ps {
 		bp := shapedUDPBufs.Get().(*[]byte)
-		bufs[i] = bp
 		*bp = c.sh.frame((*bp)[:0], ps[i], orig)
-		framed[i] = *bp
+		bufs = append(bufs, bp)
+		framed = append(framed, *bp)
 	}
 	err := c.u.SendBatch(framed, lanes)
 	for _, bp := range bufs {
@@ -67,7 +82,7 @@ func (c *ShapedUDPClient) Recv() ([]byte, int, net.Addr, error) {
 			return nil, 0, nil, err
 		}
 		if q := c.sh.strip(p); q != nil {
-			if c.sh.shape.name == "ntp-direct" && len(p) >= 48 {
+			if c.isNTP && len(p) >= 48 {
 				var ts [8]byte
 				copy(ts[:], p[40:48]) // the peer's transmit timestamp, echoed back as originate
 				c.sh.notePeerTs(ts)
@@ -91,8 +106,9 @@ func (c *ShapedUDPClient) Close() error { return c.u.Close() }
 type ShapedUDPServer struct {
 	u     *UDPServer
 	sh    *udpShaper
+	isNTP bool
 	ntpMu sync.Mutex
-	ntpTs map[string][8]byte // ntp-direct: the last client transmit timestamp per address, echoed as originate
+	ntpTs map[netip.AddrPort][8]byte // ntp-direct: the last client transmit timestamp per address, echoed as originate
 }
 
 // NewShapedUDPServer listens on addr (usually the shape's conventional port) as the given shaped carrier.
@@ -105,18 +121,23 @@ func NewShapedUDPServer(name, addr string, key []byte) (*ShapedUDPServer, error)
 	if err != nil {
 		return nil, err
 	}
-	return &ShapedUDPServer{u: u, sh: sh}, nil
+	return &ShapedUDPServer{u: u, sh: sh, isNTP: name == "ntp-direct"}, nil
 }
 
 // ntpOriginate returns the timestamp to echo to dst (zeros until a datagram arrived from it).
 func (s *ShapedUDPServer) ntpOriginate(dst net.Addr) [8]byte {
+	if !s.isNTP {
+		return [8]byte{}
+	}
 	ua, ok := dst.(*net.UDPAddr)
 	if !ok {
 		return [8]byte{}
 	}
+	ap := ua.AddrPort()
 	s.ntpMu.Lock()
-	defer s.ntpMu.Unlock()
-	return s.ntpTs[ua.String()]
+	ts := s.ntpTs[ap]
+	s.ntpMu.Unlock()
+	return ts
 }
 
 // Addr is the bound address (useful with port 0).
@@ -129,15 +150,16 @@ func (s *ShapedUDPServer) Recv() ([]byte, int, net.Addr, error) {
 			return nil, 0, nil, err
 		}
 		if q := s.sh.strip(p); q != nil {
-			if s.sh.shape.name == "ntp-direct" && len(p) >= 48 {
+			if s.isNTP && len(p) >= 48 {
 				if ua, ok := src.(*net.UDPAddr); ok {
 					var ts [8]byte
 					copy(ts[:], p[40:48]) // the client's transmit timestamp, echoed back as originate
+					ap := ua.AddrPort()
 					s.ntpMu.Lock()
 					if s.ntpTs == nil {
-						s.ntpTs = make(map[string][8]byte)
+						s.ntpTs = make(map[netip.AddrPort][8]byte)
 					}
-					s.ntpTs[ua.String()] = ts
+					s.ntpTs[ap] = ts
 					s.ntpMu.Unlock()
 				}
 			}
@@ -154,14 +176,20 @@ func (s *ShapedUDPServer) SendTo(p []byte, lane int, dst net.Addr) error {
 }
 
 func (s *ShapedUDPServer) SendBatchTo(ps [][]byte, lanes []int, dst net.Addr) error {
-	bufs := make([]*[]byte, len(ps))
-	framed := make([][]byte, len(ps))
+	var bufArr [160]*[]byte
+	var frameArr [160][]byte
+	bufs := bufArr[:0]
+	framed := frameArr[:0]
+	if len(ps) > len(bufArr) {
+		bufs = make([]*[]byte, 0, len(ps))
+		framed = make([][]byte, 0, len(ps))
+	}
 	orig := s.ntpOriginate(dst)
 	for i := range ps {
 		bp := shapedUDPBufs.Get().(*[]byte)
-		bufs[i] = bp
 		*bp = s.sh.frame((*bp)[:0], ps[i], orig)
-		framed[i] = *bp
+		bufs = append(bufs, bp)
+		framed = append(framed, *bp)
 	}
 	err := s.u.SendBatchTo(framed, lanes, dst)
 	for _, bp := range bufs {

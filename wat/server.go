@@ -38,7 +38,8 @@ type slabReceiver interface {
 type Server struct {
 	cfg      Config
 	raw      RawIO
-	hk       []byte // header-mask key (nil: NoMask)
+	hk       []byte       // header-mask key (nil: NoMask)
+	hkWords  hdrMaskWords // precomputed little-endian key words for unmaskedHdrWords
 	mu       sync.Mutex
 	sessions map[uint64]*srvSess
 	New      chan *Session // freshly authenticated client sessions
@@ -104,14 +105,18 @@ type denyEntry struct {
 }
 
 type subIO struct {
-	srv      *Server
-	prev     []byte  // pooled datagram from the last Recv: returned via putPkt on the next call
-	prevSlab *rxSlab // refcounted slab from the last Recv: released on the next call
-	sid      uint64
-	inbox    chan rxPkt
-	peer     atomic.Value // net.Addr
-	done     chan struct{}
-	once     sync.Once
+	srv       *Server
+	prev      []byte      // pooled datagram from the last Recv: returned via putPkt on the next call
+	prevSlab  *rxSlab     // refcounted slab from the last Recv: released on the next call
+	prevSlabs [16]*rxSlab // refcounted slabs from the last recvBatch: released on next call
+	prevPkts  [16][]byte  // pooled datagrams from the last recvBatch: released on next call
+	prevSlabN int
+	prevPktN  int
+	sid       uint64
+	inbox     chan rxPkt
+	peer      atomic.Value // net.Addr
+	done      chan struct{}
+	once      sync.Once
 }
 
 func (b *subIO) Send(p []byte, lane int) error {
@@ -137,9 +142,7 @@ func (b *subIO) Recv() ([]byte, int, net.Addr, error) {
 	return p, lane, src, err
 }
 
-// recvMasked is the internal server receive path (maskedReceiver) that also reports whether Server.run already
-// unmasked p[:hdrLen], eliminating a redundant 20-round ChaCha20 block per received packet.
-func (b *subIO) recvMasked() ([]byte, int, net.Addr, bool, error) {
+func (b *subIO) releasePrev() {
 	if b.prevSlab != nil {
 		b.prevSlab.put()
 		b.prevSlab = nil
@@ -147,6 +150,22 @@ func (b *subIO) recvMasked() ([]byte, int, net.Addr, bool, error) {
 		putPkt(b.prev)
 		b.prev = nil
 	}
+	for i := 0; i < b.prevSlabN; i++ {
+		b.prevSlabs[i].put()
+		b.prevSlabs[i] = nil
+	}
+	b.prevSlabN = 0
+	for i := 0; i < b.prevPktN; i++ {
+		putPkt(b.prevPkts[i])
+		b.prevPkts[i] = nil
+	}
+	b.prevPktN = 0
+}
+
+// recvMasked is the internal server receive path (maskedReceiver) that also reports whether Server.run already
+// unmasked p[:hdrLen], eliminating a redundant 20-round ChaCha20 block per received packet.
+func (b *subIO) recvMasked() ([]byte, int, net.Addr, bool, error) {
+	b.releasePrev()
 	select {
 	case r := <-b.inbox:
 		if r.slab != nil {
@@ -157,6 +176,44 @@ func (b *subIO) recvMasked() ([]byte, int, net.Addr, bool, error) {
 		return r.p, r.lane, r.src, r.masked, nil
 	case <-b.done:
 		return nil, 0, nil, false, errors.New("wat: session closed")
+	}
+}
+
+// recvBatch blocks for one packet and drains up to len(dst) ready packets from inbox without waiting, so
+// Session.recvLoop amortizes s.mu lock acquisitions, time.Now(), and reader wakeups under load (4.6.5).
+func (b *subIO) recvBatch(dst []rxItem) (int, error) {
+	b.releasePrev()
+	limit := min(len(dst), len(b.prevSlabs))
+	select {
+	case r := <-b.inbox:
+		dst[0] = rxItem{p: r.p, lane: r.lane, src: r.src, masked: r.masked}
+		if r.slab != nil {
+			b.prevSlabs[0] = r.slab
+			b.prevSlabN = 1
+		} else if !b.srv.ownsRecv {
+			b.prevPkts[0] = r.p
+			b.prevPktN = 1
+		}
+		n := 1
+		for n < limit {
+			select {
+			case r = <-b.inbox:
+				dst[n] = rxItem{p: r.p, lane: r.lane, src: r.src, masked: r.masked}
+				if r.slab != nil {
+					b.prevSlabs[b.prevSlabN] = r.slab
+					b.prevSlabN++
+				} else if !b.srv.ownsRecv {
+					b.prevPkts[b.prevPktN] = r.p
+					b.prevPktN++
+				}
+				n++
+			default:
+				return n, nil
+			}
+		}
+		return n, nil
+	case <-b.done:
+		return 0, errors.New("wat: session closed")
 	}
 }
 
@@ -275,6 +332,7 @@ func NewServer(cfg Config, raw RawIO) *Server {
 	}
 	if !cfg.NoMask {
 		srv.hk = hdrMaskKey(cfg.Key)
+		srv.hkWords = newHdrMaskWords(srv.hk)
 	}
 	go srv.run()
 	go srv.janitor()
@@ -550,6 +608,7 @@ func (srv *Server) run() {
 	var cacheSID uint64
 	var cacheSS *srvSess
 	var cacheGen uint64
+	preferMasked := srv.hk != nil
 	slabRx, _ := srv.raw.(slabReceiver)
 	find := func(sid uint64) *srvSess {
 		if cacheSS != nil && sid == cacheSID && srv.gen.Load() == cacheGen {
@@ -586,16 +645,35 @@ func (srv *Server) run() {
 			slab.put()
 			continue
 		}
-		// The header is plain (an older peer) or masked (hdrmask.go): a known plain session id decides, else the masked
-		// reading is tried. When Server.run already unmasked the header, pass the unmasked header and masked=true so
-		// Session.handlePacket does not recompute the ChaCha20 keystream a second time on every packet (4.6.4).
-		hdr := [hdrLen]byte(p)
-		ss := find(binary.BigEndian.Uint64(hdr[:]))
+		// The header is plain (an older peer) or masked (hdrmask.go). Try the expected form first so masked
+		// traffic (the default) hits cacheSID with zero srv.mu locks instead of paying a failed locked map lookup
+		// on every packet before unmasking (4.6.5).
+		var hdr [hdrLen]byte
+		var ss *srvSess
 		wasMasked := false
-		if ss == nil && srv.hk != nil {
-			mh := unmaskedHdr(srv.hk, p)
-			if m := find(binary.BigEndian.Uint64(mh[:])); m != nil {
-				hdr, ss, wasMasked = mh, m, true
+		if preferMasked && srv.hk != nil {
+			if mh, ok := unmaskedHdrWords(&srv.hkWords, p); ok {
+				if m := find(binary.BigEndian.Uint64(mh[:])); m != nil {
+					hdr, ss, wasMasked = mh, m, true
+				}
+			}
+			if ss == nil {
+				hdr = [hdrLen]byte(p)
+				if m := find(binary.BigEndian.Uint64(hdr[:])); m != nil {
+					ss = m
+					preferMasked = false
+				}
+			}
+		} else {
+			hdr = [hdrLen]byte(p)
+			ss = find(binary.BigEndian.Uint64(hdr[:]))
+			if ss == nil && srv.hk != nil {
+				if mh, ok := unmaskedHdrWords(&srv.hkWords, p); ok {
+					if m := find(binary.BigEndian.Uint64(mh[:])); m != nil {
+						hdr, ss, wasMasked = mh, m, true
+						preferMasked = true
+					}
+				}
 			}
 		}
 		if ss != nil {
@@ -620,9 +698,11 @@ func (srv *Server) run() {
 				continue
 			}
 			if ss = srv.admit(hdr, p, src); ss == nil && srv.hk != nil {
-				mh := unmaskedHdr(srv.hk, p)
-				if ss = srv.admit(mh, p, src); ss != nil {
-					hdr, wasMasked = mh, true
+				if mh, ok := unmaskedHdrWords(&srv.hkWords, p); ok {
+					if ss = srv.admit(mh, p, src); ss != nil {
+						hdr, wasMasked = mh, true
+						preferMasked = true
+					}
 				}
 			}
 			if ss == nil {
@@ -698,7 +778,7 @@ func (srv *Server) admit(hdr [hdrLen]byte, p []byte, src net.Addr) *srvSess {
 	if wm, seen := srv.retiredPN[sid]; seen && pn <= wm {
 		return nil // a replay of a packet this server already accepted for that session
 	}
-	io := &subIO{srv: srv, sid: sid, inbox: make(chan rxPkt, 8192), done: make(chan struct{})}
+	io := &subIO{srv: srv, sid: sid, inbox: make(chan rxPkt, 2048), done: make(chan struct{})}
 	cfg := srv.cfg
 	cfg.SID = sid
 	admittingIdx := -1

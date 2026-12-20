@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	mrand "math/rand/v2"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -52,16 +53,18 @@ const punchSeenMax = 1024
 
 // UDPReverseListener is the client PacketIO of a reverse udp tunnel.
 type UDPReverseListener struct {
-	c       *net.UDPConn
-	key     []byte
-	peer    atomic.Pointer[net.UDPAddr] // where the last valid punch came from (nil: none yet, so Send drops)
-	authAt  atomic.Int64                // unix ns of the newest authenticated session packet from peer
-	rbuf    []byte
-	bx      *udpBatch
-	dns     bool // DNS-shaped datagrams (dnsshape.go)
-	dnsEdns bool // 3.3.8 opt-in: structurally complete DNS (EDNS0 OPT on the queries)
-	seen    map[[8]byte]struct{}
-	seenQ   [][8]byte
+	c        *net.UDPConn
+	key      []byte
+	peer     atomic.Pointer[net.UDPAddr] // where the last valid punch came from (nil: none yet, so Send drops)
+	authAt   atomic.Int64                // unix ns of the newest authenticated session packet from peer
+	rbuf     []byte
+	bx       *udpBatch
+	dns      bool // DNS-shaped datagrams (dnsshape.go)
+	dnsEdns  bool // 3.3.8 opt-in: structurally complete DNS (EDNS0 OPT on the queries)
+	seen     map[[8]byte]struct{}
+	seenQ    [][8]byte
+	lastAP   netip.AddrPort // Recv-goroutine-owned cache to avoid per-packet net.UDPAddrFromAddrPort allocs
+	lastAddr *net.UDPAddr
 }
 
 // PeerAuthenticated records that a session packet authenticated from the current peer, locking out punch-replay
@@ -128,7 +131,7 @@ func (u *UDPReverseListener) Send(p []byte, path int) error {
 		defer done()
 		p = fs[0]
 	}
-	_, err := u.c.WriteToUDP(p, dst)
+	_, err := u.c.WriteToUDPAddrPort(p, dst.AddrPort())
 	return err
 }
 
@@ -148,9 +151,10 @@ func (u *UDPReverseListener) SendBatch(ps [][]byte, lanes []int) error {
 	if u.bx != nil {
 		return u.bx.send(ps, dst)
 	}
+	ap := dst.AddrPort()
 	var first error
 	for _, p := range ps {
-		if _, err := u.c.WriteToUDP(p, dst); err != nil && first == nil {
+		if _, err := u.c.WriteToUDPAddrPort(p, ap); err != nil && first == nil {
 			first = err
 		}
 	}
@@ -171,7 +175,10 @@ func (u *UDPReverseListener) Recv() ([]byte, int, net.Addr, error) {
 			if err != nil {
 				return nil, 0, nil, err
 			}
-			p, src = u.rbuf[:n], net.UDPAddrFromAddrPort(a)
+			if u.lastAddr == nil || a != u.lastAP {
+				u.lastAP, u.lastAddr = a, net.UDPAddrFromAddrPort(a)
+			}
+			p, src = u.rbuf[:n], u.lastAddr
 		}
 		ua, ok := src.(*net.UDPAddr)
 		if !ok {

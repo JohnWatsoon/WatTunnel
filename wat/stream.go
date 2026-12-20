@@ -66,26 +66,49 @@ type Stream struct {
 	group  uint32 // fair-queue group (SetGroup): the public port the stream belongs to
 	rcWait int32  // goroutines currently blocked in rc.Wait (guarded by s.mu)
 	wcWait int32  // goroutines currently blocked in wc.Wait (guarded by s.mu)
+	wcWant int    // smallest chunk (<= 64 KB) a blocked writer wants before waking (coalesces bulk wakeups)
 
-	finQueued bool
-	finSent   bool
-	finAcked  bool
-	inActive  bool
-	tuneEdge  bool // rhigh reached the advertised edge during the current measuring epoch
-	peerFin   bool
-	eof       bool
-	rdClosed  bool // the local reader is gone: drop buffered data and let the stream finish without it
-	dead      bool
+	finQueued   bool
+	finSent     bool
+	finAcked    bool
+	inActive    bool
+	tuneEdge    bool // rhigh reached the advertised edge during the current measuring epoch
+	peerFin     bool
+	eof         bool
+	rdClosed    bool // the local reader is gone: drop buffered data and let the stream finish without it
+	dead        bool
+	wakePending bool // queued in Session.wakeList during a batched recvLoop pass
 }
 
 func (st *Stream) wakeReaders() {
 	if st.rcWait > 0 {
+		if st.s.deferWake {
+			if !st.wakePending {
+				st.wakePending = true
+				st.s.wakeList = append(st.s.wakeList, st)
+			}
+			return
+		}
 		st.rc.Broadcast()
 	}
 }
 
 func (st *Stream) wakeWriters() {
 	if st.wcWait > 0 {
+		st.wcWant = 0
+		st.wc.Broadcast()
+	}
+}
+
+// maybeWakeWriters wakes blocked Write callers only once enough room is open for the smallest waiting write
+// (or the send buffer has drained), avoiding 4x wakeup storms per 64 KB bulk write while keeping small writes instant.
+func (st *Stream) maybeWakeWriters() {
+	if st.wcWait == 0 {
+		return
+	}
+	avail := st.writeCap() - st.snd.n
+	if avail > 0 && (st.wcWant <= 0 || avail >= st.wcWant || st.snext == st.sbase+uint64(st.snd.n)) {
+		st.wcWant = 0
 		st.wc.Broadcast()
 	}
 }
@@ -126,9 +149,16 @@ func (st *Stream) Write(b []byte) (int, error) {
 			if n = st.writeCap() - st.snd.n; n > 0 {
 				break
 			}
+			want := min(len(b), 64<<10)
+			if st.wcWant == 0 || want < st.wcWant {
+				st.wcWant = want
+			}
 			st.wcWait++
 			st.wc.Wait()
 			st.wcWait--
+			if st.wcWait == 0 {
+				st.wcWant = 0
+			}
 		}
 		if st.err != nil {
 			return total, st.err
@@ -156,10 +186,10 @@ func (st *Stream) sendCap() int {
 	return sendBufMax
 }
 
-// writeCap is sendCap, but at most sendStage beyond what the peer's window lets us send: while a slow reader keeps
-// the peer's window shut, there is no point holding another 4 MB here (2.4.3; the local source refills fast).
-// Over the process memory budget every stream holds at most sendStage (3.2.0: a server with 32 clients was OOM-killed
-// at 2.7 GB of send buffers).
+// writeCap bounds total buffered send bytes: at most sendStage ahead of snext (or 2*sendStage once >=2 MB is already
+// in flight on a fast stream) so stalled or paced streams never park 4 MB of unsent data each, while fast high-BDP
+// streams still keep their full peer window (up to winCap) in flight without starving pump(). Over the process memory
+// budget every stream holds at most sendStage (3.2.0: a server with 32 clients was OOM-killed at 2.7 GB).
 func (st *Stream) writeCap() int {
 	if sndHeld.Load() > memBudget.Load() {
 		return sendStage
@@ -168,7 +198,12 @@ func (st *Stream) writeCap() int {
 	if st.peerMax > st.sbase {
 		room = int(min(st.peerMax-st.sbase, st.s.winCap))
 	}
-	return min(st.sendCap(), room+sendStage)
+	inFlight := int(st.snext - st.sbase)
+	stage := sendStage
+	if inFlight >= 2<<20 {
+		stage = 2 * sendStage
+	}
+	return min(st.sendCap(), room+sendStage, inFlight+stage)
 }
 
 // tuneSlow shrinks the window this end advertises while the local reader, not the tunnel, sets the pace. A user on a
@@ -192,7 +227,7 @@ func (st *Stream) tuneSlow(now time.Time) {
 	if st.slowWin > 0 {
 		lim = st.slowWin
 	}
-	if st.rnext-st.consumed > lim/2 {
+	if st.rnext-st.consumed > min(lim/2, 512<<10) {
 		w := max(uint64(float64(used)*float64(rtt)/float64(el))*slowWinRTTs, slowWinMin)
 		st.slowWin = w
 		if w >= st.win {
@@ -306,12 +341,16 @@ func (st *Stream) Read(b []byte) (int, error) {
 }
 
 // WriteTo implements io.WriterTo: writes received stream bytes directly from rdQueue's pooled chunks
-// without holding a copy buffer while blocked or copying through an intermediate slice. Keeps s.mu held across
-// the loop boundary (only releasing around w.Write) and reuses s.now to halve global mutex contention under many
-// concurrent streams (4.6.4).
+// without holding a copy buffer while blocked or copying through an intermediate slice. Pops up to 4 ready chunks
+// per s.mu acquisition to slash mutex contention under bulk load, and reuses s.now (4.6.4 / 4.6.5).
 func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 	s := st.s
 	var total int64
+	type popped struct {
+		ch   []byte
+		s, e int
+	}
+	var batch [4]popped
 	s.mu.Lock()
 	for {
 		for st.ready.n == 0 && !st.eof && st.err == nil {
@@ -327,26 +366,42 @@ func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 			s.mu.Unlock()
 			return total, err
 		}
-		chunk, start, end := st.ready.popChunk()
+		k := 0
+		popBytes := 0
+		for k < len(batch) && st.ready.n > 0 {
+			ch, start, end := st.ready.popChunk()
+			batch[k] = popped{ch, start, end}
+			popBytes += end - start
+			k++
+		}
 		s.mu.Unlock()
 
-		data := chunk[start:end]
-		wn, werr := w.Write(data)
-		putChunk(chunk)
-		total += int64(wn)
+		var wrote int
+		var werr error
+		for i := 0; i < k; i++ {
+			if werr == nil {
+				data := batch[i].ch[batch[i].s:batch[i].e]
+				wn, err := w.Write(data)
+				wrote += wn
+				total += int64(wn)
+				if err != nil {
+					werr = err
+				} else if wn < len(data) {
+					werr = io.ErrShortWrite
+				}
+			}
+			putChunk(batch[i].ch)
+			batch[i].ch = nil
+		}
 
 		s.mu.Lock()
-		// Release the entire detached chunk from rxHeld (dropRxBuffers only counts what remains in st.ready).
-		st.releaseRx(len(data))
+		// Release all detached chunks from rxHeld (dropRxBuffers only counts what remains in st.ready).
+		st.releaseRx(popBytes)
 		if werr != nil {
 			s.mu.Unlock()
 			return total, werr
 		}
-		if wn < len(data) {
-			s.mu.Unlock()
-			return total, io.ErrShortWrite
-		}
-		st.consumed += uint64(wn)
+		st.consumed += uint64(wrote)
 		now := s.now
 		if now.IsZero() {
 			now = time.Now()
@@ -404,6 +459,9 @@ func (s *Session) killStream(st *Stream, err error) {
 		st.err = err
 	}
 	delete(s.streams, st.id)
+	if s.lastRxSt == st {
+		s.lastRxSt = nil
+	}
 	s.tomb[st.id] = s.now
 	st.dropRxBuffers()
 	st.wakeReaders()
@@ -444,6 +502,9 @@ func (st *Stream) maybeFinish() {
 	s := st.s
 	st.dead = true
 	delete(s.streams, st.id)
+	if s.lastRxSt == st {
+		s.lastRxSt = nil
+	}
 	s.tomb[st.id] = s.now
 	if extra := st.win - streamWindow; extra > 0 {
 		if s.winExtra >= extra {
@@ -461,18 +522,29 @@ func (st *Stream) maybeFinish() {
 
 func (st *Stream) onAcked(f frameRef) {
 	if f.n > 0 {
-		st.acked.add(f.off, f.off+uint64(f.n))
-		if len(st.acked) > 0 && st.acked[0].lo <= st.sbase && st.acked[0].hi > st.sbase {
-			drop := st.acked[0].hi - st.sbase
+		// Fast path: in-order ACK with no out-of-order ACK holes bypasses rangeSet completely.
+		if len(st.acked) == 0 && f.off == st.sbase {
+			drop := uint64(f.n)
 			if drop > uint64(st.snd.n) {
 				drop = uint64(st.snd.n)
 			}
-			st.snd.drop(int(drop)) // acked chunks go back to the pool at once: nothing to shrink or re-copy
+			st.snd.drop(int(drop))
 			st.sbase += drop
-			if st.acked[0].hi <= st.sbase {
-				st.acked = append(st.acked[:0], st.acked[1:]...)
+			st.maybeWakeWriters()
+		} else {
+			st.acked.add(f.off, f.off+uint64(f.n))
+			if len(st.acked) > 0 && st.acked[0].lo <= st.sbase && st.acked[0].hi > st.sbase {
+				drop := st.acked[0].hi - st.sbase
+				if drop > uint64(st.snd.n) {
+					drop = uint64(st.snd.n)
+				}
+				st.snd.drop(int(drop)) // acked chunks go back to the pool at once: nothing to shrink or re-copy
+				st.sbase += drop
+				if st.acked[0].hi <= st.sbase {
+					st.acked = append(st.acked[:0], st.acked[1:]...)
+				}
+				st.maybeWakeWriters()
 			}
-			st.wakeWriters()
 		}
 	}
 	if f.fin {
@@ -560,6 +632,7 @@ func (st *Stream) emit(p []byte, sp *sentPkt, room int) (np []byte, sent, fit bo
 		if fin {
 			st.finSent = true
 		}
+		st.maybeWakeWriters()
 		return p, true, true
 	}
 	if st.finQueued && !st.finSent && st.snext == st.finOff {
@@ -755,8 +828,9 @@ func (q *rdQueue) read(b []byte) int {
 				break
 			}
 			putChunk(q.ch[0])
-			q.ch[0] = nil
-			q.ch = q.ch[1:]
+			copy(q.ch, q.ch[1:])
+			q.ch[len(q.ch)-1] = nil
+			q.ch = q.ch[:len(q.ch)-1]
 			q.r = 0
 		}
 	}
@@ -771,12 +845,17 @@ func (q *rdQueue) popChunk() (chunk []byte, start, end int) {
 	if len(q.ch) == 1 {
 		end = q.w
 		q.ch[0] = nil
-		q.ch = q.ch[:0]
+		if cap(q.ch) > 8 {
+			q.ch = nil
+		} else {
+			q.ch = q.ch[:0]
+		}
 		q.r, q.w, q.n = 0, 0, 0
 		return chunk, start, end
 	}
-	q.ch[0] = nil
-	q.ch = q.ch[1:]
+	copy(q.ch, q.ch[1:])
+	q.ch[len(q.ch)-1] = nil
+	q.ch = q.ch[:len(q.ch)-1]
 	q.r = 0
 	q.n -= end - start
 	return chunk, start, end
@@ -789,7 +868,11 @@ func (q *rdQueue) reset() {
 		}
 	}
 	clear(q.ch)
-	*q = rdQueue{ch: q.ch[:0]}
+	if cap(q.ch) > 8 {
+		*q = rdQueue{}
+	} else {
+		*q = rdQueue{ch: q.ch[:0]}
+	}
 }
 
 // prioHalfLife is how fast a stream's recent volume decays when the scheduler sorts interactive from bulk (3.0.0).
@@ -800,15 +883,18 @@ func (q *rdQueue) reset() {
 // first prioBytes, as before.
 const prioHalfLife = time.Second
 
-// cool decays heat to now and returns it.
+// cool decays heat to now and returns it. Skips math.Exp2 below 5 ms (without advancing heatAt) so decay stays
+// accurate while avoiding per-packet transcendental calls during bursts.
 func (st *Stream) cool(now time.Time) float64 {
-	if dt := now.Sub(st.heatAt); dt > 0 {
-		if st.heat > 0 {
-			if dt >= 32*prioHalfLife {
-				st.heat = 0
-			} else {
-				st.heat *= math.Exp2(-dt.Seconds() / prioHalfLife.Seconds())
-			}
+	if st.heat == 0 {
+		st.heatAt = now
+		return 0
+	}
+	if dt := now.Sub(st.heatAt); dt >= 5*time.Millisecond {
+		if dt >= 32*prioHalfLife {
+			st.heat = 0
+		} else {
+			st.heat *= math.Exp2(-dt.Seconds() / prioHalfLife.Seconds())
 		}
 		st.heatAt = now
 	}
@@ -855,8 +941,9 @@ func (q *sndQueue) drop(k int) {
 	for q.r >= len(q.ch[0]) {
 		q.r -= len(q.ch[0])
 		putChunk(q.ch[0])
-		q.ch[0] = nil
-		q.ch = q.ch[1:]
+		copy(q.ch, q.ch[1:])
+		q.ch[len(q.ch)-1] = nil
+		q.ch = q.ch[:len(q.ch)-1]
 	}
 }
 
@@ -893,7 +980,11 @@ func (q *sndQueue) release() {
 		}
 	}
 	clear(q.ch)
-	*q = sndQueue{ch: q.ch[:0]}
+	if cap(q.ch) > 8 {
+		*q = sndQueue{}
+	} else {
+		*q = sndQueue{ch: q.ch[:0]}
+	}
 }
 
 // Process-wide memory accounting (3.2.0): send bytes held by every stream of every session, and the receive-window

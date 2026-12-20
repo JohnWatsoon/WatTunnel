@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -273,10 +274,33 @@ type UDPServer struct {
 
 	dnsEdns bool // 3.3.8 opt-in: structurally complete DNS (EDNS0 OPT echoed, TXT answer RDATA)
 	dnsQmu  sync.Mutex
-	dnsQ    map[string]*dnsQueryEcho // last query per client address: the echo source for the 3.3.8 replies
+	dnsQ    map[netip.AddrPort]*dnsQueryEcho // last query per client address: the echo source for the 3.3.8 replies
+
+	// Recv-goroutine-owned AddrPort -> *net.UDPAddr cache so ReadFromUDPAddrPort skips allocating
+	// net.UDPAddr + net.IP on every received datagram (was 94% of UDP server allocations, 4.6.5).
+	lastAP   netip.AddrPort
+	lastAddr *net.UDPAddr
+	apCache  map[netip.AddrPort]*net.UDPAddr
 
 	watch atomic.Pointer[net.UDPAddr] // reverse server: the punched client, whose datagrams (by IP) set rxAt
 	rxAt  atomic.Int64                // unix ns of the last datagram from watch
+}
+
+func (u *UDPServer) addrFor(ap netip.AddrPort) *net.UDPAddr {
+	if u.lastAddr != nil && ap == u.lastAP {
+		return u.lastAddr
+	}
+	if ua := u.apCache[ap]; ua != nil {
+		u.lastAP, u.lastAddr = ap, ua
+		return ua
+	}
+	ua := net.UDPAddrFromAddrPort(ap)
+	if u.apCache == nil || len(u.apCache) >= 256 {
+		u.apCache = make(map[netip.AddrPort]*net.UDPAddr, 16)
+	}
+	u.apCache[ap] = ua
+	u.lastAP, u.lastAddr = ap, ua
+	return ua
 }
 
 // SetDNS turns the DNS framing on or off; call it before the first Recv. Both ends must agree.
@@ -289,21 +313,24 @@ func (u *UDPServer) SetDNSEdns(on bool) { u.dnsEdns = on }
 // dnsQRemember/lookup keep the last query per client address for the 3.3.8 reply echo (bounded; a full map is
 // simply dropped - the next query from any client repopulates it).
 func (u *UDPServer) dnsQRemember(ua *net.UDPAddr, q *dnsQueryEcho) {
+	ap := ua.AddrPort()
 	u.dnsQmu.Lock()
 	if u.dnsQ == nil {
-		u.dnsQ = make(map[string]*dnsQueryEcho)
+		u.dnsQ = make(map[netip.AddrPort]*dnsQueryEcho)
 	}
 	if len(u.dnsQ) >= dnsQMax {
-		u.dnsQ = make(map[string]*dnsQueryEcho)
+		u.dnsQ = make(map[netip.AddrPort]*dnsQueryEcho)
 	}
-	u.dnsQ[ua.String()] = q
+	u.dnsQ[ap] = q
 	u.dnsQmu.Unlock()
 }
 
 func (u *UDPServer) dnsQLookup(ua *net.UDPAddr) *dnsQueryEcho {
+	ap := ua.AddrPort()
 	u.dnsQmu.Lock()
-	defer u.dnsQmu.Unlock()
-	return u.dnsQ[ua.String()]
+	q := u.dnsQ[ap]
+	u.dnsQmu.Unlock()
+	return q
 }
 
 // NewUDPServer listens on addr (":4443", "0.0.0.0:4443").
@@ -342,7 +369,7 @@ func (u *UDPServer) Recv() ([]byte, int, net.Addr, error) {
 			if err != nil {
 				return nil, 0, nil, err
 			}
-			p, src = u.rbuf[:n], net.UDPAddrFromAddrPort(a)
+			p, src = u.rbuf[:n], u.addrFor(a)
 		}
 		if u.dns.Load() {
 			var q *dnsQueryEcho
@@ -378,7 +405,7 @@ func (u *UDPServer) SendTo(p []byte, lane int, dst net.Addr) error {
 		defer done()
 		p = fs[0]
 	}
-	_, err := u.c.WriteToUDP(p, ua)
+	_, err := u.c.WriteToUDPAddrPort(p, ua.AddrPort())
 	return err
 }
 
@@ -400,9 +427,10 @@ func (u *UDPServer) SendBatchTo(ps [][]byte, lanes []int, dst net.Addr) error {
 	if u.bx != nil {
 		return u.bx.send(ps, ua)
 	}
+	ap := ua.AddrPort()
 	var first error
 	for _, p := range ps {
-		if _, err := u.c.WriteToUDP(p, ua); err != nil && first == nil {
+		if _, err := u.c.WriteToUDPAddrPort(p, ap); err != nil && first == nil {
 			first = err
 		}
 	}

@@ -422,3 +422,248 @@ func benchCarrierLoopback(b *testing.B, flavor string) {
 	}
 	b.StopTimer()
 }
+
+// BenchmarkIdlePoolRAM measures live heap retained by a full 16-connection TCP pool pair (client + server)
+// with 200 open idle streams — representative of a production tunnel sitting between bursts (4.6.5).
+func BenchmarkIdlePoolRAM(b *testing.B) {
+	key := []byte("bench-idle-pool-ram-key-01234567")
+	for i := 0; i < b.N; i++ {
+		runtime.GC()
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+
+		ps, err := NewTCPPoolServer("127.0.0.1:0")
+		if err != nil {
+			b.Fatal(err)
+		}
+		srv := NewServer(Config{Key: key}, ps)
+		stop := make(chan struct{})
+		go func() {
+			for {
+				select {
+				case s := <-srv.New:
+					go func(s *Session) {
+						for {
+							st, err := s.Accept()
+							if err != nil {
+								return
+							}
+							go func() { io.Copy(io.Discard, st) }()
+						}
+					}(s)
+				case <-stop:
+					return
+				}
+			}
+		}()
+		pc, err := NewTCPPoolClient(ps.Addr().String(), 16)
+		if err != nil {
+			b.Fatal(err)
+		}
+		cli, err := NewSession(Config{Key: key, Direct: true}, pc)
+		if err != nil {
+			b.Fatal(err)
+		}
+		sts := make([]*Stream, 200)
+		for j := range sts {
+			st, err := cli.OpenStream()
+			if err != nil {
+				b.Fatal(err)
+			}
+			if _, err := st.Write([]byte("hi")); err != nil {
+				b.Fatal(err)
+			}
+			sts[j] = st
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for (!cli.Alive() || pc.Conns() < 16) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(100 * time.Millisecond)
+
+		runtime.GC()
+		runtime.GC()
+		runtime.ReadMemStats(&after)
+		held := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+		if held < 0 {
+			held = 0
+		}
+		b.ReportMetric(float64(held)/(1<<20), "MB_live")
+
+		cli.Close()
+		close(stop)
+		srv.Close()
+	}
+}
+
+// BenchmarkTCPPoolUncapped measures uncapped end-to-end direct TCP pool throughput (no 500 MB/s bench cap).
+func BenchmarkTCPPoolUncapped(b *testing.B) {
+	key := []byte("bench-tcp-uncapped-key-012345678")
+	ps, err := NewTCPPoolServer("127.0.0.1:0")
+	if err != nil {
+		b.Fatal(err)
+	}
+	srv := NewServer(Config{Key: key, InitBps: 10e9, MaxBps: 10e9}, ps)
+	srv.IdleTimeout = 10 * time.Second
+	stop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case s := <-srv.New:
+				go func(s *Session) {
+					for {
+						st, err := s.Accept()
+						if err != nil {
+							return
+						}
+						go func() { io.Copy(io.Discard, st) }()
+					}
+				}(s)
+			case <-stop:
+				return
+			}
+		}
+	}()
+	b.Cleanup(func() {
+		close(stop)
+		srv.Close()
+	})
+	pc, err := NewTCPPoolClient(ps.Addr().String(), 8)
+	if err != nil {
+		b.Fatal(err)
+	}
+	cli, err := NewSession(Config{Key: key, Direct: true, InitBps: 10e9, MaxBps: 10e9}, pc)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { cli.Close() })
+
+	st, err := cli.OpenStream()
+	if err != nil {
+		b.Fatal(err)
+	}
+	chunk := make([]byte, 64<<10)
+	if _, err := st.Write(chunk[:1024]); err != nil {
+		b.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !cli.Alive() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	b.SetBytes(int64(len(chunk)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := st.Write(chunk); err != nil {
+			b.Fatal(err)
+		}
+	}
+	st.CloseWrite()
+	for {
+		cli.mu.Lock()
+		done := st.finAcked
+		cli.mu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(200 * time.Microsecond)
+	}
+	b.StopTimer()
+}
+
+// TestIdleBufferTrimAndBatchIntegrity verifies that idle session caches release cleanly and batched pool
+// delivery delivers exact payload bytes with zero corruption across concurrent streams (4.6.5).
+func TestIdleBufferTrimAndBatchIntegrity(t *testing.T) {
+	key := []byte("test-idle-trim-batch-key-0123456")
+	ps, err := NewTCPPoolServer("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(Config{Key: key, InitBps: 500e6, MaxBps: 500e6}, ps)
+	stop := make(chan struct{})
+	defer func() {
+		close(stop)
+		srv.Close()
+	}()
+	go func() {
+		for {
+			select {
+			case s := <-srv.New:
+				go func(s *Session) {
+					for {
+						st, err := s.Accept()
+						if err != nil {
+							return
+						}
+						go func() {
+							// Echo back every byte to test both TX and RX batching simultaneously.
+							_, _ = io.Copy(st, st)
+							st.CloseWrite()
+						}()
+					}
+				}(s)
+			case <-stop:
+				return
+			}
+		}
+	}()
+	pc, err := NewTCPPoolClient(ps.Addr().String(), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli, err := NewSession(Config{Key: key, Direct: true, InitBps: 500e6, MaxBps: 500e6}, pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+
+	const nStreams = 8
+	const perStream = 512 << 10
+	payload := make([]byte, perStream)
+	for i := range payload {
+		payload[i] = byte(i*29 + 3)
+	}
+	errs := make(chan error, nStreams)
+	for i := 0; i < nStreams; i++ {
+		go func() {
+			st, err := cli.OpenStream()
+			if err != nil {
+				errs <- err
+				return
+			}
+			go func() {
+				_, _ = st.Write(payload)
+				st.CloseWrite()
+			}()
+			got, err := io.ReadAll(st)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if !bytes.Equal(got, payload) {
+				errs <- io.ErrUnexpectedEOF
+				return
+			}
+			errs <- nil
+		}()
+	}
+	for i := 0; i < nStreams; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("stream %d failed: %v", i, err)
+		}
+	}
+
+	// Simulate >10 s idle and confirm timers() releases outStack and trims spFree.
+	cli.mu.Lock()
+	cli.lastSend = time.Now().Add(-15 * time.Second)
+	cli.lastIdleTrim = time.Time{}
+	cli.sentHead = len(cli.sent)
+	cli.timers(time.Now())
+	outN, spN := len(cli.outStack), len(cli.spFree)
+	cli.mu.Unlock()
+	if outN != 0 || spN > 16 {
+		t.Fatalf("idle trim did not release caches: outStack=%d spFree=%d", outN, spN)
+	}
+}
