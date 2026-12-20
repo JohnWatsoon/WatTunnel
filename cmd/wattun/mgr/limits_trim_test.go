@@ -529,3 +529,37 @@ func TestTrimmedAutoFamilyNeverRevivesIdleParent(t *testing.T) {
 		t.Fatalf("StartFamily state wrong: parent=%v helper=%v", active[Unit("t2")], active[Unit("t2-e-etherip")])
 	}
 }
+
+func TestTrimmedCarrierDisplay(t *testing.T) {
+	tmp := t.TempDir()
+	origP := P
+	defer func() { P = origP }()
+	P = Paths{Prefix: "wattun", Conf: tmp, Run: tmp, MConf: filepath.Join(tmp, ".manager.conf")}
+
+	tok := MakeToken("auto", "198.51.100.10:443", "deadbeefdeadbeefdeadbeefdeadbeef", "/wat", "", "", "8080", "", "v=4;d=icmp,etherip:21509;r=ws:21508;e=1")
+	if err := os.WriteFile(filepath.Join(tmp, "t1.token"), []byte(tok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "t1.yml"), []byte("mode: server\ncarrier: icmp+udp+tcp+tls+wss\nkey: deadbeefdeadbeefdeadbeefdeadbeef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "t1.trimmed"), []byte("etherip\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := displayCarrier("t1", nil); got != "etherip" {
+		t.Fatalf("displayCarrier(t1) = %q, want %q", got, "etherip")
+	}
+
+	if err := os.WriteFile(filepath.Join(tmp, "t2.token"), []byte(tok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "t2.yml"), []byte("mode: server\ncarrier: icmp+udp+tcp\nkey: deadbeefdeadbeefdeadbeefdeadbeef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "t2.trimmed"), []byte("r:ws\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := displayCarrier("t2", nil); got != "r:ws" {
+		t.Fatalf("displayCarrier(t2) = %q, want %q", got, "r:ws")
+	}
+}

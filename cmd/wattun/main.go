@@ -1265,22 +1265,24 @@ func main() {
 		}
 		return tun.list[0].CarrierStats() // bonded carriers run one session
 	}
-	// /stats/history's ring (P4) also feeds Scepter's `history` command (3.5.0), so it now runs with or without
-	// -metrics; one 5 s sampler is negligible and the cockpit should not depend on a local metrics port.
+	// /stats/history's ring (P4) feeds -metrics (/stats/history) and Scepter's `history` command (3.5.0);
+	// skip the 5 s background sampler when neither is enabled (e.g. unpaired helper units).
 	hist := newStatsHistory()
-	go func() {
-		for range time.Tick(5 * time.Second) {
-			st := stats()
-			s := historySample{T: time.Now().Unix(), RateBps: st.RateBps,
-				SrttMs: float64(st.SRTT) / 1e6, Streams: st.Streams, Alive: alive(),
-				BytesIn: uint64(st.BytesIn), BytesOut: uint64(st.BytesOut), PktsOut: uint64(st.PktsOut), Retrans: uint64(st.Retrans)}
-			if st.LossPct > 0 { // 0 = not measured yet (cc's last judged interval); omit the key then
-				lp := st.LossPct
-				s.LossPct = &lp
+	if *metrics != "" || (server && cfg.Pairing != nil) {
+		go func() {
+			for range time.Tick(5 * time.Second) {
+				st := stats()
+				s := historySample{T: time.Now().Unix(), RateBps: st.RateBps,
+					SrttMs: float64(st.SRTT) / 1e6, Streams: st.Streams, Alive: alive(),
+					BytesIn: uint64(st.BytesIn), BytesOut: uint64(st.BytesOut), PktsOut: uint64(st.PktsOut), Retrans: uint64(st.Retrans)}
+				if st.LossPct > 0 { // 0 = not measured yet (cc's last judged interval); omit the key then
+					lp := st.LossPct
+					s.LossPct = &lp
+				}
+				hist.add(s)
 			}
-			hist.add(s)
-		}
-	}()
+		}()
+	}
 	side = "c"
 	if server {
 		side = "s"

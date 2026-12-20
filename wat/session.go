@@ -1649,7 +1649,9 @@ func (s *Session) seal(p []byte) ([]byte, uint64) { return s.sealWith(s.aead, p)
 func (s *Session) sealWith(a cipher.AEAD, p []byte) ([]byte, uint64) {
 	pn := s.nextPN
 	s.nextPN++
-	out := s.getOut(hdrLen + len(p) + tagLen)
+	// Allocate directly instead of borrowing from outStack: outStack is exclusively owned by pump() without s.mu,
+	// whereas sealWith is used by cold restart probes and tests under s.mu (avoids a data race with pump/putOut).
+	out := make([]byte, hdrLen, hdrLen+len(p)+tagLen)
 	binary.BigEndian.PutUint64(out, s.sid)
 	binary.BigEndian.PutUint64(out[8:], pn)
 	copy(s.txNonce[4:], out[8:16])

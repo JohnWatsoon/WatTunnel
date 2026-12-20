@@ -44,7 +44,11 @@ var sprayProfile = Profile{MTU: sprayMTU, InitBps: 8e6, Spread: true}
 
 // spraySum is the UDP checksum over the v4 pseudo-header (proto 17), the ptcpSum shape.
 func spraySum(src, dst net.IP, pkt []byte) uint16 {
-	ph := append(append(append([]byte{}, src.To4()...), dst.To4()...), 0, 17, byte(len(pkt)>>8), byte(len(pkt)))
+	var ph [12]byte
+	copy(ph[0:4], src.To4())
+	copy(ph[4:8], dst.To4())
+	ph[9] = 17
+	binary.BigEndian.PutUint16(ph[10:12], uint16(len(pkt)))
 	var s uint32
 	add := func(b []byte) {
 		for i := 0; i+1 < len(b); i += 2 {
@@ -54,7 +58,7 @@ func spraySum(src, dst net.IP, pkt []byte) uint16 {
 			s += uint32(b[len(b)-1]) << 8
 		}
 	}
-	add(ph)
+	add(ph[:])
 	add(pkt)
 	for s>>16 != 0 {
 		s = s&0xffff + s>>16

@@ -8,6 +8,7 @@ package main
 // With no limit set the only per-chunk cost is a few atomic adds and two atomic loads.
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -530,7 +531,13 @@ type registry struct {
 	sess     func() (in, out uint64)
 	sessBase [2]int64
 
-	saveMu sync.Mutex // one disk writer at a time: the .tmp + rename pair must not interleave between callers
+	saveMu        sync.Mutex // one disk writer at a time: the .tmp + rename pair must not interleave between callers
+	lastTotJSON   []byte
+	lastQuotaJSON []byte
+
+	hasPeriods atomic.Bool // true when any limitSpec carries a Period (lets 1 Hz tick skip rollPeriods when none)
+	tickMu     sync.Mutex
+	tickBuf    []*portStat
 }
 
 var portReg = newRegistry()
@@ -566,9 +573,14 @@ func (r *registry) applyLimits(ls []limitSpec) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.limits = map[int]limitSpec{}
+	anyPeriod := false
 	for _, l := range ls {
 		r.limits[l.Port] = l
+		if l.Period != "" {
+			anyPeriod = true
+		}
 	}
+	r.hasPeriods.Store(anyPeriod)
 	for port, q := range r.loaded {
 		if r.limits[port].Quota == 0 && q != 0 {
 			delete(r.loaded, port)
@@ -617,6 +629,9 @@ func (r *registry) rollPeriods(now time.Time) bool {
 }
 
 func (r *registry) loadQuota(path string) {
+	r.saveMu.Lock()
+	r.lastQuotaJSON = nil
+	r.saveMu.Unlock()
 	r.path = path
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -654,6 +669,9 @@ var hostID = func() string {
 
 // loadTotals reads the lifetime totals; sess reports this process's session bytes for the "session" entry.
 func (r *registry) loadTotals(path string, sess func() (in, out uint64)) {
+	r.saveMu.Lock()
+	r.lastTotJSON = nil
+	r.saveMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.totPath, r.sess, r.tot = path, sess, map[string][3]int64{}
@@ -706,10 +724,15 @@ func (r *registry) saveTotals() {
 		m["session"] = [3]int64{base[0] + int64(in), base[1] + int64(out), 0}
 	}
 	b, _ := json.Marshal(m)
+	if bytes.Equal(b, r.lastTotJSON) {
+		return
+	}
 	tmp := path + ".tmp"
 	if os.WriteFile(tmp, b, 0o600) == nil {
 		if err := os.Rename(tmp, path); err != nil {
 			log.Printf("traffic totals: %v", err)
+		} else {
+			r.lastTotJSON = b
 		}
 	}
 }
@@ -739,10 +762,15 @@ func (r *registry) save() {
 	}
 	r.mu.Unlock()
 	b, _ := json.Marshal(m)
+	if bytes.Equal(b, r.lastQuotaJSON) {
+		return
+	}
 	tmp := r.path + ".tmp"
 	if os.WriteFile(tmp, b, 0o600) == nil {
 		if err := os.Rename(tmp, r.path); err != nil {
 			log.Printf("quota state: %v", err)
+		} else {
+			r.lastQuotaJSON = b
 		}
 	}
 }
@@ -777,30 +805,39 @@ func (r *registry) run(saveEvery time.Duration) {
 }
 
 func (r *registry) tick() {
-	if r.rollPeriods(time.Now()) {
+	r.tickMu.Lock()
+	defer r.tickMu.Unlock()
+	if r.hasPeriods.Load() && r.rollPeriods(time.Now()) {
 		r.save()
 	}
 	r.mu.Lock()
-	ps := make([]*portStat, 0, len(r.stats))
-	for _, p := range r.stats {
-		ps = append(ps, p)
+	if len(r.stats) == 0 {
+		r.mu.Unlock()
+		return
 	}
+	r.tickBuf = r.tickBuf[:0]
+	for _, p := range r.stats {
+		r.tickBuf = append(r.tickBuf, p)
+	}
+	ps := r.tickBuf
 	r.mu.Unlock()
 	for _, p := range ps {
 		u, d := p.bytesUp.Load(), p.bytesDown.Load()
-		p.rateUp.Store(u - p.lastUp)
-		p.rateDown.Store(d - p.lastDown)
+		ru, rd := u-p.lastUp, d-p.lastDown
+		p.rateUp.Store(ru)
+		p.rateDown.Store(rd)
 		p.lastUp, p.lastDown = u, d
-		if v := p.rateUp.Load(); v > p.peakUp.Load() {
-			p.peakUp.Store(v)
+		if ru > p.peakUp.Load() {
+			p.peakUp.Store(ru)
 		}
-		if v := p.rateDown.Load(); v > p.peakDown.Load() {
-			p.peakDown.Store(v)
+		if rd > p.peakDown.Load() {
+			p.peakDown.Store(rd)
 		}
 		if p.exceeded() {
 			p.kill()
 		}
 	}
+	clear(ps)
 }
 
 // snapshot is the /ports map for one side ("c" or "s").
