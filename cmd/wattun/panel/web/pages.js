@@ -522,10 +522,11 @@ async function newTunnel(pre){
       at===2?(st.where==='both'&&st.how==='use'?'tested: '+st.use.join(' + '):auto?((TESTS.find(t=>t[0]===st.test)||[])[1]||'')+' test'+(st.bond?' + bond':''):st.where==='both'?carLabel(st.carrier):st.tok?st.tok.carrier:''):''];
     rs.forEach((b,i)=>{const sp=b.querySelector('.nt-st span');sp.textContent=vals[i]||'';sp.title=vals[i]||''});
     lines.forEach((ln,i)=>ln.classList.toggle('on',i<at||i===at&&ok(at)));if(ok(at))E.textContent=''}; // a fixed step drops its old error line
+  let flushStep=null;
   const foot=()=>{A.textContent='';const back=el('button','btn sec',at?'Back':'Cancel');back.type='button';back.onclick=()=>at?go(at-1):close();
     const last=at===STEPS.length-1;const nx=el('button','btn pri',last?'Create':'Next');nx.type='button';
-    nx.onclick=()=>{if(!ok(at)){E.textContent=why(at);return}E.textContent='';last?create(nx):go(at+1)};A.append(back,nx)};
-  const go=i=>{at=i;E.textContent='';rs.forEach((b,k)=>b.className='nt-s'+(k<i?' ok':k===i?' now':''));pane.textContent='';const v=el('div','nt-v');pane.appendChild(v);
+    nx.onclick=()=>{if(flushStep)flushStep();if(!ok(at)){E.textContent=why(at);return}E.textContent='';last?create(nx):go(at+1)};A.append(back,nx)};
+  const go=i=>{at=i;flushStep=null;E.textContent='';rs.forEach((b,k)=>b.className='nt-s'+(k<i?' ok':k===i?' now':''));pane.textContent='';const v=el('div','nt-v');pane.appendChild(v);
     [whereStep,portStep,connStep][i](v);foot();summary()};
   function whereStep(v){
     const grid=el('div','nt-grid');v.appendChild(grid);
@@ -548,9 +549,18 @@ async function newTunnel(pre){
         ta.oninput=read;sub.append(ta,info);read();setTimeout(()=>ta.focus(),60)}};
     v.append(sub);paint()}
   function portStep(v){
-    // a token names the exit server's allowed ports: offer them as same-number mappings
-    if(!st.ports.length&&st.where==='here'&&st.tok&&/^\d+(,\d+)*$/.test(st.tok.ports)&&st.tok.ports!=='1')st.ports=st.tok.ports.split(',').filter(p=>!used.has(p));
-    v.appendChild(el('p','cap','Users connect to a port here; the tunnel hands them to a port on the exit server. Type one number for the same port on both ends, here:exit for different ones (8443:443), and add /udp for UDP or /both for TCP + UDP.'));
+    // a token names the exit server's allowed ports: offer them as same-number mappings (preserving /udp and /both)
+    if(!st.ports.length&&st.where==='here'&&st.tok&&/^\d+(?:\/(?:udp|tcp|both))?(?:,\d+(?:\/(?:udp|tcp|both))?)*$/i.test(st.tok.ports)&&st.tok.ports!=='1'){
+      st.tok.ports.split(',').forEach(raw=>{const low=raw.trim().toLowerCase();
+        const bm=/^(\d+)\/both$/.exec(low);const parts=bm?[bm[1],bm[1]+'/udp']:[low.replace(/\/tcp$/,'')];
+        parts.forEach(p=>{if(!used.has(p)&&!st.ports.includes(p))st.ports.push(p)})});
+    }
+    v.appendChild(el('p','cap','Users connect to a port here; the tunnel hands them to a port on the exit server. Pick the default protocol below, or write /udp or /both on a port (e.g. 8443:443, 51820/udp, 9990/both).'));
+    let proto='tcp';
+    const prow=el('div','ochips');
+    const paintProto=()=>{prow.textContent='';[['tcp','TCP'],['udp','UDP'],['both','TCP + UDP']].forEach(([k,lab])=>{
+      const b=el('button','och'+(proto===k?' on':''),lab);b.type='button';b.setAttribute('aria-pressed',proto===k);
+      b.onclick=()=>{proto=k;paintProto();inp.focus()};prow.appendChild(b)})};
     const box=el('div','nt-ports');const inp=el('input');inp.placeholder=st.ports.length?'another port':'443, 8443:443, 51820/udp, 9990/both';inp.inputMode='text';inp.spellcheck=false;inp.autocomplete='off';inp.setAttribute('aria-label','Ports');
     const msg=el('div','cap nt-pm');const prev=el('div','nt-prev');
     const chip=p=>{const m=/^(\d+)(?::(\d+))?(\/udp)?$/.exec(p);const c=el('span','nt-pc');const a=m[1],b=m[2]||m[1];
@@ -561,7 +571,10 @@ async function newTunnel(pre){
       prev.textContent='';st.ports.slice(0,3).forEach(p=>{const m=/^(\d+)(?::(\d+))?(\/udp)?$/.exec(p);const r=el('div','nt-route');
         r.append(ep(here+':'+m[1]+(m[3]?' udp':''),'users connect here'),ln(),ep(ex,'exit server'),ln(),ep('127.0.0.1:'+(m[2]||m[1]),'its service',true));prev.appendChild(r)});
       if(st.ports.length>3)prev.appendChild(el('span','cap','and '+(st.ports.length-3)+' more'));summary()};
-    const add=raw=>{const bads=[];raw.split(/[\s,]+/).filter(Boolean).forEach(tok=>{const low=tok.toLowerCase();
+    const add=raw=>{const bads=[];
+      const norm=String(raw).replace(/\s*(?:\u2192|->)\s*/g,':').replace(/(\d)\s+(tcp|udp|both|tcp\+udp|udp\+tcp|tcpudp|udptcp)(?=[\s,]|$)/gi,'$1/$2');
+      norm.split(/[\s,]+/).filter(Boolean).forEach(tok=>{let low=tok.toLowerCase();
+        if(!low.includes('/')&&proto!=='tcp')low+='/'+proto;
         const bm=/^(.+)\/(both|tcp\+udp|udp\+tcp|tcpudp|udptcp)$/.exec(low);
         const parts=bm?[bm[1],bm[1]+'/udp']:[low.replace(/\/tcp$/,'')];
         parts.forEach(x=>{const m=/^(\d+)(?::(\d+))?(\/udp)?$/.exec(x);
@@ -570,12 +583,14 @@ async function newTunnel(pre){
           if(st.ports.some(p=>p.split(':')[0].replace('/udp','')===m[1]&&/\/udp$/.test(p)===!!m[3])){bads.push(uk+' is already in the list');return}
           if(used.has(uk)){bads.push(uk+' is already used by another tunnel here');return}
           st.ports.push(m[1]+(m[2]&&m[2]!==m[1]?':'+m[2]:'')+(m[3]||''))})});msg.textContent=bads.join(' · ');msg.classList.toggle('bad',bads.length>0);draw()};
-    inp.onkeydown=e=>{if(e.key==='Enter'||e.key===','||e.key===' '){e.preventDefault();if(inp.value.trim()){add(inp.value);inp.value=''}else if(e.key==='Enter'&&st.ports.length){E.textContent='';go(2)}}
+    const commit=()=>{if(inp.value.trim()){add(inp.value);inp.value=''}};
+    flushStep=commit;
+    inp.onkeydown=e=>{if(e.key==='Enter'||e.key===','||e.key===' '){e.preventDefault();if(inp.value.trim()){commit()}else if(e.key==='Enter'&&st.ports.length){E.textContent='';go(2)}}
       if(e.key==='Backspace'&&!inp.value&&st.ports.length){st.ports.pop();draw()}};
     inp.oninput=()=>{const m=/^(.*)[\s,]+([^\s,]*)$/.exec(inp.value);if(m){if(m[1].trim())add(m[1]);inp.value=m[2]}}; // mobile keyboards send no key events
-    inp.onblur=()=>{if(inp.value.trim()){add(inp.value);inp.value=''}};inp.onpaste=e=>{e.preventDefault();add((e.clipboardData||window.clipboardData).getData('text'))};
+    inp.onblur=commit;inp.onpaste=e=>{e.preventDefault();add((e.clipboardData||window.clipboardData).getData('text'))};
     box.onclick=e=>{if(e.target===box)inp.focus()};
-    v.append(box,msg,prev);draw();setTimeout(()=>inp.focus(),60)}
+    paintProto();v.append(prow,box,msg,prev);draw();setTimeout(()=>inp.focus(),60)}
   function connStep(v){
     const auto=st.where==='both'||st.tok&&st.tok.auto;
     if(st.where==='both'){const sg=el('div','nt-seg');sg.setAttribute('role','tablist');v.appendChild(sg);const body=el('div','nt-sub');v.appendChild(body);
@@ -695,7 +710,7 @@ P.onDrawer=async(name,t)=>{
   grp('Carrier',[ir&&row('Auto tune','Keep '+(t.carrier||'this carrier')+', find its fastest settings',()=>act('tunnels/'+enc(name)+'/tune',{title:'Auto tune '+name,confirm:'Measures '+(t.carrier||'this carrier')+' again with each sessions and connections setting and keeps the fastest. No other carrier is tested. The tunnel restarts once per try, so open connections drop for a few seconds each time.',ok:'Start'})),
     au&&row('Change carrier','Pick from the last test, or test again',()=>changeCarrier(name,t)),
     ir&&!au&&row('Test carriers','The exit server opens every carrier for a test; the best replaces '+(t.carrier||'this one'),()=>retest(name)),
-    ir&&!t.reverse&&t.paired&&row('Add a reverse leg','The exit server also dials in here, so the tunnel keeps going when one direction is blocked',()=>addRevLeg(name,t))]);
+    ir&&!t.reverse&&t.paired&&!solo(t.carrier||'')&&row('Add a reverse leg','The exit server also dials in here, so the tunnel keeps going when one direction is blocked',()=>addRevLeg(name,t))]);
   if(/\+/.test(t.carrier||''))bondBlock(a,name);
   const bl=P.blockedOf(name);
   grp('Ports',[bl&&row('Allow on exit server','Exit server blocks '+bl+' · allow with no restart',()=>act('tunnels/'+enc(name)+'/allow-ports').then(r=>{if(r){toast(r.note||'Allowed on exit server');P.loadOverview()}}),'bad'),
@@ -865,7 +880,8 @@ function renderDrawerPorts(name,ports){
   if(all.length>4)w.appendChild(btn(open?'Show the busiest 4':'Show all '+all.length+' ports','sec pmore',()=>{S.portsAll=open?null:name;renderDrawerPorts(name,ports)}));
 }
 async function editPorts(name,t){const v=await ask('Ports of '+name,{fields:[{k:'ports',label:'One mapping per line: 443, 8443:443, 53/udp, 9990/both',area:true,rows:6,value:(t.ports||[]).join('\n')}],ok:'Save'});
-  if(!v)return;const r=await act('tunnels/'+enc(name)+'/ports',{method:'PUT',body:{ports:v.ports.split(/[\n,]+/).map(x=>x.trim()).filter(Boolean)}});if(r){toast(r.note||'Saved');P.loadOverview()}}
+  if(!v)return;const norm=v.ports.replace(/\s*(?:\u2192|->)\s*/g,':').replace(/(\d)\s+(tcp|udp|both|tcp\+udp|udp\+tcp|tcpudp|udptcp)\b/gi,'$1/$2');
+  const r=await act('tunnels/'+enc(name)+'/ports',{method:'PUT',body:{ports:norm.split(/[\n,]+/).map(x=>x.trim()).filter(Boolean)}});if(r){toast(r.note||'Saved');P.loadOverview()}}
 // move ports to another Iran tunnel; a paired target gets them added on its Kharej first (4.0.3)
 async function movePorts(name,t){
   const ps=t.ports||[],to=((S.ov&&S.ov.tunnels)||[]).filter(x=>x.role==='Iran'&&x.name!==name);

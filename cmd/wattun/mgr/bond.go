@@ -53,6 +53,12 @@ func bondAddReverse(n, c string, say func(string)) error {
 	}
 	leg := c + "-rev"
 	cr := Cfg(n, "carrier")
+	for _, existing := range strings.Split(cr, "+") {
+		base := CarrierLegBase(strings.TrimSuffix(existing, "-rev"))
+		if base != "" && !CanBond(base) {
+			return fmt.Errorf("%s uses %s, which is a direct single-carrier transport and cannot bond or take a reverse leg; switch to a bondable carrier (%s, udp, icmp) first", n, base, strings.Join(revLegBases, ", "))
+		}
+	}
 	if slices.Contains(strings.Split(cr, "+"), leg) {
 		return fmt.Errorf("%s already has the leg %s", n, leg)
 	}

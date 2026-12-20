@@ -205,13 +205,26 @@ func unquote(v string) string {
 	return v
 }
 
-func parsePortItem(s string) ([]portSpec, error) {
-	var udp bool
-	if p, ok := strings.CutSuffix(s, "/udp"); ok {
-		s, udp = p, true
-	} else if p, ok := strings.CutSuffix(s, "/tcp"); ok {
-		s = p
+// splitPortProto separates an optional case-insensitive /tcp, /udp, or /both (also /tcp+udp, /udp+tcp, /tcpudp,
+// /udptcp) suffix from a port or range item. No suffix defaults to TCP.
+func splitPortProto(s string) (base string, tcp, udp bool) {
+	s = strings.TrimSpace(s)
+	i := strings.LastIndexByte(s, '/')
+	if i >= 0 {
+		switch strings.ToLower(strings.TrimSpace(s[i+1:])) {
+		case "udp":
+			return strings.TrimSpace(s[:i]), false, true
+		case "tcp":
+			return strings.TrimSpace(s[:i]), true, false
+		case "both", "tcp+udp", "udp+tcp", "tcpudp", "udptcp":
+			return strings.TrimSpace(s[:i]), true, true
+		}
 	}
+	return s, true, false
+}
+
+func parsePortItem(s string) ([]portSpec, error) {
+	s, wantTCP, wantUDP := splitPortProto(s)
 	l, t, mapped := strings.Cut(s, ":")
 	port := func(x string) (int, error) {
 		n, err := strconv.Atoi(strings.TrimSpace(x))
@@ -252,9 +265,18 @@ func parsePortItem(s string) ([]portSpec, error) {
 	} else {
 		tStart = lStart
 	}
-	out := make([]portSpec, 0, countL)
+	mult := 1
+	if wantTCP && wantUDP {
+		mult = 2
+	}
+	out := make([]portSpec, 0, countL*mult)
 	for i := 0; i < countL; i++ {
-		out = append(out, portSpec{Port: lStart + i, Target: tStart + i, UDP: udp})
+		if wantTCP {
+			out = append(out, portSpec{Port: lStart + i, Target: tStart + i, UDP: false})
+		}
+		if wantUDP {
+			out = append(out, portSpec{Port: lStart + i, Target: tStart + i, UDP: true})
+		}
 	}
 	return out, nil
 }

@@ -42,6 +42,10 @@ type PathStatser interface{ PathStats() []CarrierStat }
 // PathMuter allows live path muting/unmuting without session restart.
 type PathMuter interface{ ToggleMute(path int) bool }
 
+// PathLiveness reports whether path i is currently usable for sending (present, not dead, not muted,
+// and permitted by this end's direction lock). Implemented by BondIO and multiSubIO.
+type PathLiveness interface{ PathLive(path int) bool }
+
 // Bifrost directional bond legs (3.3.9, frEndpoint 0x0e; BOTH ends need this release for the suffixes to be
 // honored): a bond leg name may carry an ":up" or ":down" suffix — ":up" carries uplink (client→server) only,
 // ":down" downlink (server→client) only, no suffix both ways. The SAME suffix appears in both ends' configs;
@@ -505,6 +509,15 @@ func (ps *pathSet) isLiveOrSuspect(i int) bool {
 		return ps.p[i].present && ps.p[i].state != pDead && !ps.p[i].muted
 	}
 	return false
+}
+
+func (ps *pathSet) isPathUsable(i int) bool {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if i < 0 || i >= len(ps.p) {
+		return false
+	}
+	return ps.usableLocked(i)
 }
 
 func (ps *pathSet) isFull(i int) bool {

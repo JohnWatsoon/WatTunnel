@@ -576,8 +576,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "-max-conns must be 1..1000000, got %d\n", *maxConns)
 		os.Exit(2)
 	}
-	publicConns.max, publicConns.maxPer = *maxConns, min(maxPublicPerIP, *maxConns) // set before any listener starts
-	if anyRev && *fakeSNI != "" && (*fakeMode == "sum" || *fakeMode == "seqsum") {  // 3.0.0; -rev legs 4.1.2
+	publicConns.max, publicConns.maxPer = *maxConns, min(max(maxPublicPerIP, *maxConns/4), *maxConns) // set before any listener starts
+	if anyRev && *fakeSNI != "" && (*fakeMode == "sum" || *fakeMode == "seqsum") {                    // 3.0.0; -rev legs 4.1.2
 		fmt.Fprintf(os.Stderr, "-fake-mode %s does not work with -reverse: checksum markers need a middlebox that drops the damaged segment; on an open reverse path the peer can take it and the tunnel dies. Use rst or synrst.\n", *fakeMode)
 		os.Exit(2)
 	}
@@ -1725,6 +1725,7 @@ func acceptLoop(ln net.Listener, handle func(net.Conn)) {
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
+		tuneFwdTCP(c)
 		ip := remoteIP(c.RemoteAddr())
 		if !publicConns.acquire(ip) {
 			if connLimitDrops.Add(1)%100 == 1 { // say why, without one line per refused connection
@@ -1969,6 +1970,19 @@ func crossSiteRequest(r *http.Request) bool {
 	return !loopbackHost(u.Hostname())
 }
 
+// tuneFwdTCP enables a ~70 s TCP keepalive on forwarded public and local sockets so dead mobile peers and half-dead
+// backend connections are reaped promptly instead of sitting for minutes holding publicConns slots (4.6.5).
+func tuneFwdTCP(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetKeepAliveConfig(net.KeepAliveConfig{
+			Enable:   true,
+			Idle:     30 * time.Second,
+			Interval: 10 * time.Second,
+			Count:    4,
+		})
+	}
+}
+
 // dialLocal connects to the local service on port: 127.0.0.1, and [::1] once when that is refused, for a service
 // bound to the IPv6 loopback only (3.3.6).
 func dialLocal(port int) (net.Conn, error) {
@@ -1978,8 +1992,12 @@ func dialLocal(port int) (net.Conn, error) {
 	// 10061 is WSAECONNREFUSED: Windows reports refusal with its own errno, not syscall.ECONNREFUSED
 	if err != nil && errors.As(err, &en) && (en == syscall.ECONNREFUSED || en == 10061) {
 		if c6, err6 := net.DialTimeout("tcp", net.JoinHostPort("::1", p), 5*time.Second); err6 == nil {
+			tuneFwdTCP(c6)
 			return c6, nil
 		}
+	}
+	if err == nil {
+		tuneFwdTCP(c)
 	}
 	return c, err
 }
@@ -2076,24 +2094,21 @@ func isPortSep(r rune) bool {
 	return r == ',' || r == ' ' || r == '\n' || r == '\t' || r == '\r'
 }
 
-// parseAllowList validates a comma/whitespace-separated port list (N, N/tcp, N/udp).
+// parseAllowList validates a comma/whitespace-separated port list (N, N/tcp, N/udp, N/both).
 func parseAllowList(txt string) (tcp, udp map[int]bool, err error) {
 	tcp, udp = map[int]bool{}, map[int]bool{}
 	for _, f := range strings.FieldsFunc(txt, isPortSep) {
-		if s, ok := strings.CutSuffix(f, "/udp"); ok {
-			p, e := strconv.Atoi(s)
-			if e != nil || p < 1 || p > 65535 {
-				return nil, nil, fmt.Errorf("bad port entry %q", f)
-			}
-			udp[p] = true
-			continue
-		}
-		s := strings.TrimSuffix(f, "/tcp")
+		s, wantTCP, wantUDP := splitPortProto(f)
 		p, e := strconv.Atoi(s)
 		if e != nil || p < 1 || p > 65535 {
 			return nil, nil, fmt.Errorf("bad port entry %q", f)
 		}
-		tcp[p] = true
+		if wantTCP {
+			tcp[p] = true
+		}
+		if wantUDP {
+			udp[p] = true
+		}
 	}
 	return tcp, udp, nil
 }
@@ -2101,7 +2116,10 @@ func parseAllowList(txt string) (tcp, udp map[int]bool, err error) {
 func parsePorts(txt string) map[int]bool {
 	m := map[int]bool{}
 	for _, f := range strings.FieldsFunc(txt, isPortSep) {
-		s := strings.TrimSuffix(f, "/tcp")
+		s, wantTCP, _ := splitPortProto(f)
+		if !wantTCP {
+			continue
+		}
 		if p, err := strconv.Atoi(s); err == nil && p > 0 && p < 65536 {
 			m[p] = true
 		}
@@ -2109,14 +2127,16 @@ func parsePorts(txt string) map[int]bool {
 	return m
 }
 
-// parseUDPPorts collects the `N/udp` tokens of a ports list (parsePorts skips them).
+// parseUDPPorts collects the `N/udp` and `N/both` tokens of a ports list.
 func parseUDPPorts(txt string) map[int]bool {
 	m := map[int]bool{}
 	for _, f := range strings.FieldsFunc(txt, isPortSep) {
-		if s, ok := strings.CutSuffix(f, "/udp"); ok {
-			if p, err := strconv.Atoi(s); err == nil && p > 0 && p < 65536 {
-				m[p] = true
-			}
+		s, _, wantUDP := splitPortProto(f)
+		if !wantUDP {
+			continue
+		}
+		if p, err := strconv.Atoi(s); err == nil && p > 0 && p < 65536 {
+			m[p] = true
 		}
 	}
 	return m
@@ -2265,31 +2285,97 @@ func dbg(f string, a ...any) {
 // side is "c" or "s" for the process (stats key); set before any traffic.
 var side = "c"
 
+// bridgeHalfClose bounds how long a half-closed TCP<->stream bridge may sit completely silent in the remaining
+// direction before being reaped (4.6.5). Active half-closed transfers reset the timer on every chunk, while silent
+// half-closed sockets (e.g. mobile NATs or Xray/Marzban backends that never send FIN back) cannot accumulate forever
+// and exhaust max-conns. Zero disables the timeout.
+var bridgeHalfClose = 60 * time.Second
+
 // bridge pipes c <-> st counting into ps; server = c is the target service, so c->st is the "down" direction.
 // Runs st->c inline on the caller goroutine so each forwarded connection uses 1 child goroutine instead of 2 (4.6.5).
 func bridge(c net.Conn, st *wat.Stream, tag string, ps *portStat, server bool) {
 	t0 := time.Now()
 	var up, down int64
 	var upErr, downErr error
+	var upSeq, downSeq atomic.Uint64
+	var downDone atomic.Bool
+	var downTimerMu sync.Mutex
+	var downTimer *time.Timer
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		n, err := ps.copy(st, c, !server)
+		n, err := ps.copySeq(st, c, !server, &upSeq)
 		up, upErr = n, err
 		if err != nil {
 			ps.errs.Add(1)
 			st.Reset()
+			c.Close() // unblock a parent st->c stuck in c.Write() on a blackholed socket
 			return
 		}
 		st.CloseWrite()
+		if hc := bridgeHalfClose; hc > 0 && !downDone.Load() {
+			last := downSeq.Load()
+			var watch func()
+			watch = func() {
+				if downDone.Load() {
+					return
+				}
+				if cur := downSeq.Load(); cur != last {
+					last = cur
+					downTimerMu.Lock()
+					if !downDone.Load() {
+						downTimer = time.AfterFunc(hc, watch)
+					}
+					downTimerMu.Unlock()
+					return
+				}
+				st.Reset()
+				c.Close()
+			}
+			downTimerMu.Lock()
+			if !downDone.Load() {
+				downTimer = time.AfterFunc(hc, watch)
+			}
+			downTimerMu.Unlock()
+		}
 	}()
-	down, downErr = ps.copy(c, st, server)
+	down, downErr = ps.copySeq(c, st, server, &downSeq)
+	downDone.Store(true)
+	downTimerMu.Lock()
+	if downTimer != nil {
+		downTimer.Stop()
+	}
+	downTimerMu.Unlock()
 	if tc, ok := c.(*net.TCPConn); ok && downErr == nil {
 		tc.CloseWrite()
 	} else if downErr != nil {
 		c.Close()
+		st.Reset()
 	}
-	<-done
+	if hc := bridgeHalfClose; hc > 0 && downErr == nil {
+		lastUp := upSeq.Load()
+		tm := time.NewTimer(hc)
+		for {
+			select {
+			case <-done:
+				tm.Stop()
+				goto bridged
+			case <-tm.C:
+				if cur := upSeq.Load(); cur != lastUp {
+					lastUp = cur
+					tm.Reset(hc)
+					continue
+				}
+				c.Close()
+				st.Reset()
+				<-done
+				goto bridged
+			}
+		}
+	} else {
+		<-done
+	}
+bridged:
 	c.Close()
 	st.CloseRead() // local conn is gone: drop any unread data so the stream reaps instead of lingering (no local TCP behind it)
 	dbg("%s done in %v: tcp->stream %d B (%v), stream->tcp %d B (%v)", tag, time.Since(t0).Round(time.Millisecond), up, upErr, down, downErr)

@@ -119,7 +119,7 @@ func TestFileScepterOpsCreateRoundTrip(t *testing.T) {
 		t.Fatalf("token base64: %v", err)
 	}
 	f := strings.Split(string(raw), "|")
-	if len(f) != 7 || f[0] != "udp" || f[1] != "198.51.100.7" || f[2] != spec.Key || f[6] != "20030,443" {
+	if len(f) != 7 || f[0] != "udp" || f[1] != "198.51.100.7" || f[2] != spec.Key || f[6] != "20030,443/udp" {
 		// trailing empty fields dropped (reverse unset): exactly the manager's make_token shape
 		t.Fatalf("token fields: %#v", f)
 	}
@@ -611,7 +611,7 @@ func TestScepterTokenShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := strings.Split(string(raw), "|")
-	if len(f) != 7 || f[6] != "20030,443,9000,9001,9002" {
+	if len(f) != 7 || f[6] != "20030,443/udp,9000,9001,9002" {
 		t.Fatalf("token fields: %#v", f)
 	}
 	spec.Params["reverse"] = "true"
@@ -1578,7 +1578,7 @@ func TestFileScepterOpsKeyRotate(t *testing.T) {
 		t.Fatalf("second rotation: %d %v", code, p2)
 	}
 	got = tokenFields(t, p2["token"].(string))
-	if len(got) != 7 || got[0] != "udp" || got[1] != "198.51.100.7" || got[2] != p2["key"] || got[6] != "20030,443" {
+	if len(got) != 7 || got[0] != "udp" || got[1] != "198.51.100.7" || got[2] != p2["key"] || got[6] != "20030,443/udp" {
 		t.Fatalf("yml-composed token: %v", got)
 	}
 	// rejections: the channel's own unit, a missing tunnel
@@ -2257,5 +2257,36 @@ func TestFileScepterOpsAutoReverseAndKnownIranIP(t *testing.T) {
 	p2, code2 := o.AutoReverse("srv-r", "198.51.100.88")
 	if code2 != wat.CodeOK || gotName != "srv" || gotIP != "198.51.100.88" {
 		t.Fatalf("AutoReverse explicit = code:%d params:%v call:(%q,%q)", code2, p2, gotName, gotIP)
+	}
+}
+
+func TestScepterAllowBothAndReverseCarrierValidation(t *testing.T) {
+	ports, err := parseScepterPortItems("9990/both,51820/UDP")
+	if err != nil {
+		t.Fatalf("parseScepterPortItems: %v", err)
+	}
+	if got := scepterAllowStr(ports); got != "9990,9990/udp,51820/udp" {
+		t.Fatalf("scepterAllowStr = %q, want 9990,9990/udp,51820/udp", got)
+	}
+	o, _, conf := testOps2(t)
+	// l2tpv3 reverse and l2tpv3 bond must be refused before writing files or starting units.
+	for _, spec := range []wat.ScepterTunnelSpec{
+		{Name: "l2rev", Carrier: "l2tpv3", Ports: "443", Key: "k1234567890123456789012345678901234567890", Params: map[string]string{"reverse": "true"}},
+		{Name: "l2bond", Carrier: "l2tpv3+tls", Ports: "443", Key: "k1234567890123456789012345678901234567890"},
+		{Name: "vxlrev", Carrier: "vxlan", Ports: "443", Key: "k1234567890123456789012345678901234567890", Params: map[string]string{"reverse": "true"}},
+		{Name: "vxlbond", Carrier: "vxlan+tcp", Ports: "443", Key: "k1234567890123456789012345678901234567890"},
+	} {
+		p, code := o.Create(spec)
+		if code == wat.CodeOK {
+			t.Fatalf("Create(%s %s rev=%s) unexpectedly succeeded: %v", spec.Name, spec.Carrier, spec.Params["reverse"], p)
+		}
+		if _, err := os.Stat(filepath.Join(conf, spec.Name+".yml")); !os.IsNotExist(err) {
+			t.Fatalf("Create(%s) left behind yml on rejection", spec.Name)
+		}
+	}
+	// Editing a shaped carrier into reverse mode must be rejected before restarting.
+	os.WriteFile(filepath.Join(conf, "vxl.yml"), []byte("mode: server\nkey: k\ncarrier: vxlan\nports:\n  - 443\n"), 0o600)
+	if p, code := o.Edit("vxl", wat.ScepterPatch{Set: map[string]string{"reverse": "true"}}); code != wat.CodeBadRequest {
+		t.Fatalf("Edit(vxl reverse=true) = %d %v, want CodeBadRequest", code, p)
 	}
 }

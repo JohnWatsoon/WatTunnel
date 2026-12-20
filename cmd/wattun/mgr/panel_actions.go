@@ -166,19 +166,48 @@ func SetPorts(name string, specs []string) error {
 		}
 		n, err := NormSpec(s)
 		if err != nil {
-			return fmt.Errorf("%q: %v (examples: 443, 8443:443, 53/udp)", s, err)
+			return fmt.Errorf("%q: %v (examples: 443, 8443:443, 53/udp, 9990/both)", s, err)
 		}
 		maps = append(maps, n...)
 	}
 	if len(maps) == 0 {
 		return fmt.Errorf("a tunnel needs at least one port")
 	}
-	if Role(name) == "Iran" && IsPaired(name) { // a new target port must be allowed on Kharej too, or Kharej refuses it
+	role := Role(name)
+	oldSet := map[string]bool{}
+	if role == "Iran" {
+		for _, m := range YmlMaps(name) {
+			oldSet[SpecL(m)+"/"+SpecP(m)] = true
+		}
+	}
+	if role == "Iran" && IsPaired(name) { // a new target port must be allowed on Kharej too, or Kharej refuses it
 		if err := allowOnKharej(name, maps); err != nil {
 			return err
 		}
 	}
-	return WritePorts(name, maps)
+	if err := WritePorts(name, maps); err != nil {
+		return err
+	}
+	if role == "Iran" {
+		var opened []string
+		seen := map[string]bool{}
+		for _, m := range maps {
+			spec := SpecL(m) + "/" + SpecP(m)
+			if !oldSet[spec] && !seen[spec] {
+				seen[spec] = true
+				opened = append(opened, spec)
+			}
+		}
+		if len(opened) > 0 {
+			p2FWOpen(opened...)
+		}
+	} else if role == "Kharej" {
+		RefreshToken(name)
+		for _, h := range autoHelpers(name) {
+			_ = WritePorts(h, maps)
+		}
+	}
+	return nil
 }
 
 var (

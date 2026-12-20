@@ -900,7 +900,28 @@ func wizardKharejAuto(suggested string, o autoWizardOpts) autoWizardResult {
 	}
 	var maps []string
 	if o.Ports != "" {
-		maps = strings.Split(o.Ports, ",")
+		seen := map[string]bool{}
+		for _, raw := range strings.Split(o.Ports, ",") {
+			raw = strings.TrimSpace(raw)
+			if raw == "" {
+				continue
+			}
+			if norm, err := NormSpec(raw); err == nil {
+				for _, m := range norm {
+					entry := SpecT(m)
+					if SpecP(m) == "udp" {
+						entry += "/udp"
+					}
+					if !seen[entry] {
+						seen[entry] = true
+						maps = append(maps, entry)
+					}
+				}
+			} else if !seen[raw] {
+				seen[raw] = true
+				maps = append(maps, raw)
+			}
+		}
 	}
 	allow := MapsAllowStr(maps)
 	addr := o.Addr
@@ -2465,6 +2486,7 @@ func autoTest(tok Token) (done func()) {
 	atPlan = atBudget(n, atScreenCapMB, atFinalMBMax, atTuneProbesMax, atTuneProbeMB)
 	atMB = atScreenMBStart
 	bestRate := 0.0
+	fakeSNICapErr := "" // non-empty when the host lacks CAP_NET_RAW / Linux AF_PACKET for fake-sni probes
 	for i := 0; i < n; i++ {
 		if atStop {
 			av, ar = av[:i], ar[:i] // at_truncate
@@ -2472,6 +2494,14 @@ func autoTest(tok Token) (done func()) {
 		}
 		if avAnti(av[i]) && atGSkip != "" && av[i].Car == atGSkip {
 			ar[i] = result{Why: "skipped"}
+			continue
+		}
+		if av[i].FS != "" && fakeSNICapErr != "" {
+			ar[i] = result{Why: fakeSNICapErr}
+			atEmit(i)
+			if !atQuiet {
+				atPrint(Stdout, i, av, ar, atMB)
+			}
 			continue
 		}
 		atNowEmit(i)
@@ -2486,6 +2516,9 @@ func autoTest(tok Token) (done func()) {
 		w := atWaitFor(av[i])
 		atMB = atProbeMB(bestRate, 1.5, atScreenCapMB) // H3: duration-based size
 		atProbe(i, w)
+		if av[i].FS != "" && !ar[i].OK && isFakeSNIHostErr(ar[i].Why) {
+			fakeSNICapErr = ar[i].Why
+		}
 		if h := atCtlHit.Swap(0); h != 0 {
 			ar[i] = result{Why: "skipped"}
 			if h == atCtlStop {
@@ -2748,14 +2781,28 @@ func atProbeRun(i, waitSecs int, measure bool) {
 			args = append(args, "-listen", ":"+av[i].Port)
 		}
 	}
-	proc, err := envSpawnClient(append(args, "-metrics", "127.0.0.1:"+strconv.Itoa(mp)), "")
+	logPath := ""
+	if atKeyFile != "" {
+		logPath = filepath.Join(filepath.Dir(atKeyFile), fmt.Sprintf("probe-%d-%d.log", i, mp))
+		defer os.Remove(logPath)
+	}
+	proc, err := envSpawnClient(append(args, "-metrics", "127.0.0.1:"+strconv.Itoa(mp)), logPath)
 	if err != nil {
 		ar[i].Why = "no free test port"
 		return
 	}
 	defer proc.Kill()
 	defer atWatch(av[i].Label, proc)()
-	if !atWaitAlive(mp, waitSecs) {
+	alive, exited := atWaitAliveProc(mp, waitSecs, proc)
+	if !alive {
+		if exited {
+			if msg := probeExitReason(logPath); msg != "" {
+				ar[i].Why = msg
+				return
+			}
+			ar[i].Why = "probe exited early"
+			return
+		}
 		ar[i].Why = fmt.Sprintf("no link in %d s", waitSecs)
 		return
 	}
@@ -2916,15 +2963,63 @@ func atWaitFor(v variant) int {
 	return 8
 }
 
+// procExited is optionally implemented by clientProc (execProc) so probes that crash on startup fail fast
+// instead of polling a dead process for the full wait window (4.6.5).
+type procExited interface{ Exited() bool }
+
 // at_wait — wait for the link on the probe's metrics port.
 func atWaitAlive(mp, secs int) bool {
+	ok, _ := atWaitAliveProc(mp, secs, nil)
+	return ok
+}
+
+func atWaitAliveProc(mp, secs int, proc clientProc) (alive, exited bool) {
+	pe, _ := proc.(procExited)
 	for t := 0; t < secs*2; t++ {
 		if strings.Contains(p1FetchStats("127.0.0.1:"+strconv.Itoa(mp)), `"alive":true`) {
-			return true
+			return true, false
+		}
+		if pe != nil && pe.Exited() {
+			return false, true
 		}
 		timeSleep(500)
 	}
-	return false
+	return false, pe != nil && pe.Exited()
+}
+
+// probeExitReason returns the last concise error line from a crashed probe's stderr/stdout log.
+func probeExitReason(logPath string) string {
+	if logPath == "" {
+		return ""
+	}
+	b, err := os.ReadFile(logPath)
+	if err != nil || len(b) == 0 {
+		return ""
+	}
+	lines := strings.Split(string(b), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := strings.TrimSpace(lines[i])
+		if l == "" {
+			continue
+		}
+		// Strip standard Go log timestamp "2006/01/02 15:04:05 " if present.
+		if len(l) > 20 && l[4] == '/' && l[7] == '/' && l[10] == ' ' && l[13] == ':' && l[16] == ':' && l[19] == ' ' {
+			l = strings.TrimSpace(l[20:])
+		}
+		if len(l) > 120 {
+			l = l[:117] + "..."
+		}
+		return l
+	}
+	return ""
+}
+
+// isFakeSNIHostErr reports whether a probe failure is a host-wide fake-SNI capability/OS error that will fail
+// identically for every fake-sni row in the same test run.
+func isFakeSNIHostErr(why string) bool {
+	l := strings.ToLower(why)
+	return strings.Contains(l, "cap_net_raw") || strings.Contains(l, "operation not permitted") ||
+		strings.Contains(l, "needs linux") || strings.Contains(l, "desync needs an ip")
 }
 
 var timeSleep = func(ms int) {}
@@ -2983,6 +3078,11 @@ func atFailed() ([]int, bool) {
 func atNone() {
 	if atStop { // ended from the panel before a probe finished: nothing is wrong with Kharej
 		Warn("The test was ended before any carrier finished; nothing changed.")
+		return
+	}
+	if len(av) == 0 {
+		Err(fmt.Sprintf("No testable carriers for preset '%s' in the exit server's plan.", atPreset))
+		Hint(" · Reopen carriers on the exit server (tunnel menu -> a -> Reopen), or run the Normal test.")
 		return
 	}
 	Err(fmt.Sprintf("No carrier reached %s", orNone(atAddr)))
@@ -3535,26 +3635,22 @@ func autoApply(name string, ch atChoice, tuneKeys []string) error {
 	}
 	_ = writeFile0600(f, strings.Join(out, "\n")+"\n")
 	_ = SetValue(name, "carrier", ch.Carrier)
-	if IsPoolList(ch.Carrier) {
-		// a working fake-SNI/pool-rotate combination survives a type switch only while the
-		// new carrier set has a pool leg and this side is the dialer
-		keep := false
-		if ch.Rev == "1" {
-			keep = Role(name) == "Kharej"
-		} else {
-			keep = Role(name) == "Iran"
-		}
-		if !keep {
-			var o2 []string
-			for _, l := range strings.Split(mustRead(f), "\n") {
-				k := yamlKey(l)
-				if k == "fake-sni" || k == "fake-mode" || k == "fake-ttl" || k == "pool-rotate" || k == "pool-rotate-bytes" {
-					continue
-				}
-				o2 = append(o2, l)
+	// A working fake-SNI/pool-rotate combination survives a type switch only while the new carrier set has a pool
+	// leg, this side is the dialer, and the chosen variant did not specify its own anti-censor config (4.6.5).
+	keepPoolAC := IsPoolList(ch.Carrier) && ((ch.Rev == "1" && Role(name) == "Kharej") || (ch.Rev != "1" && Role(name) == "Iran"))
+	chSetsAC := strings.Contains(ch.Extra, "fake-sni:") || strings.Contains(ch.Extra, "tls-frag:") ||
+		strings.Contains(ch.Extra, "fp:") || strings.Contains(ch.Extra, "ech:")
+	if !keepPoolAC || chSetsAC {
+		var o2 []string
+		for _, l := range strings.Split(mustRead(f), "\n") {
+			k := yamlKey(l)
+			if k == "fake-sni" || k == "fake-mode" || k == "fake-ttl" ||
+				(!keepPoolAC && (k == "pool-rotate" || k == "pool-rotate-bytes")) {
+				continue
 			}
-			_ = writeFile0600(f, strings.Join(o2, "\n"))
+			o2 = append(o2, l)
 		}
+		_ = writeFile0600(f, strings.Join(o2, "\n"))
 	}
 	_ = SetValue(name, "peer", ch.Peer)
 	if ch.Path != "" {
@@ -3573,6 +3669,10 @@ func autoApply(name string, ch atChoice, tuneKeys []string) error {
 		}
 		atKickReverse(atTok, false)
 	}
+	// Clear previously tuned keys BEFORE applying ch.Extra so atTune's newly chosen values are kept (4.6.5).
+	for _, k := range tuneKeys {
+		_ = UnsetValue(name, k)
+	}
 	for _, l := range strings.Split(ch.Extra, "\n") {
 		if l == "" {
 			continue
@@ -3584,9 +3684,6 @@ func autoApply(name string, ch atChoice, tuneKeys []string) error {
 		cp := filepath.Join(P.Conf, name+".ech")
 		_ = SetValue(name, "ech-cache", cp)
 		cdnSeedECHCache(cp, orStr(ch.SNI, Cfg(name, "sni")), csLast.ECH)
-	}
-	for _, k := range tuneKeys {
-		_ = UnsetValue(name, k)
 	}
 	_ = Restart(Unit(name))
 	// AT_QUIET=1 applies without waiting unless AT_VERIFY=1 (auto_retest verifies and rolls back).

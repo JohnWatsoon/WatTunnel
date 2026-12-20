@@ -403,7 +403,7 @@ func (o *fileScepterOps) Create(spec wat.ScepterTunnelSpec) (map[string]any, int
 		}
 		return p, code
 	}
-	if code, p := o.checkCarrier(spec.Carrier); code != wat.CodeOK {
+	if code, p := o.checkCarrierCombo(spec.Carrier, scepterIsReverse(spec.Params)); code != wat.CodeOK {
 		return p, code
 	}
 	if code, p := o.checkCreateParams(spec.Params); code != wat.CodeOK {
@@ -624,6 +624,38 @@ func portItemStr(p portSpec) string {
 		s += "/udp"
 	}
 	return s
+}
+
+// checkCarrierCombo validates carrier names, platform requirements, single-carrier-only bond restrictions
+// (shaped carriers, ptcp, spray), and reverse-mode support before writing files or restarting a unit.
+func (o *fileScepterOps) checkCarrierCombo(carrier string, reverse bool) (int, map[string]any) {
+	if code, p := o.checkCarrier(carrier); code != wat.CodeOK {
+		return code, p
+	}
+	legs := strings.Split(carrier, "+")
+	bases := make([]string, len(legs))
+	for i, leg := range legs {
+		base, _ := wat.LegDirection(leg)
+		bases[i] = base
+	}
+	if bad := shapedBondCarrier(bases); bad != "" {
+		return wat.CodeBadRequest, map[string]any{
+			"carrier": carrier,
+			"why":     bad + " is a single-carrier transport and cannot be bonded",
+		}
+	}
+	if reverse {
+		for _, base := range bases {
+			rb, _ := revLeg(base)
+			if rb != "icmp" && rb != "udp" && !poolCarriers[rb] {
+				return wat.CodeBadRequest, map[string]any{
+					"carrier": carrier,
+					"why":     rb + " does not support reverse mode (use icmp, udp, tcp, tls, ws, wss, h2, h2c or grpc)",
+				}
+			}
+		}
+	}
+	return wat.CodeOK, nil
 }
 
 // checkCarrier: the name must be one the binary itself accepts (validCarrier is the -carrier table, so a
@@ -987,16 +1019,25 @@ func scepterToken(spec wat.ScepterTunnelSpec, ports []portSpec) string {
 	return "wat1:" + base64.StdEncoding.EncodeToString([]byte(strings.Join(f, "|")))
 }
 
-// scepterAllowStr is the token's field 7: the allowlist, i.e. the TARGET ports, comma list, deduplicated.
+// scepterAllowStr is the token's field 7: the allowlist, i.e. the TARGET ports (with /udp for UDP), comma list, deduplicated.
 func scepterAllowStr(ports []portSpec) string {
+	type key struct {
+		target int
+		udp    bool
+	}
 	var out []string
-	seen := map[int]bool{}
+	seen := map[key]bool{}
 	for _, p := range ports {
-		if seen[p.Target] {
+		k := key{target: p.Target, udp: p.UDP}
+		if seen[k] {
 			continue
 		}
-		seen[p.Target] = true
-		out = append(out, strconv.Itoa(p.Target))
+		seen[k] = true
+		s := strconv.Itoa(p.Target)
+		if p.UDP {
+			s += "/udp"
+		}
+		out = append(out, s)
 	}
 	return strings.Join(out, ",")
 }
@@ -1079,6 +1120,11 @@ func (o *fileScepterOps) applyEdit(name string, patch wat.ScepterPatch, linkVeri
 	}
 	carrier, _ := cfg.get("carrier")
 	rev, _ := cfg.get("reverse")
+	if carrier != "" {
+		if code, p := o.checkCarrierCombo(carrier, rev == "true" || rev == "1"); code != wat.CodeOK {
+			return p, code
+		}
+	}
 	metrics, _ := cfg.get("metrics")
 	listen := func(k string) string { v, _ := cfg.get(k); return v }
 	binds := scepterBinds(carrier, rev == "true" || rev == "1", listen, metrics)

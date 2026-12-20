@@ -331,3 +331,19 @@ func TestViaOfExceptAvoidsTargetTunnel(t *testing.T) {
 		t.Fatalf("link channel via = %q, want link-kh", via)
 	}
 }
+
+type l2tpv3BE struct{ fakeBE }
+
+func (l2tpv3BE) Tunnels() []Tunnel {
+	return []Tunnel{{Name: "l2", Role: "Iran", Carrier: "l2tpv3", Active: true, Paired: true}}
+}
+
+func TestPanelRejectsAddRevOnShapedCarrier(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	s.be = l2tpv3BE{}
+	ck := signIn(t, s, "")
+	w := do(s, "POST", api+"tunnels/l2/tool", `{"op":"addrev","carrier":"tls"}`, xr, ck)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "l2tpv3") {
+		t.Fatalf("addrev on l2tpv3 = %d %s, want 400 mentioning l2tpv3", w.Code, w.Body)
+	}
+}

@@ -298,6 +298,7 @@ func (b *BondIO) OnSpurious(path int)        { b.ps.onSpurious(path) }
 // PathClamp reports the Hornet-MTU sender-side datagram clamp of path (3.3.9): hornetClampPayload while the
 // detector's clamp holds, else 0. Session.build takes min(limit, clamp) when sizing packets.
 func (b *BondIO) PathClamp(path int) int { return b.ps.clampOf(path) }
+func (b *BondIO) PathLive(path int) bool { return b.ps.isPathUsable(path) }
 func (b *BondIO) BulkHeld() bool         { return b.ps.isBulkHeld() }
 
 // Backlogged updates the per-path full mask and holds the session when no live path has room (3.3.8).
@@ -666,7 +667,13 @@ func (m *multiSubIO) PacerMode() (bool, bool, bool, bool)      { return m.ps.pac
 func (m *multiSubIO) OnLossSized(path, size int) { m.ps.onLossSized(path, size) }
 func (m *multiSubIO) OnSpurious(path int)        { m.ps.onSpurious(path) }
 func (m *multiSubIO) PathClamp(path int) int     { return m.ps.clampOf(path) }
-func (m *multiSubIO) BulkHeld() bool             { return m.ps.isBulkHeld() }
+func (m *multiSubIO) PathLive(path int) bool {
+	m.mu.Lock()
+	hasDst := path >= 0 && path < len(m.slots) && m.slots[path].dst != nil
+	m.mu.Unlock()
+	return hasDst && m.ps.isPathUsable(path)
+}
+func (m *multiSubIO) BulkHeld() bool { return m.ps.isBulkHeld() }
 
 // Backlogged overrides subIO.Backlogged (srv.raw is MultiRaw, not RawBacklogger) so per-carrier pool backpressure
 // works on bonded servers and un-narrowed Auto Kharej listeners (3.3.8).

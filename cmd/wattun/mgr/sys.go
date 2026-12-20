@@ -509,40 +509,70 @@ func hasHTTPLeg(list string) bool {
 	return false
 }
 
-type execProc struct{ c *exec.Cmd }
+type execProc struct {
+	c    *exec.Cmd
+	done chan struct{}
+	logf *os.File
+}
 
-func (p execProc) Kill() error {
-	if p.c.Process == nil {
+func (p *execProc) Exited() bool {
+	if p == nil || p.done == nil {
+		return false
+	}
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *execProc) Kill() error {
+	if p == nil || p.c == nil || p.c.Process == nil {
+		return nil
+	}
+	if p.Exited() {
 		return nil
 	}
 	// SIGTERM first: the engine then closes its carrier and removes what it set up (a ptcp probe's
 	// wattun-ptcp iptables rule stayed behind after a plain SIGKILL, doctor report 2026-12-05).
-	done := make(chan struct{})
-	go func() { _, _ = p.c.Process.Wait(); close(done) }()
 	if p.c.Process.Signal(syscall.SIGTERM) == nil {
 		select {
-		case <-done:
+		case <-p.done:
 			return nil
 		case <-time.After(3 * time.Second):
 		}
 	}
 	err := p.c.Process.Kill()
-	<-done
+	<-p.done
 	return err
 }
 
 // spawnClient starts a throw-away probe client of the installed binary.
 func spawnClient(args []string, logFile string) (clientProc, error) {
 	c := exec.Command(P.Bin, args...)
+	var f *os.File
 	if logFile != "" {
-		if f, err := os.Create(logFile); err == nil {
+		if lf, err := os.Create(logFile); err == nil {
+			f = lf
 			c.Stdout, c.Stderr = f, f
 		}
 	}
 	if err := c.Start(); err != nil {
+		if f != nil {
+			_ = f.Close()
+		}
 		return nil, err
 	}
-	return execProc{c}, nil
+	done := make(chan struct{})
+	go func() {
+		_ = c.Wait()
+		if f != nil {
+			_ = f.Close()
+		}
+		close(done)
+	}()
+	return &execProc{c: c, done: done, logf: f}, nil
 }
 
 // speedtestLive runs one direction of the built-in speed test on a probe client.

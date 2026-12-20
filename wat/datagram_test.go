@@ -1,9 +1,11 @@
 package wat
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"io"
+	"net"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -253,5 +255,85 @@ func TestDgramFragmented(t *testing.T) {
 	}
 	if cli.Stats().DgramFragmented != 1 || cli.Stats().DgramReassembled != 1 || srv.Stats().DgramReassembled != 1 {
 		t.Fatalf("fragment counters: cli %+v srv %+v", cli.Stats(), srv.Stats())
+	}
+}
+
+// 4.6.5: on an Auto-Kharej multiSubIO where a high-MTU carrier (tcp, 16 KB) is configured but inactive/muted
+// and traffic rides a smaller carrier (udp 1400 B or icmp 640 B), a 1420 B WireGuard-sized UDP datagram must
+// fragment cleanly (both via dgramMTU at queue time and via on-the-fly refragDgram in takeDgrams) instead of
+// head-of-line stalling forever because anyPathFits saw the unused tcp slot.
+func TestDgramAutoKharejDeadLargePathNoStall(t *testing.T) {
+	udpRaw := &mockRawWithProfile{prof: Profile{MTU: 1400, MaxMTU: 1400}}
+	tcpRaw := &mockRawWithProfile{prof: Profile{Reliable: true, MTU: 4096, MaxMTU: 16384}}
+	icmpRaw := &mockRawWithProfile{prof: Profile{}}
+	mr := NewMultiRaw([]string{"icmp", "udp", "tcp"}, []RawIO{icmpRaw, udpRaw, tcpRaw})
+	defer mr.Close()
+	base := &subIO{srv: &Server{raw: mr, sessions: map[uint64]*srvSess{}}, done: make(chan struct{})}
+	sub := newMultiSubIO(base, mr, PathTimings{}, 2) // admitted on tcp -> s.maxPlain = 16348
+	s, err := NewSession(Config{Key: []byte("dgram-auto-465-test-key"), Direct: true}, sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// Only udp has a peer slot (tcp is unused, icmp is unused).
+	sub.SetPeer(&TaggedAddr{Idx: 1, Addr: &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 51820}})
+	if sub.PathLive(2) || !sub.PathLive(1) {
+		t.Fatalf("PathLive: udp=%v tcp=%v, want true/false", sub.PathLive(1), sub.PathLive(2))
+	}
+
+	// 1. SendDatagram on an active udp leg fragments immediately using dgramMTU() (<= 1400 - overhead).
+	wgPkt := bytes.Repeat([]byte("W"), 1420)
+	if !s.SendDatagram(7, 51820, wgPkt) {
+		t.Fatal("SendDatagram rejected 1420 B payload")
+	}
+	s.mu.Lock()
+	s.cc.tokens = 1 << 20
+	if len(s.dq) < 2 {
+		s.mu.Unlock()
+		t.Fatalf("expected 1420 B datagram to fragment for active udp leg, got %d frame(s)", len(s.dq))
+	}
+	for len(s.dq) > 0 {
+		pkt, ok := s.build(time.Now())
+		if !ok {
+			s.mu.Unlock()
+			t.Fatal("build stalled on queued udp datagram fragment")
+		}
+		if len(pkt.p)+tagLen > 1400 {
+			s.mu.Unlock()
+			t.Fatalf("sealed packet %d B exceeded udp MTU 1400", len(pkt.p)+tagLen)
+		}
+	}
+	s.mu.Unlock()
+
+	// 2. Unfragmented frDgram queued when tcp was live, then tcp muted leaving only icmp (640 B):
+	// takeDgrams must re-fragment on the fly instead of stalling or dropping.
+	sub.SetPeer(&TaggedAddr{Idx: 0, Addr: &net.IPAddr{IP: net.ParseIP("127.0.0.1")}})
+	sub.ToggleMute(1) // mute udp -> only icmp (640 B) is live
+	s.mu.Lock()
+	raw := append([]byte{frDgram}, appendUv(nil, 9)...)
+	raw = appendUv(raw, 51820)
+	raw = appendUv(raw, uint64(len(wgPkt)))
+	raw = append(raw, wgPkt...)
+	s.dq = [][]byte{raw}
+	s.dqBytes = len(raw)
+	s.cc.tokens = 1 << 20
+	fragsEmitted := 0
+	for len(s.dq) > 0 {
+		pkt, ok := s.build(time.Now())
+		if !ok {
+			s.mu.Unlock()
+			t.Fatal("build stalled instead of re-fragmenting unfragmented datagram for icmp")
+		}
+		if len(pkt.p)+tagLen > MaxPayload {
+			s.mu.Unlock()
+			t.Fatalf("re-fragmented icmp packet %d B exceeded MaxPayload %d", len(pkt.p)+tagLen, MaxPayload)
+		}
+		fragsEmitted++
+	}
+	dropped := s.stats.DgramDropSize
+	s.mu.Unlock()
+	if fragsEmitted < 3 || dropped != 0 {
+		t.Fatalf("re-fragmented emissions=%d dropped=%d, want >=3 and 0 drops", fragsEmitted, dropped)
 	}
 }

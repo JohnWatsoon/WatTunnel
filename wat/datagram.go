@@ -73,11 +73,12 @@ func (s *Session) SendDatagram(flow uint64, port int, p []byte) bool {
 		s.mu.Unlock()
 		return false
 	}
+	mtu := s.dgramMTU()
 	var frames [][]byte
-	if len(f) <= s.maxPlain {
+	if len(f) <= mtu {
 		frames = [][]byte{f}
 	} else {
-		piece := s.maxPlain - fragHdrMax
+		piece := mtu - fragHdrMax
 		cnt := (len(p) + piece - 1) / piece
 		if piece <= 0 || cnt > dgramFragMax {
 			s.stats.DgramDropSize++
@@ -130,20 +131,39 @@ func (s *Session) Done() <-chan struct{} { return s.stop }
 
 // takeDgrams appends queued frames to dst while they fit in room. With shared set (streams also want this packet)
 // the first datagram may use all of room but further ones only the first half, so streams keep progressing.
-// pathMTU is the full plaintext budget of an empty packet on the chosen path: if a queued frame exceeds even an empty
-// packet AND no live path fits it (e.g. -mtu-adapt clamped every leg below a queued WireGuard datagram), drop it
-// rather than head-of-line stalling the entire datagram queue (4.6.4).
+// pathMTU is the full plaintext budget of an empty packet on the chosen path: if a queued unfragmented datagram
+// exceeds pathMTU (e.g. a smaller leg activated or -mtu-adapt clamped the leg after SendDatagram queued it),
+// re-fragment it on the fly so it still delivers instead of stalling or dropping (4.6.5); if it cannot be
+// fragmented (already a fragment or exceeds MaxDatagram) and no live usable path fits it, drop it rather than
+// head-of-line stalling the entire datagram queue (4.6.4).
 func (s *Session) takeDgrams(dst []byte, room, pathMTU int, shared bool) []byte {
 	limit := room
 	for len(s.dq) > 0 {
 		f := s.dq[0]
 		if len(dst)+len(f) > limit {
-			if len(dst) == 0 && room == pathMTU && len(f) > pathMTU && !s.anyPathFits(len(f)+overhead) {
-				s.dq[0] = nil
-				s.dq = s.dq[1:]
-				s.dqBytes -= len(f)
-				s.stats.DgramDropSize++
-				continue
+			if len(dst) == 0 && room == pathMTU && len(f) > pathMTU {
+				if frags := refragDgram(f, pathMTU, s.fragID); len(frags) > 0 {
+					s.fragID++
+					s.stats.DgramFragmented++
+					newBytes := 0
+					for _, g := range frags {
+						newBytes += len(g)
+					}
+					rest := s.dq[1:]
+					dq := make([][]byte, 0, len(frags)+len(rest))
+					dq = append(dq, frags...)
+					dq = append(dq, rest...)
+					s.dq = dq
+					s.dqBytes += newBytes - len(f)
+					continue
+				}
+				if !s.anyPathFits(len(f) + overhead) {
+					s.dq[0] = nil
+					s.dq = s.dq[1:]
+					s.dqBytes -= len(f)
+					s.stats.DgramDropSize++
+					continue
+				}
 			}
 			break
 		}
@@ -165,32 +185,107 @@ func (s *Session) takeDgrams(dst []byte, room, pathMTU int, shared bool) []byte 
 	return dst
 }
 
-// anyPathFits reports whether any configured bond leg can carry a wireSize-byte sealed packet without exceeding its
-// current effective MTU (including any active Hornet-MTU clamp). Single-carrier sessions compare against maxPlain.
+// refragDgram splits an unfragmented frDgram frame into frDgramFrag pieces sized for pathMTU. Returns nil if f is
+// not a well-formed frDgram frame or would require more than dgramFragMax pieces.
+func refragDgram(f []byte, pathMTU int, id uint64) [][]byte {
+	if len(f) < 2 || f[0] != frDgram {
+		return nil
+	}
+	r := reader{b: f[1:]}
+	flow := r.uv()
+	port := r.uv()
+	plen := r.uv()
+	if r.err != nil || uint64(len(r.b)) != plen {
+		return nil
+	}
+	data := r.b
+	piece := pathMTU - fragHdrMax
+	if piece <= 0 {
+		return nil
+	}
+	cnt := (len(data) + piece - 1) / piece
+	if cnt < 2 || cnt > dgramFragMax {
+		return nil
+	}
+	frames := make([][]byte, 0, cnt)
+	for i := 0; i < cnt; i++ {
+		d := data[i*piece : min(len(data), (i+1)*piece)]
+		g := make([]byte, 0, len(d)+fragHdrMax)
+		g = append(g, frDgramFrag)
+		g = appendUv(g, flow)
+		g = appendUv(g, port)
+		g = appendUv(g, id)
+		g = appendUv(g, uint64(i))
+		g = appendUv(g, uint64(cnt))
+		g = appendUv(g, uint64(len(d)))
+		frames = append(frames, append(g, d...))
+	}
+	return frames
+}
+
+// pathWireMTU returns the maximum sealed packet size path i can carry, respecting NoDirect and any Hornet clamp.
+func (s *Session) pathWireMTU(i int) int {
+	prof := s.chooser.PathProfile(i)
+	lim := prof.MaxMTU
+	if lim <= 0 {
+		lim = prof.MTU
+	}
+	if lim <= 0 {
+		lim = MaxPayload
+	}
+	if prof.NoDirect && prof.MTU > 0 && prof.MTU < lim {
+		lim = prof.MTU
+	}
+	if cl, ok := s.chooser.(PathClamp); ok {
+		if c := cl.PathClamp(i); c > 0 && c < lim {
+			lim = c
+		}
+	}
+	return lim
+}
+
+// dgramMTU returns the plaintext budget SendDatagram should fragment to: on a multipath/Auto-Kharej session, the
+// minimum effective plaintext MTU across currently live, usable paths so newly queued datagrams fit every active
+// carrier (avoiding head-of-line stalls when udp/icmp run alongside dead or unused tcp/tls paths).
+func (s *Session) dgramMTU() int {
+	if s.chooser == nil {
+		return s.maxPlain
+	}
+	pl, hasLive := s.chooser.(PathLiveness)
+	n := s.chooser.NumPaths()
+	best := 0
+	for i := 0; i < n; i++ {
+		if hasLive && !pl.PathLive(i) {
+			continue
+		}
+		plain := s.pathWireMTU(i) - overhead
+		if plain <= fragHdrMax {
+			continue
+		}
+		if best == 0 || plain < best {
+			best = plain
+		}
+	}
+	if best > 0 && best < s.maxPlain {
+		return best
+	}
+	return s.maxPlain
+}
+
+// anyPathFits reports whether any currently live, usable bond leg can carry a wireSize-byte sealed packet without
+// exceeding its effective MTU (including any active Hornet-MTU clamp). Checking live paths only prevents dead or
+// unused Auto-Kharej tcp/tls slots from head-of-line stalling udp/icmp datagrams (4.6.5).
 func (s *Session) anyPathFits(wireSize int) bool {
 	if s.chooser == nil {
 		return wireSize <= s.maxPlain+overhead
 	}
-	cl, hasClamp := s.chooser.(PathClamp)
+	pl, hasLive := s.chooser.(PathLiveness)
 	n := s.chooser.NumPaths()
 	for i := 0; i < n; i++ {
-		prof := s.chooser.PathProfile(i)
-		lim := prof.MaxMTU
-		if lim <= 0 {
-			lim = prof.MTU
+		if hasLive && !pl.PathLive(i) {
+			continue
 		}
-		if lim <= 0 {
-			lim = MaxPayload
-		}
-		if prof.NoDirect && prof.MTU > 0 && prof.MTU < lim {
-			lim = prof.MTU
-		}
-		if hasClamp {
-			if c := cl.PathClamp(i); c > 0 && c < lim {
-				lim = c
-			}
-		}
-		if wireSize <= lim {
+		if wireSize <= s.pathWireMTU(i) {
 			return true
 		}
 	}

@@ -748,13 +748,13 @@ func (s *Session) kexPending() bool {
 
 // appendKex adds this side's frKex frame (and frCipher when advertising/confirming hardware AES-128-GCM) as the LAST
 // frames of the packet. cipherAdded reports whether frCipher was appended so build defers frEndpoint to the next packet.
-func (s *Session) appendKex(p []byte, now time.Time) ([]byte, bool) {
+func (s *Session) appendKex(p []byte, now time.Time, maxLen int) ([]byte, bool) {
 	wantCipher := (!s.cfg.Server && hwAES) || (s.cfg.Server && s.kexCipher == cipherAES128GCM)
 	need := 1 + len(s.kexPub)
 	if wantCipher {
 		need += 2
 	}
-	if !s.kexPending() || len(p)+need > s.maxPlain {
+	if !s.kexPending() || len(p)+need > maxLen {
 		return p, false
 	}
 	if !s.cfg.Server {
@@ -1429,8 +1429,9 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 		s.pingGap = s.nextPingGap()
 		sp.ctrl = append(sp.ctrl, pingFrame)
 	}
+	pathMTU := s.maxPlain
+	dgramFrag := false
 	if canData {
-		pathMTU := s.maxPlain
 		if nc, ok := s.chooser.(PathNextChooser); ok {
 			np := nc.NextPath(false)
 			prof := s.chooser.PathProfile(np)
@@ -1469,6 +1470,15 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 		dbuf := s.dbuf[:0]
 		if len(s.dq) > 0 && pathMTU > len(p) {
 			dbuf = s.takeDgrams(dbuf, pathMTU-len(p), pathMTU, s.hasStreamWork())
+			// If NextPath(false) picked a leg too small for an already-fragmented datagram while another live
+			// leg fits it, ask the chooser for a fitting interactive path so the queue cannot stall on NextPath.
+			if len(dbuf) == 0 && len(s.dq) > 0 && len(p) == 0 && s.chooser != nil {
+				fitPath := s.chooser.ChoosePath(len(s.dq[0])+overhead, true)
+				if fitMTU := s.pathWireMTU(fitPath) - overhead; fitMTU > pathMTU {
+					pathMTU = fitMTU
+					dbuf = s.takeDgrams(dbuf, pathMTU, pathMTU, s.hasStreamWork())
+				}
+			}
 			s.dbuf = dbuf[:0]
 		}
 		room := pathMTU - len(dbuf)
@@ -1500,6 +1510,7 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 			}
 		}
 		if len(dbuf) > 0 {
+			dgramFrag = dbuf[0] == frDgramFrag
 			p = append(p, dbuf...)
 			sp.dgram = true
 		}
@@ -1543,7 +1554,10 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 	if s.pin && pinned && !sp.rtx && !prioSeen { // interactive data takes the least queued connection, not a bulk one's
 		lane = PinLaneBase + pinSlot
 	}
-	p, capped := s.appendKex(p, now)
+	var capped bool
+	if !dgramFrag {
+		p, capped = s.appendKex(p, now, pathMTU)
+	}
 	if len(p) > 0 && s.repair != nil {
 		n := len(p)
 		p = s.repairCapDue(p, now)

@@ -564,6 +564,13 @@ var tunnelTools = map[string]struct{ title, cmd string }{
 // revLegs: the carriers a reverse bond leg can use (engine 4.1.2 -rev legs).
 var revLegs = map[string]bool{"tcp": true, "tls": true, "ws": true, "wss": true, "h2": true, "h2c": true, "grpc": true}
 
+// bondableCarriers: single carriers that can join a bond or take a -rev leg (matches mgr.CanBond: excludes all shaped
+// carriers, ptcp and spray).
+var bondableCarriers = map[string]bool{
+	"icmp": true, "udp": true, "tcp": true, "tls": true, "ws": true, "wss": true,
+	"h2": true, "h2c": true, "grpc": true, "gre": true, "ipip": true,
+}
+
 func (s *Server) apiTunnelTool(c *call) {
 	var in struct{ Op, Carrier string }
 	_ = c.json(&in)
@@ -573,6 +580,22 @@ func (s *Server) apiTunnelTool(c *call) {
 		if !ok || t.Role != "Iran" || !revLegs[base] {
 			c.fail(http.StatusBadRequest, "A reverse leg is added on an entry tunnel and uses tcp, tls, ws, wss, h2, h2c or grpc.")
 			return
+		}
+		if in.Op == "addrev" {
+			if t.Reverse {
+				c.fail(http.StatusBadRequest, t.Name+" is already a reverse tunnel.")
+				return
+			}
+			for _, l := range strings.Split(t.Carrier, "+") {
+				lb := strings.TrimSuffix(l, "-rev")
+				if i := strings.LastIndexByte(lb, ':'); i > 0 {
+					lb = lb[:i]
+				}
+				if lb != "" && !bondableCarriers[lb] {
+					c.fail(http.StatusBadRequest, t.Name+" uses "+lb+", which is a direct single-carrier transport and cannot take a reverse leg.")
+					return
+				}
+			}
 		}
 		cmd, title := "bond-add-rev", "Add the reverse leg "+base+"-rev to "
 		if in.Op == "delrev" {

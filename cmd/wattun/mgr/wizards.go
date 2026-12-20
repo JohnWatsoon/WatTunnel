@@ -961,10 +961,15 @@ func wizardIranBuild(tok string, t Token, name string) bool {
 			Hint("Reverse: the exit server sends pings, the entry server replies")
 		}
 	}
-	// CDN carrier + domain: automatic edge / TLS tuning (wattun >= 2.2.0), silent otherwise
-	cdnV, cdnTuned := cdnWizardTune(t)
-	if cdnTuned {
-		t.Peer, t.SNI = cdnV.Peer, cdnV.SNI
+	// CDN carrier + domain: automatic edge / TLS tuning (wattun >= 2.2.0) for fixed tokens only;
+	// an auto token already scanned and chose its variant (including fp/ech/tls-frag in autoExtra).
+	var cdnV variant
+	var cdnTuned bool
+	if autoTok == "" {
+		cdnV, cdnTuned = cdnWizardTune(t)
+		if cdnTuned {
+			t.Peer, t.SNI = cdnV.Peer, cdnV.SNI
+		}
 	}
 
 	// reverse carrier ports: a single rpool leg dials the token peer's port; a

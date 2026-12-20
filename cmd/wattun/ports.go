@@ -403,6 +403,7 @@ type portWriter struct {
 	p   *portStat
 	dst io.Writer
 	up  bool
+	seq *atomic.Uint64 // optional per-direction progress counter for half-close zombie detection
 }
 
 func (pw *portWriter) Write(buf []byte) (int, error) {
@@ -430,14 +431,21 @@ func (pw *portWriter) Write(buf []byte) (int, error) {
 	}
 	w, err := pw.dst.Write(buf)
 	pw.p.add(pw.up, w)
+	if w > 0 && pw.seq != nil {
+		pw.seq.Add(1)
+	}
 	return w, err
 }
 
 func (p *portStat) copy(dst io.Writer, src io.Reader, up bool) (int64, error) {
+	return p.copySeq(dst, src, up, nil)
+}
+
+func (p *portStat) copySeq(dst io.Writer, src io.Reader, up bool, seq *atomic.Uint64) (int64, error) {
 	// Fast path for *wat.Stream (implements io.WriterTo): writes directly from its pooled receive chunks with zero
 	// intermediate copy and holds no copy buffer while blocked waiting for data.
 	if wt, ok := src.(io.WriterTo); ok {
-		pw := portWriter{p: p, dst: dst, up: up}
+		pw := portWriter{p: p, dst: dst, up: up, seq: seq}
 		return wt.WriteTo(&pw)
 	}
 	buf := getCopyBuf(copyBufMin)
@@ -468,6 +476,9 @@ func (p *portStat) copy(dst io.Writer, src io.Reader, up bool) (int64, error) {
 			}
 			w, werr := dst.Write(buf[:n])
 			p.add(up, w)
+			if w > 0 && seq != nil {
+				seq.Add(1)
+			}
 			total += int64(w)
 			if werr != nil {
 				return total, werr

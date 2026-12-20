@@ -447,3 +447,38 @@ func TestCfgWatcherHotReloadMaxMB(t *testing.T) {
 		t.Fatalf("onMaxMB calls = %v, want [2.5 0]", got)
 	}
 }
+
+func TestParsePortItemBothAndCaseInsensitive(t *testing.T) {
+	c, err := parseConfig("ports:\n  - 9990/both\n  - 8443:443/BOTH\n  - 51820/UDP\n  - 1000-1001/tcp+udp\n", nil)
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	want := []portSpec{
+		{9990, 9990, false}, {9990, 9990, true},
+		{8443, 443, false}, {8443, 443, true},
+		{51820, 51820, true},
+		{1000, 1000, false}, {1000, 1000, true},
+		{1001, 1001, false}, {1001, 1001, true},
+	}
+	if len(c.Ports) != len(want) {
+		t.Fatalf("got %+v, want %+v", c.Ports, want)
+	}
+	for i, w := range want {
+		if c.Ports[i] != w {
+			t.Fatalf("port[%d] = %+v, want %+v", i, c.Ports[i], w)
+		}
+	}
+	tcp, udp, err := parseAllowList("443/TCP, 51820/UDP, 9990/both")
+	if err != nil {
+		t.Fatalf("parseAllowList: %v", err)
+	}
+	if !tcp[443] || !tcp[9990] || tcp[51820] || !udp[51820] || !udp[9990] || udp[443] {
+		t.Fatalf("allowList tcp=%v udp=%v", tcp, udp)
+	}
+	if pm := parsePorts("443,51820/UDP,9990/both"); !pm[443] || !pm[9990] || pm[51820] {
+		t.Fatalf("parsePorts = %v", pm)
+	}
+	if um := parseUDPPorts("443,51820/UDP,9990/both"); !um[51820] || !um[9990] || um[443] {
+		t.Fatalf("parseUDPPorts = %v", um)
+	}
+}
