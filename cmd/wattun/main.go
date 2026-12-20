@@ -2353,6 +2353,11 @@ func bridge(c net.Conn, st *wat.Stream, tag string, ps *portStat, server bool) {
 		st.Reset()
 	}
 	if hc := bridgeHalfClose; hc > 0 && downErr == nil {
+		select {
+		case <-done:
+			goto bridged
+		default:
+		}
 		lastUp := upSeq.Load()
 		tm := time.NewTimer(hc)
 		for {

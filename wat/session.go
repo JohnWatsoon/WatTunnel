@@ -196,18 +196,20 @@ type Stats struct {
 }
 
 type sentPkt struct {
-	pn     uint64
-	at     time.Time
-	size   int
-	frames []frameRef
-	ctrl   [][]byte
-	dgram  bool // carries datagrams: tracked for pacing/inflight only, never retransmitted
-	lane   int  // path it was sent on (the ICMP lane, or the bond path)
-	done   bool // acked or declared lost
-	lost   bool // declared lost (bond: a late ack still proves the path alive)
-	gaps   int  // consecutive ACKs that named a larger pn while this one was unacked (fast retransmit, 3.4.3); dies with done
-	rtx    bool // carries resent stream data (a pinned pool sends it on any connection, not the stream's own)
-	prio   bool // interactive-only stream data (young streams/handshakes/pings): uses prioPTO on reliable pools (4.6.4)
+	pn       uint64
+	at       time.Time
+	size     int
+	frames   []frameRef
+	ctrl     [][]byte
+	frameBuf [2]frameRef // inline backing for 1-2 stream frames/pkt (eliminates per-packet heap allocs)
+	ctrlBuf  [2][]byte   // inline backing for 1-2 control frames/pkt
+	dgram    bool        // carries datagrams: tracked for pacing/inflight only, never retransmitted
+	lane     int         // path it was sent on (the ICMP lane, or the bond path)
+	done     bool        // acked or declared lost
+	lost     bool        // declared lost (bond: a late ack still proves the path alive)
+	gaps     int         // consecutive ACKs that named a larger pn while this one was unacked (fast retransmit, 3.4.3); dies with done
+	rtx      bool        // carries resent stream data (a pinned pool sends it on any connection, not the stream's own)
+	prio     bool        // interactive-only stream data (young streams/handshakes/pings): uses prioPTO on reliable pools (4.6.4)
 }
 
 type outPkt struct {
@@ -282,7 +284,9 @@ type Session struct {
 	streams       map[uint64]*Stream
 	lastRxSID     uint64 // 1-entry cache for onStream (cleared on delete/reset)
 	lastRxSt      *Stream
-	tomb          map[uint64]time.Time
+	lastAckSID    uint64 // 1-entry cache for ackOne (cleared on delete/reset)
+	lastAckSt     *Stream
+	tomb          map[uint64]int64 // monoNS when stream died (0 GC pointers)
 	lastTombPrune time.Time
 	nextSID       uint64
 	acceptQ       []*Stream
@@ -455,7 +459,7 @@ func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 	s := &Session{
 		cfg: cfg, sid: cfg.SID, io: pio, aead: aead, pskAead: aead, stop: make(chan struct{}),
 		kexGrace: kexGrace, kexGiveUp: kexGiveUp, probeAfter: kexProbeAfter, probeFor: kexProbeFor,
-		laneSeen: map[int]time.Time{}, streams: map[uint64]*Stream{}, tomb: map[uint64]time.Time{},
+		laneSeen: map[int]time.Time{}, streams: map[uint64]*Stream{}, tomb: map[uint64]int64{},
 		nextSID: 1, now: time.Now(), wake: make(chan struct{}, 1),
 		cc:          newCC(cfg.InitBps, cfg.MinBps, cfg.MaxBps, cfg.Slack),
 		maxPlain:    cfg.MaxPayload - overhead,
@@ -579,6 +583,9 @@ func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 			return nil, err
 		}
 		s.kexPriv, s.kexPub, s.kexStart = priv, pub, s.now
+	} else {
+		// No key exchange: publish steady-state PSK key immediately so handleBatch runs from packet 1.
+		s.rxKeys.Store(&[2]cipher.AEAD{s.aead, nil})
 	}
 	go s.recvLoop()
 	go s.pump()
@@ -746,6 +753,22 @@ func (s *Session) kexPending() bool {
 	return s.kexPriv != nil && !s.kexDone
 }
 
+// kexReserve reports how many trailing bytes build() should leave open for appendKex on this packet so
+// saturated bulk streams never starve the initial X25519 / AES-128-GCM handshake.
+func (s *Session) kexReserve(now time.Time) int {
+	if !s.kexPending() {
+		return 0
+	}
+	if !s.cfg.Server && !s.kexSentAt.IsZero() && now.Sub(s.kexSentAt) < time.Second {
+		return 0
+	}
+	need := 1 + len(s.kexPub)
+	if (!s.cfg.Server && hwAES) || (s.cfg.Server && s.kexCipher == cipherAES128GCM) {
+		need += 2
+	}
+	return need
+}
+
 // appendKex adds this side's frKex frame (and frCipher when advertising/confirming hardware AES-128-GCM) as the LAST
 // frames of the packet. cipherAdded reports whether frCipher was appended so build defers frEndpoint to the next packet.
 func (s *Session) appendKex(p []byte, now time.Time, maxLen int) ([]byte, bool) {
@@ -835,6 +858,7 @@ func (s *Session) Close() {
 		reasmHeld.Add(-int64(b.bytes))
 	}
 	s.reasm = nil
+	s.dropDgrams()
 	s.acceptC.Broadcast()
 	s.mu.Unlock()
 	s.io.Close()
@@ -1482,6 +1506,9 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 			s.dbuf = dbuf[:0]
 		}
 		room := pathMTU - len(dbuf)
+		if kexNeed := s.kexReserve(now); kexNeed > 0 && room-kexNeed > 64 {
+			room -= kexNeed
+		}
 		for room-len(p) > 40 {
 			st := s.pick()
 			if st == nil {
@@ -2002,13 +2029,15 @@ func (s *Session) timers(now time.Time) {
 	}
 	if len(s.tomb) > 0 && now.Sub(s.lastTombPrune) >= 5*time.Second {
 		s.lastTombPrune = now
+		nowNS := monoNS(now)
+		const tombKeepNS = int64(2 * time.Minute)
 		for id, t := range s.tomb {
-			if now.Sub(t) > 2*time.Minute {
+			if nowNS-t > tombKeepNS {
 				delete(s.tomb, id)
 			}
 		}
 		if len(s.tomb) == 0 {
-			s.tomb = map[uint64]time.Time{} // release map buckets after heavy stream churn
+			s.tomb = map[uint64]int64{} // release map buckets after heavy stream churn
 		}
 	}
 	// Reclaim cached per-session buffers when quiet so idle sessions sit near zero RAM (4.6.5).
@@ -2029,6 +2058,9 @@ func (s *Session) timers(now time.Time) {
 		}
 		if cap(s.rxSince) > 256 && len(s.rxSince) == 0 {
 			s.rxSince = nil
+		}
+		if len(s.dq) == 0 && cap(s.dq) > 0 {
+			s.dq = nil
 		}
 	}
 	if len(s.reasm) > 0 && now.Sub(s.lastReasmPrune) >= fragKeep {
@@ -2119,6 +2151,8 @@ func (s *Session) resetAll(err error) {
 	s.prio, s.ctrl = streamQ{}, nil
 	s.bulk.reset()
 	s.sent, s.sentHead, s.inflight = nil, 0, 0
+	s.lastRxSt, s.lastAckSt = nil, nil
+	s.dropDgrams()
 }
 
 func (s *Session) lose(sp *sentPkt) {
@@ -2202,6 +2236,12 @@ type batchReceiver interface {
 	recvBatch(dst []rxItem) (int, error)
 }
 
+// batchReleaser lets Session.recvLoop return refcounted receive slabs immediately after a batch is handled,
+// so idle sessions pin zero 64 KB slabs between bursts.
+type batchReleaser interface {
+	releaseBatch()
+}
+
 type decPkt struct {
 	pn         uint64
 	lane       int
@@ -2215,6 +2255,7 @@ type decPkt struct {
 func (s *Session) recvLoop() {
 	var bo recvBackoff
 	if br, ok := s.io.(batchReceiver); ok {
+		rel, _ := s.io.(batchReleaser)
 		var rawBatch [16]rxItem
 		var decBatch [16]decPkt
 		var lastBatchAt time.Time
@@ -2235,18 +2276,21 @@ func (s *Session) recvLoop() {
 				it := rawBatch[0]
 				s.handlePacket(it.p, it.lane, it.src, it.masked)
 				if cap(s.openBatchBuf) > 0 {
-					if singleStreak++; singleStreak >= 1024 {
+					if singleStreak++; singleStreak >= 64 {
 						singleStreak = 0
-						if time.Since(lastBatchAt) > 10*time.Second {
+						if time.Since(lastBatchAt) > 2*time.Second {
 							s.openBatchBuf = nil
 						}
 					}
 				}
-				continue
+			} else {
+				singleStreak = 0
+				lastBatchAt = time.Now()
+				s.handleBatch(rawBatch[:n], decBatch[:0])
 			}
-			singleStreak = 0
-			lastBatchAt = time.Now()
-			s.handleBatch(rawBatch[:n], decBatch[:0])
+			if rel != nil {
+				rel.releaseBatch()
+			}
 		}
 	}
 	mr, hasMasked := s.io.(maskedReceiver)
@@ -2487,6 +2531,7 @@ func (s *Session) applyDecryptedLocked(pn uint64, lane int, src net.Addr, rawLen
 	if s.repair != nil {
 		s.repairKeep(pn, plain)
 	}
+	firstContact := s.lastAuth.IsZero()
 	s.lastRecv, s.lastAuth = now, now
 	s.lastAuthNS.Store(now.UnixNano())
 	s.stats.PktsIn++
@@ -2505,6 +2550,12 @@ func (s *Session) applyDecryptedLocked(pn uint64, lane int, src net.Addr, rawLen
 		pa.PeerAuthenticated(src)
 	}
 	eliciting := s.parse(plain, now, src)
+	if firstContact && !s.cfg.Server && !s.kexDone && s.kexPriv != nil {
+		// If the initial frKex offer was dropped while the pool was still dialing, clear the 1 s rate limit
+		// once on first server contact so KEX + hardware AES-128-GCM complete in the very next RTT instead of 1 s later.
+		s.kexSentAt = time.Time{}
+		s.kick()
+	}
 	if eliciting {
 		if s.ackPend == 0 {
 			s.ackSince = now
@@ -2609,7 +2660,7 @@ func (s *Session) parse(b []byte, now time.Time, src net.Addr) (eliciting bool) 
 			if st := s.streams[sid]; st != nil {
 				s.killStream(st, ErrReset)
 			} else if sid != 0 { // sid 0 is reused by every DialScepter: a retry's RST must not extend its tombstone
-				s.tomb[sid] = now
+				s.tomb[sid] = monoNS(now)
 			}
 		case frBoot:
 			boot := r.uv()
@@ -2747,7 +2798,7 @@ func (s *Session) onStream(sid, off uint64, data []byte, fin bool) {
 			if !s.cfg.Server || len(s.streams) >= maxStreams {
 				return
 			}
-			if t, gone := s.tomb[sid]; gone && (sid != 0 || s.now.Sub(t) < ScepterTomb) {
+			if t, gone := s.tomb[sid]; gone && (sid != 0 || time.Duration(monoNS(s.now)-t) < ScepterTomb) {
 				return
 			}
 			st = s.newStream(sid)
@@ -2822,43 +2873,53 @@ func (s *Session) onAck(largest uint64, delay time.Duration, rs rangeSet, now ti
 	s.afterAck(largest, delay, newly, rtt, now)
 }
 
+// ackSpurious handles a late ACK on a multipath packet that was previously declared lost.
+// Outlined from ackOne so the common ackOne path stays small and inlines cleanly into onAck.
+func (s *Session) ackSpurious(sp *sentPkt, now time.Time) {
+	sp.lost = false // declared lost too early (a slow path): the ack still tells the path is alive and how slow
+	s.pathSample(sp.lane, now.Sub(sp.at), now)
+	if s.fb != nil {
+		if ps, ok := s.fb.(PathSpurious); ok {
+			ps.OnSpurious(sp.lane)
+		}
+		s.fb.OnAck(sp.lane, now.Sub(sp.at), 0)
+	}
+}
+
 // ackOne marks one packet an ack covers as delivered.
 func (s *Session) ackOne(sp *sentPkt, largest uint64, delay time.Duration, now time.Time, newly *int, rtt *time.Duration, acked *[]*sentPkt) {
-	{
-		if sp.done && sp.lost && s.chooser != nil {
-			sp.lost = false // declared lost too early (a slow path): the ack still tells the path is alive and how slow
-			s.pathSample(sp.lane, now.Sub(sp.at), now)
-			if s.fb != nil {
-				if ps, ok := s.fb.(PathSpurious); ok {
-					ps.OnSpurious(sp.lane)
-				}
-				s.fb.OnAck(sp.lane, now.Sub(sp.at), 0)
-			}
-			return
+	if sp.done {
+		if sp.lost && s.chooser != nil {
+			s.ackSpurious(sp, now)
 		}
-		if sp.done {
-			return
-		}
-		sp.done = true
-		if s.fec != nil && len(sp.frames) > 0 {
-			s.fec.onAck()
-		}
-		if s.repair != nil && len(sp.frames) > 0 {
-			s.repair.onAck()
-		}
-		if s.chooser != nil {
-			*acked = append(*acked, sp)
-		}
-		s.inflight -= sp.size
-		*newly += sp.size
-		for _, f := range sp.frames {
-			if st := s.streams[f.sid]; st != nil {
-				st.onAcked(f)
+		return
+	}
+	sp.done = true
+	if s.fec != nil && len(sp.frames) > 0 {
+		s.fec.onAck()
+	}
+	if s.repair != nil && len(sp.frames) > 0 {
+		s.repair.onAck()
+	}
+	if s.chooser != nil {
+		*acked = append(*acked, sp)
+	}
+	s.inflight -= sp.size
+	*newly += sp.size
+	for _, f := range sp.frames {
+		st := s.lastAckSt
+		if st == nil || s.lastAckSID != f.sid {
+			st = s.streams[f.sid]
+			if st != nil {
+				s.lastAckSID, s.lastAckSt = f.sid, st
 			}
 		}
-		if sp.pn == largest {
-			*rtt = now.Sub(sp.at) - delay
+		if st != nil {
+			st.onAcked(f)
 		}
+	}
+	if sp.pn == largest {
+		*rtt = now.Sub(sp.at) - delay
 	}
 }
 

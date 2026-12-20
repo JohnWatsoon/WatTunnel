@@ -55,11 +55,11 @@ func hdrKeystream(key, pkt []byte) (ks [hdrLen]byte, ok bool) {
 	return hdrKeystreamWords(&w, pkt)
 }
 
-func hdrKeystreamWords(kw *hdrMaskWords, pkt []byte) (ks [hdrLen]byte, ok bool) {
+func hdrKeystreamU64(kw *hdrMaskWords, pkt []byte) (lo, hi uint64, ok bool) {
 	if len(pkt) < hdrLen+12 {
-		return ks, false
+		return 0, 0, false
 	}
-	nonce := pkt[hdrLen : hdrLen+12]
+	nonce := pkt[hdrLen : hdrLen+12 : hdrLen+12]
 	const (
 		c0 = 0x61707865
 		c1 = 0x3320646e
@@ -152,38 +152,44 @@ func hdrKeystreamWords(kw *hdrMaskWords, pkt []byte) (ks [hdrLen]byte, ok bool) 
 		x9 += x14
 		x4 = bits.RotateLeft32(x4^x9, 7)
 	}
-	binary.LittleEndian.PutUint32(ks[0:4], x0+c0)
-	binary.LittleEndian.PutUint32(ks[4:8], x1+c1)
-	binary.LittleEndian.PutUint32(ks[8:12], x2+c2)
-	binary.LittleEndian.PutUint32(ks[12:16], x3+c3)
+	return uint64(x0+c0) | uint64(x1+c1)<<32, uint64(x2+c2) | uint64(x3+c3)<<32, true
+}
+
+func hdrKeystreamWords(kw *hdrMaskWords, pkt []byte) (ks [hdrLen]byte, ok bool) {
+	lo, hi, ok := hdrKeystreamU64(kw, pkt)
+	if !ok {
+		return ks, false
+	}
+	binary.LittleEndian.PutUint64(ks[0:8], lo)
+	binary.LittleEndian.PutUint64(ks[8:16], hi)
 	return ks, true
 }
 
 // maskHdr masks or unmasks (the same operation) the first hdrLen bytes of a sealed packet in place.
 func maskHdr(key, pkt []byte) {
-	if ks, ok := hdrKeystream(key, pkt); ok {
-		for i := range ks {
-			pkt[i] ^= ks[i]
-		}
+	if len(key) != 32 {
+		return
 	}
+	w := newHdrMaskWords(key)
+	maskHdrWords(&w, pkt)
 }
 
 func maskHdrWords(kw *hdrMaskWords, pkt []byte) {
-	if ks, ok := hdrKeystreamWords(kw, pkt); ok {
-		for i := range ks {
-			pkt[i] ^= ks[i]
-		}
+	if lo, hi, ok := hdrKeystreamU64(kw, pkt); ok {
+		h := pkt[:hdrLen:hdrLen]
+		binary.LittleEndian.PutUint64(h[0:8], binary.LittleEndian.Uint64(h[0:8])^lo)
+		binary.LittleEndian.PutUint64(h[8:16], binary.LittleEndian.Uint64(h[8:16])^hi)
 	}
 }
 
 func unmaskedHdrWords(kw *hdrMaskWords, pkt []byte) (hdr [hdrLen]byte, ok bool) {
-	ks, ok := hdrKeystreamWords(kw, pkt)
+	lo, hi, ok := hdrKeystreamU64(kw, pkt)
 	if !ok {
 		return hdr, false
 	}
-	for i := range hdr {
-		hdr[i] = pkt[i] ^ ks[i]
-	}
+	h := pkt[:hdrLen:hdrLen]
+	binary.LittleEndian.PutUint64(hdr[0:8], binary.LittleEndian.Uint64(h[0:8])^lo)
+	binary.LittleEndian.PutUint64(hdr[8:16], binary.LittleEndian.Uint64(h[8:16])^hi)
 	return hdr, true
 }
 

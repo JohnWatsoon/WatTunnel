@@ -11,6 +11,8 @@ import "net"
 
 const reverseKey = "reverse"
 
+var reverseAddr net.Addr = poolAddr{key: reverseKey} // pre-boxed once: 0 allocs on Send/SendBatch/Backlogged
+
 // ReverseListenIO is the PacketIO of the session client when the pool listener lives on its side.
 type ReverseListenIO struct{ ps *TCPPoolServer }
 
@@ -22,11 +24,11 @@ func NewReverseListenIO(ps *TCPPoolServer) *ReverseListenIO {
 }
 
 func (r *ReverseListenIO) Send(p []byte, path int) error {
-	return r.ps.SendTo(p, path, poolAddr{key: reverseKey})
+	return r.ps.SendTo(p, path, reverseAddr)
 }
 
 func (r *ReverseListenIO) SendBatch(ps [][]byte, lanes []int) error {
-	return r.ps.SendBatchTo(ps, lanes, poolAddr{key: reverseKey})
+	return r.ps.SendBatchTo(ps, lanes, reverseAddr)
 }
 
 // PeerAuthenticated pins the merged reverse pool to a source address that delivered a packet the session could
@@ -42,6 +44,7 @@ func (r *ReverseListenIO) PeerAuthenticated(a net.Addr) {
 
 func (r *ReverseListenIO) Recv() ([]byte, int, net.Addr, error) { return r.ps.Recv() }
 func (r *ReverseListenIO) recvBatch(dst []rxItem) (int, error)  { return r.ps.recvBatch(dst) }
+func (r *ReverseListenIO) releaseBatch()                        { r.ps.releasePrevSlabs() }
 func (r *ReverseListenIO) SetPeer(net.Addr)                     {}
 func (r *ReverseListenIO) Close() error                         { return r.ps.Close() }
 
@@ -68,7 +71,7 @@ func (r *ReverseDialRaw) Close() error { return r.c.Close() }
 func (r *ReverseDialRaw) Conns() int { return r.c.Conns() }
 
 // Both reverse wrappers report the pool's backlog and carry its profile.
-func (r *ReverseListenIO) Backlogged() bool            { return r.ps.BackloggedTo(poolAddr{key: reverseKey}) }
+func (r *ReverseListenIO) Backlogged() bool            { return r.ps.BackloggedTo(reverseAddr) }
 func (r *ReverseDialRaw) BackloggedTo(_ net.Addr) bool { return r.c.Backlogged() }
 func (r *ReverseDialRaw) ConnDeaths() uint64           { return r.c.ConnDeaths() }
 

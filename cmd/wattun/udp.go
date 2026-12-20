@@ -39,19 +39,45 @@ type cflow struct {
 	src  netip.AddrPort
 	l    *udpListener
 	last atomic.Int64
+	dead atomic.Bool
 	sess *wat.Session // chosen once, kept while it lives: re-picking per datagram lets a flapping session reorder the flow
+}
+
+// udpReplyPool recycles the 4 KiB replyPump read buffers across short-lived UDP flows (DNS/QUIC/WG).
+// Buffer size stays strictly 4 KiB per accepted limitation L6.
+var udpReplyPool = sync.Pool{New: func() any { return new([4096]byte) }}
+
+// udpRefreshNS returns the minimum interval between atomic f.last timestamp updates so TX/RX cores
+// avoid cache-line bouncing on every datagram while keeping janitor expiry exact (even for short test idles).
+func udpRefreshNS(idle time.Duration) int64 {
+	r := int64(idle / 8)
+	if r > int64(time.Second) {
+		return int64(time.Second)
+	}
+	if r < int64(5*time.Millisecond) {
+		return int64(5 * time.Millisecond)
+	}
+	return r
+}
+
+func touchFlow(last *atomic.Int64, refreshNS int64) {
+	now := time.Now().UnixNano()
+	if now-last.Load() >= refreshNS {
+		last.Store(now)
+	}
 }
 
 // dgramClient is the client-side UDP forwarder for the tunnel's sessions; each flow sticks to one session (cflow.session).
 type dgramClient struct {
-	tun  *tunnel
-	idle time.Duration
-	mu   sync.Mutex
-	byID map[uint64]*cflow
+	tun       *tunnel
+	idle      time.Duration
+	refreshNS int64
+	mu        sync.RWMutex
+	byID      map[uint64]*cflow
 }
 
 func newDgramClient(tun *tunnel, idle time.Duration) *dgramClient {
-	c := &dgramClient{tun: tun, idle: idle, byID: map[uint64]*cflow{}}
+	c := &dgramClient{tun: tun, idle: idle, refreshNS: udpRefreshNS(idle), byID: map[uint64]*cflow{}}
 	go tun.eachDatagram(c.reply)
 	go c.janitor()
 	return c
@@ -59,13 +85,13 @@ func newDgramClient(tun *tunnel, idle time.Duration) *dgramClient {
 
 // reply delivers a datagram from the server to the flow's local sender (replies may come in on any session).
 func (c *dgramClient) reply(d wat.Datagram) {
-	c.mu.Lock()
+	c.mu.RLock()
 	f := c.byID[d.Flow]
-	c.mu.Unlock()
+	c.mu.RUnlock()
 	if f == nil {
 		return
 	}
-	f.last.Store(time.Now().UnixNano())
+	touchFlow(&f.last, c.refreshNS)
 	if !f.l.stat.dgramOK(false, len(d.Data)) {
 		return
 	}
@@ -95,6 +121,7 @@ func (c *dgramClient) janitor() {
 
 // drop removes f; c.mu is held.
 func (c *dgramClient) drop(f *cflow, id uint64) {
+	f.dead.Store(true)
 	delete(c.byID, id)
 	f.l.mu.Lock()
 	delete(f.l.flows, f.src)
@@ -109,7 +136,7 @@ type udpListener struct {
 	conn   *net.UDPConn
 	target int
 	stat   *portStat
-	mu     sync.Mutex
+	mu     sync.RWMutex
 	closed bool
 	flows  map[netip.AddrPort]*cflow
 }
@@ -133,6 +160,9 @@ func (l *udpListener) Addr() net.Addr { return l.conn.LocalAddr() }
 
 func (l *udpListener) readLoop() {
 	buf := make([]byte, 64<<10)
+	var lastSrc netip.AddrPort
+	var lastFlow *cflow
+	refreshNS := l.c.refreshNS
 	for {
 		n, src, err := l.conn.ReadFromUDPAddrPort(buf)
 		if err != nil {
@@ -143,9 +173,14 @@ func (l *udpListener) readLoop() {
 			continue // e.g. Windows "forcibly closed" after a reply to a vanished sender
 		}
 		src = netip.AddrPortFrom(src.Addr().Unmap(), src.Port())
-		l.mu.Lock()
-		f := l.flows[src]
-		l.mu.Unlock()
+		var f *cflow
+		if lastFlow != nil && src == lastSrc && !lastFlow.dead.Load() {
+			f = lastFlow
+		} else {
+			l.mu.RLock()
+			f = l.flows[src]
+			l.mu.RUnlock()
+		}
 		if !l.stat.dgramOK(true, n) {
 			continue
 		}
@@ -154,7 +189,8 @@ func (l *udpListener) readLoop() {
 				continue
 			}
 		}
-		f.last.Store(time.Now().UnixNano())
+		lastSrc, lastFlow = src, f
+		touchFlow(&f.last, refreshNS)
 		l.stat.dgram(true, n)
 		f.session().SendDatagram(f.id, l.target, buf[:n]) // full queue / oversize: dropped and counted by the session
 	}
@@ -279,43 +315,44 @@ type sflow struct {
 
 // serveDgrams terminates the datagram flows of one session until it ends.
 func serveDgrams(sess *wat.Session, lo, hi int, al *allow, idle time.Duration) {
-	var mu sync.Mutex
-	flows := map[uint64]*sflow{}
+	flows := map[uint64]*sflow{} // owned solely by this goroutine: zero mutex locking per datagram
+	refreshNS := udpRefreshNS(idle)
 	defer func() {
-		mu.Lock()
 		for id, f := range flows {
 			f.conn.Close()
 			delete(flows, id)
 			udpFlowsActive.Add(-1)
 			f.stat.udpFlows.Add(-1)
 		}
-		mu.Unlock()
 	}()
 	tk := time.NewTicker(max(idle/4, 20*time.Millisecond))
 	defer tk.Stop()
 	warned := map[int]bool{}
+	var lastID uint64
+	var lastFlow *sflow
 	for {
 		select {
 		case <-sess.Done():
 			return
 		case <-tk.C:
 			cut := time.Now().Add(-idle).UnixNano()
-			mu.Lock()
 			for id, f := range flows {
 				if f.last.Load() < cut {
 					f.conn.Close() // its reader goroutine exits
 					delete(flows, id)
+					if lastFlow == f {
+						lastFlow = nil
+					}
 					udpFlowsActive.Add(-1)
 					f.stat.udpFlows.Add(-1)
 					dbg("server udp flow %016x idle, closed", id)
 				}
 			}
-			mu.Unlock()
 		case d := <-sess.Datagrams():
-			mu.Lock()
-			f := flows[d.Flow]
-			full := len(flows) >= maxUDPFlows
-			mu.Unlock()
+			f := lastFlow
+			if f == nil || lastID != d.Flow {
+				f = flows[d.Flow]
+			}
 			if f != nil && f.port != d.Port {
 				continue // a flow is bound to the port of its first datagram
 			}
@@ -328,7 +365,7 @@ func serveDgrams(sess *wat.Session, lo, hi int, al *allow, idle time.Duration) {
 					}
 					continue
 				}
-				if full {
+				if len(flows) >= maxUDPFlows {
 					udpFlowCapDrop.Add(1)
 					continue
 				}
@@ -341,16 +378,16 @@ func serveDgrams(sess *wat.Session, lo, hi int, al *allow, idle time.Duration) {
 					continue
 				}
 				f = &sflow{conn: conn, port: d.Port, stat: stat}
+				f.last.Store(time.Now().UnixNano())
 				f.stat.udpFlows.Add(1)
 				f.stat.connsTotal.Add(1)
-				mu.Lock()
 				flows[d.Flow] = f
-				mu.Unlock()
 				udpFlowsActive.Add(1)
 				dbg("server udp flow %016x -> %d", d.Flow, d.Port)
-				go replyPump(sess, d.Flow, f)
+				go replyPump(sess, d.Flow, f, refreshNS)
 			}
-			f.last.Store(time.Now().UnixNano())
+			lastID, lastFlow = d.Flow, f
+			touchFlow(&f.last, refreshNS)
 			if !f.stat.dgramOK(true, len(d.Data)) {
 				continue
 			}
@@ -363,10 +400,12 @@ func serveDgrams(sess *wat.Session, lo, hi int, al *allow, idle time.Duration) {
 }
 
 // replyPump sends what the target answers back through the session until the flow's socket is closed.
-func replyPump(sess *wat.Session, id uint64, f *sflow) {
+func replyPump(sess *wat.Session, id uint64, f *sflow, refreshNS int64) {
 	// 4 KB fits DNS (EDNS0 max) and QUIC/WireGuard replies; 4096 flows x 64 KB was a 256 MB-per-session
 	// OOM vector (audit 2026-10-22). A larger UDP reply is truncated (UDP has no partial read).
-	buf := make([]byte, 4096)
+	bp := udpReplyPool.Get().(*[4096]byte)
+	defer udpReplyPool.Put(bp)
+	buf := bp[:]
 	for {
 		n, err := f.conn.Read(buf)
 		if err != nil {
@@ -382,7 +421,7 @@ func replyPump(sess *wat.Session, id uint64, f *sflow) {
 			}
 			return
 		}
-		f.last.Store(time.Now().UnixNano())
+		touchFlow(&f.last, refreshNS)
 		if f.stat.dgramOK(false, n) {
 			f.stat.dgram(false, n)
 			sess.SendDatagram(id, f.port, buf[:n])

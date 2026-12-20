@@ -14,7 +14,6 @@ import (
 	"io"
 	"log"
 	"math"
-	"math/bits"
 	"net"
 	"net/http"
 	"os"
@@ -353,49 +352,43 @@ func (p *portStat) dgram(up bool, n int) {
 // connections are idle or carry small requests, and two 32 KB buffers per connection were ~40 MB of a 200 MB heap at
 // ~1300 connections (field 2026-10-12, 2.4.7 heap profiles on both ends).
 const (
-	copyBufMin = 2 << 10
-	copyBufMax = 32 << 10
+	copyBufMin = 1 << 10
+	copyBufMax = 64 << 10
 )
 
-// copyBufs recycles copy buffers as concrete array pointers (2, 4, 8, 16, 32 KB), avoiding per-put slice-header heap
-// allocations and keeping idle/interactive connections at 2 KB instead of 4-32 KB (4.6.5).
+// copyBufs recycles copy buffers as concrete array pointers (1, 4, 16, 64 KB), keeping idle/interactive
+// connections at 1 KB (halving idle proxy buffer RAM at 1000+ conns) while scaling 4x per full read to 64 KB
+// (matching wat's 64 KB sndQueue chunks and halving Stream.Write mutex acquisitions under bulk).
 var (
-	copyPool2K  = sync.Pool{New: func() any { return new([2 << 10]byte) }}
+	copyPool1K  = sync.Pool{New: func() any { return new([1 << 10]byte) }}
 	copyPool4K  = sync.Pool{New: func() any { return new([4 << 10]byte) }}
-	copyPool8K  = sync.Pool{New: func() any { return new([8 << 10]byte) }}
 	copyPool16K = sync.Pool{New: func() any { return new([16 << 10]byte) }}
-	copyPool32K = sync.Pool{New: func() any { return new([32 << 10]byte) }}
+	copyPool64K = sync.Pool{New: func() any { return new([64 << 10]byte) }}
 )
-
-func copyBufClass(size int) int { return bits.Len(uint(size/copyBufMin)) - 1 }
 
 func getCopyBuf(size int) []byte {
-	switch copyBufClass(size) {
-	case 0:
-		return copyPool2K.Get().(*[2 << 10]byte)[:]
-	case 1:
+	switch {
+	case size <= 1<<10:
+		return copyPool1K.Get().(*[1 << 10]byte)[:]
+	case size <= 4<<10:
 		return copyPool4K.Get().(*[4 << 10]byte)[:]
-	case 2:
-		return copyPool8K.Get().(*[8 << 10]byte)[:]
-	case 3:
+	case size <= 16<<10:
 		return copyPool16K.Get().(*[16 << 10]byte)[:]
 	default:
-		return copyPool32K.Get().(*[32 << 10]byte)[:]
+		return copyPool64K.Get().(*[64 << 10]byte)[:]
 	}
 }
 
 func putCopyBuf(b []byte) {
 	switch cap(b) {
-	case 2 << 10:
-		copyPool2K.Put((*[2 << 10]byte)(b[:2<<10]))
+	case 1 << 10:
+		copyPool1K.Put((*[1 << 10]byte)(b[:1<<10]))
 	case 4 << 10:
 		copyPool4K.Put((*[4 << 10]byte)(b[:4<<10]))
-	case 8 << 10:
-		copyPool8K.Put((*[8 << 10]byte)(b[:8<<10]))
 	case 16 << 10:
 		copyPool16K.Put((*[16 << 10]byte)(b[:16<<10]))
-	case 32 << 10:
-		copyPool32K.Put((*[32 << 10]byte)(b[:32<<10]))
+	case 64 << 10:
+		copyPool64K.Put((*[64 << 10]byte)(b[:64<<10]))
 	}
 }
 
@@ -483,16 +476,16 @@ func (p *portStat) copySeq(dst io.Writer, src io.Reader, up bool, seq *atomic.Ui
 			if werr != nil {
 				return total, werr
 			}
-			// Grow on full read without copying buf; shrink back down after consecutive small reads so bursty
-			// connections do not pin 32 KB buffers while sitting interactive or idle.
+			// Grow 4x on full read without copying buf; shrink back down after consecutive small reads so bursty
+			// connections do not pin 64 KB buffers while sitting interactive or idle.
 			if n == len(buf) && len(buf) < copyBufMax {
-				next := 2 * len(buf)
+				next := min(4*len(buf), copyBufMax)
 				putCopyBuf(buf)
 				buf = getCopyBuf(next)
 				smallReads = 0
 			} else if len(buf) > copyBufMin && n < len(buf)/4 {
 				if smallReads++; smallReads >= 2 {
-					next := len(buf) / 2
+					next := max(len(buf)/4, copyBufMin)
 					putCopyBuf(buf)
 					buf = getCopyBuf(next)
 					smallReads = 0

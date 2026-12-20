@@ -96,11 +96,27 @@ func TestReplayBitset(t *testing.T) {
 }
 
 func TestTwoTierQueues(t *testing.T) {
-	// Small interactive burst uses 4 KB chunk.
+	// Tiny interactive burst (<= 512 B) uses 512 B chunk; medium burst (513..4096 B) uses 4 KB chunk;
+	// overflow / bulk uses 64 KB chunks.
 	var sq sndQueue
 	var rq rdQueue
 	h0 := sndHeld.Load()
-	small := bytes.Repeat([]byte("a"), 512)
+	tiny := bytes.Repeat([]byte("t"), 512)
+	sq.write(tiny)
+	rq.write(tiny)
+	if len(sq.ch) != 1 || len(sq.ch[0]) != rdTinyChunk {
+		t.Fatalf("tiny sndQueue chunk len=%d, want %d", len(sq.ch[0]), rdTinyChunk)
+	}
+	if len(rq.ch) != 1 || len(rq.ch[0]) != rdTinyChunk {
+		t.Fatalf("tiny rdQueue chunk len=%d, want %d", len(rq.ch[0]), rdTinyChunk)
+	}
+	sq.reset()
+	rq.reset()
+	if sndHeld.Load() != h0 {
+		t.Fatalf("reset sndHeld=%d, want %d", sndHeld.Load(), h0)
+	}
+
+	small := bytes.Repeat([]byte("a"), 1024)
 	sq.write(small)
 	rq.write(small)
 	if len(sq.ch) != 1 || len(sq.ch[0]) != rdSmallChunk {
@@ -289,7 +305,7 @@ func BenchmarkManyStreamsMem(b *testing.B) {
 	msg := make([]byte, 512)
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		s := &Session{streams: make(map[uint64]*Stream, nStreams), tomb: make(map[uint64]time.Time), winCap: streamWindow}
+		s := &Session{streams: make(map[uint64]*Stream, nStreams), tomb: make(map[uint64]int64), winCap: streamWindow}
 		runtime.GC()
 		runtime.GC()
 		var before, after runtime.MemStats
@@ -666,4 +682,95 @@ func TestIdleBufferTrimAndBatchIntegrity(t *testing.T) {
 	if outN != 0 || spN > 16 {
 		t.Fatalf("idle trim did not release caches: outStack=%d spFree=%d", outN, spN)
 	}
+}
+
+// BenchmarkDatagramSend measures the SendDatagram + takeDgrams fast path (pooled frame buffers, 0 allocs/op).
+func BenchmarkDatagramSend(b *testing.B) {
+	s, _ := memPair(b, Config{Key: []byte("bench-dgram-key-0123456789abcdef"), MaxPayload: 1400, NoKex: true})
+	payload := make([]byte, 1200)
+	dst := make([]byte, 0, 1400)
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if !s.SendDatagram(42, 51820, payload) {
+			b.Fatal("SendDatagram dropped")
+		}
+		s.mu.Lock()
+		dst = s.takeDgrams(dst[:0], s.maxPlain, s.maxPlain, false)
+		s.mu.Unlock()
+	}
+}
+
+// TestKexBulkNotStarved verifies that an immediately saturated bulk stream leaves enough MTU headroom
+// for frKex (+ frCipher) so forward secrecy and hardware AES-128-GCM complete promptly instead of starving.
+func TestKexBulkNotStarved(t *testing.T) {
+	key := []byte("test-kex-bulk-headroom-012345678")
+	ps, err := NewTCPPoolServer("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(Config{Key: key, InitBps: 500e6, MaxBps: 500e6}, ps)
+	stop := make(chan struct{})
+	defer func() {
+		close(stop)
+		srv.Close()
+	}()
+	go func() {
+		for {
+			select {
+			case s := <-srv.New:
+				go func(s *Session) {
+					for {
+						st, err := s.Accept()
+						if err != nil {
+							return
+						}
+						go func() { io.Copy(io.Discard, st) }()
+					}
+				}(s)
+			case <-stop:
+				return
+			}
+		}
+	}()
+	pc, err := NewTCPPoolClient(ps.Addr().String(), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli, err := NewSession(Config{Key: key, Direct: true, InitBps: 500e6, MaxBps: 500e6}, pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	st, err := cli.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := make([]byte, 64<<10)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 64; i++ {
+			if _, err := st.Write(chunk); err != nil {
+				return
+			}
+		}
+		st.CloseWrite()
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		cli.mu.Lock()
+		kexOK := cli.kexDone
+		cipherOK := !hwAES || cli.kexCipher == cipherAES128GCM
+		cli.mu.Unlock()
+		if kexOK && cipherOK {
+			<-done
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cli.mu.Lock()
+	t.Fatalf("KEX/cipher starved under bulk load: kexDone=%v kexCipher=%d hwAES=%v", cli.kexDone, cli.kexCipher, hwAES)
+	cli.mu.Unlock()
 }

@@ -675,7 +675,7 @@ var grpcWriteMsg = func() int {
 	if n, err := strconv.Atoi(os.Getenv("WAT_GRPC_MSG")); err == nil && n >= 4<<10 && n <= grpcMaxMsg-16 {
 		return n
 	}
-	return 32 << 10
+	return 64<<10 - 16
 }()
 
 // grpcConn wraps a net.Conn so Write emits gRPC messages (flag 0, uint32 length, protobuf field 1 = the bytes, as
@@ -685,7 +685,8 @@ type grpcConn struct {
 	net.Conn
 	br   *bufio.Reader
 	rem  []byte
-	rchk *[rdChunk]byte // pooled backing array of rem when rem came from rdPool; returned as soon as rem drains
+	rchk []byte  // pooled backing chunk of rem when rem came from getChunk; returned as soon as rem drains
+	rhdr [5]byte // scratch header buffer for Read (owned by Read goroutine; avoids per-frame heap escape)
 	mu   sync.Mutex
 }
 
@@ -702,10 +703,10 @@ func (g *grpcConn) Write(p []byte) (int, error) {
 		vl := binary.PutUvarint(vb[:], uint64(n))
 		pb := 1 + vl + n
 		need := 5 + pb
-		var pooled *[rdChunk]byte
+		var pooled []byte
 		var buf []byte
 		if need <= rdChunk {
-			pooled = rdPool.Get().(*[rdChunk]byte)
+			pooled = getChunkFor(true, need)
 			buf = pooled[:0]
 		} else {
 			buf = make([]byte, 0, need)
@@ -719,7 +720,7 @@ func (g *grpcConn) Write(p []byte) (int, error) {
 		_, err := g.Conn.Write(buf)
 		g.mu.Unlock()
 		if pooled != nil {
-			rdPool.Put(pooled)
+			putChunk(pooled)
 		}
 		if err != nil {
 			return 0, err
@@ -732,15 +733,14 @@ func (g *grpcConn) Write(p []byte) (int, error) {
 func (g *grpcConn) Read(p []byte) (int, error) {
 	for len(g.rem) == 0 {
 		if g.rchk != nil {
-			rdPool.Put(g.rchk)
+			putChunk(g.rchk)
 			g.rchk = nil
 		}
-		var h [5]byte
-		if _, err := io.ReadFull(g.br, h[:]); err != nil {
+		if _, err := io.ReadFull(g.br, g.rhdr[:]); err != nil {
 			return 0, err
 		}
-		n := binary.BigEndian.Uint32(h[1:])
-		if h[0] != 0 || n > grpcMaxMsg {
+		n := binary.BigEndian.Uint32(g.rhdr[1:])
+		if g.rhdr[0] != 0 || n > grpcMaxMsg {
 			return 0, errors.New("grpc: bad message")
 		}
 		if n == 0 {
@@ -771,14 +771,14 @@ func (g *grpcConn) Read(p []byte) (int, error) {
 		}
 		var msg []byte
 		if l <= rdChunk {
-			g.rchk = rdPool.Get().(*[rdChunk]byte)
+			g.rchk = getChunkFor(true, int(l))
 			msg = g.rchk[:l]
 		} else {
 			msg = make([]byte, l)
 		}
 		if _, err := io.ReadFull(g.br, msg); err != nil {
 			if g.rchk != nil {
-				rdPool.Put(g.rchk)
+				putChunk(g.rchk)
 				g.rchk = nil
 			}
 			return 0, err
@@ -788,7 +788,7 @@ func (g *grpcConn) Read(p []byte) (int, error) {
 	n := copy(p, g.rem)
 	g.rem = g.rem[n:]
 	if len(g.rem) == 0 && g.rchk != nil {
-		rdPool.Put(g.rchk)
+		putChunk(g.rchk)
 		g.rchk = nil
 	}
 	return n, nil

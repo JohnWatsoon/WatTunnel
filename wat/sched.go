@@ -1,5 +1,7 @@
 package wat
 
+import "time"
+
 // streamQ is a FIFO of streams that does not allocate per push (a plain `q = q[1:]` queue re-grows its array
 // every time the slice runs off the end: measured as the third biggest allocator in BenchmarkSessionBulk).
 type streamQ struct {
@@ -193,22 +195,45 @@ func (s *Session) putOut(b []byte) {
 	}
 }
 
-// newSent / freeSent recycle sentPkt records (and their frame slices) once compact() has passed them.
+// newSent / freeSent recycle sentPkt records (and their inline frame/ctrl slices) once compact() has passed them.
 func (s *Session) newSent() *sentPkt {
 	if n := len(s.spFree); n > 0 {
 		sp := s.spFree[n-1]
+		s.spFree[n-1] = nil
 		s.spFree = s.spFree[:n-1]
 		return sp
 	}
-	return &sentPkt{}
+	sp := &sentPkt{}
+	sp.frames = sp.frameBuf[:0]
+	sp.ctrl = sp.ctrlBuf[:0]
+	return sp
 }
 
 func (s *Session) freeSent(sp *sentPkt) {
-	if len(s.spFree) >= 512 {
+	if len(s.spFree) >= 4096 {
 		return
 	}
 	clear(sp.ctrl)
-	*sp = sentPkt{frames: sp.frames[:0], ctrl: sp.ctrl[:0]}
+	frames := sp.frames[:0]
+	if cap(frames) == 0 || cap(frames) > 8 {
+		frames = sp.frameBuf[:0]
+	}
+	ctrl := sp.ctrl[:0]
+	if cap(ctrl) == 0 || cap(ctrl) > 4 {
+		ctrl = sp.ctrlBuf[:0]
+	}
+	sp.pn = 0
+	sp.at = time.Time{}
+	sp.size = 0
+	sp.frames = frames
+	sp.ctrl = ctrl
+	sp.dgram = false
+	sp.lane = 0
+	sp.done = false
+	sp.lost = false
+	sp.gaps = 0
+	sp.rtx = false
+	sp.prio = false
 	s.spFree = append(s.spFree, sp)
 }
 

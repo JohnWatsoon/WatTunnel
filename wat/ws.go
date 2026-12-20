@@ -40,9 +40,11 @@ type wsConn struct {
 	left   int64 // payload bytes still unread in the current data frame
 	masked bool
 	key    [4]byte
+	rh     [8]byte // scratch header buffer for nextFrame (owned by Read goroutine; avoids per-frame heap escape)
 	kpos   int
 	once   sync.Once
 	rng    *mrand.ChaCha8 // client masking key CSPRNG, seeded once from crypto/rand (guarded by wmu)
+	vec    wsVecScratch   // server plain-TCP writev scratch (guarded by wmu; avoids sync.Pool per frame)
 }
 
 func newWSConn(c net.Conn, br *bufio.Reader, client bool) *wsConn {
@@ -55,7 +57,7 @@ func newWSConn(c net.Conn, br *bufio.Reader, client bool) *wsConn {
 	return w
 }
 
-// wsMask XORs b with the masking key, starting at key position pos (RFC 6455 5.3), eight bytes at a time.
+// wsMask XORs b with the masking key, starting at key position pos (RFC 6455 5.3), 32 bytes at a time.
 func wsMask(b []byte, key [4]byte, pos int) {
 	var k8 [8]byte
 	for i := range k8 {
@@ -63,24 +65,40 @@ func wsMask(b []byte, key [4]byte, pos int) {
 	}
 	kw := binary.LittleEndian.Uint64(k8[:])
 	i := 0
+	for ; i+32 <= len(b); i += 32 {
+		s := b[i : i+32 : i+32]
+		binary.LittleEndian.PutUint64(s[0:8], binary.LittleEndian.Uint64(s[0:8])^kw)
+		binary.LittleEndian.PutUint64(s[8:16], binary.LittleEndian.Uint64(s[8:16])^kw)
+		binary.LittleEndian.PutUint64(s[16:24], binary.LittleEndian.Uint64(s[16:24])^kw)
+		binary.LittleEndian.PutUint64(s[24:32], binary.LittleEndian.Uint64(s[24:32])^kw)
+	}
 	for ; i+8 <= len(b); i += 8 {
-		binary.LittleEndian.PutUint64(b[i:], binary.LittleEndian.Uint64(b[i:])^kw)
+		s := b[i : i+8 : i+8]
+		binary.LittleEndian.PutUint64(s, binary.LittleEndian.Uint64(s)^kw)
 	}
 	for ; i < len(b); i++ {
 		b[i] ^= k8[i&7]
 	}
 }
 
-// wsMaskCopy copies src into dst while XORing with the 4-byte masking key in a single 8-byte-wide pass,
+// wsMaskCopy copies src into dst while XORing with the 4-byte masking key in a single 32-byte-wide pass,
 // cutting memory traffic in half compared to copy() followed by wsMask().
 func wsMaskCopy(dst, src []byte, key [4]byte) {
-	var k8 [8]byte
-	copy(k8[:4], key[:])
-	copy(k8[4:], key[:])
-	kw := binary.LittleEndian.Uint64(k8[:])
+	k32 := binary.LittleEndian.Uint32(key[:])
+	kw := uint64(k32) | uint64(k32)<<32
 	i := 0
+	for ; i+32 <= len(src); i += 32 {
+		d := dst[i : i+32 : i+32]
+		s := src[i : i+32 : i+32]
+		binary.LittleEndian.PutUint64(d[0:8], binary.LittleEndian.Uint64(s[0:8])^kw)
+		binary.LittleEndian.PutUint64(d[8:16], binary.LittleEndian.Uint64(s[8:16])^kw)
+		binary.LittleEndian.PutUint64(d[16:24], binary.LittleEndian.Uint64(s[16:24])^kw)
+		binary.LittleEndian.PutUint64(d[24:32], binary.LittleEndian.Uint64(s[24:32])^kw)
+	}
 	for ; i+8 <= len(src); i += 8 {
-		binary.LittleEndian.PutUint64(dst[i:], binary.LittleEndian.Uint64(src[i:])^kw)
+		d := dst[i : i+8 : i+8]
+		s := src[i : i+8 : i+8]
+		binary.LittleEndian.PutUint64(d, binary.LittleEndian.Uint64(s)^kw)
 	}
 	for ; i < len(src); i++ {
 		dst[i] = src[i] ^ key[i&3]
@@ -112,7 +130,7 @@ func (w *wsConn) writeFrameLocked(op byte, p []byte) error {
 	// Unmasked server frame over plain TCP: writev directly without copying the payload or touching a staging buffer.
 	if !w.client {
 		if tc, isTCP := w.Conn.(*net.TCPConn); isTCP {
-			return writeWSTCP(tc, hdr[:n], p)
+			return w.writeWSTCP(tc, hdr[:n], p)
 		}
 	}
 	need := n + len(p)
@@ -155,10 +173,8 @@ type wsVecScratch struct {
 	iovs [2][]byte
 }
 
-var wsVecPool = sync.Pool{New: func() any { return new(wsVecScratch) }}
-
-func writeWSTCP(tc *net.TCPConn, hdr, p []byte) error {
-	sc := wsVecPool.Get().(*wsVecScratch)
+func (w *wsConn) writeWSTCP(tc *net.TCPConn, hdr, p []byte) error {
+	sc := &w.vec
 	n := copy(sc.h[:], hdr)
 	sc.iovs[0] = sc.h[:n]
 	sc.iovs[1] = p
@@ -166,7 +182,6 @@ func writeWSTCP(tc *net.TCPConn, hdr, p []byte) error {
 	_, err := sc.bufs.WriteTo(tc)
 	sc.iovs[1] = nil
 	sc.bufs = nil
-	wsVecPool.Put(sc)
 	return err
 }
 
@@ -183,24 +198,21 @@ func (w *wsConn) Write(p []byte) (int, error) {
 // nextFrame reads frame headers until a data frame with payload starts; control frames are handled on the way.
 func (w *wsConn) nextFrame() error {
 	for {
-		var h [2]byte
-		if _, err := io.ReadFull(w.br, h[:]); err != nil {
+		if _, err := io.ReadFull(w.br, w.rh[:2]); err != nil {
 			return err
 		}
-		op, masked, l := h[0]&0x0f, h[1]&0x80 != 0, int64(h[1]&0x7f)
+		op, masked, l := w.rh[0]&0x0f, w.rh[1]&0x80 != 0, int64(w.rh[1]&0x7f)
 		switch l {
 		case 126:
-			var b [2]byte
-			if _, err := io.ReadFull(w.br, b[:]); err != nil {
+			if _, err := io.ReadFull(w.br, w.rh[:2]); err != nil {
 				return err
 			}
-			l = int64(binary.BigEndian.Uint16(b[:]))
+			l = int64(binary.BigEndian.Uint16(w.rh[:2]))
 		case 127:
-			var b [8]byte
-			if _, err := io.ReadFull(w.br, b[:]); err != nil {
+			if _, err := io.ReadFull(w.br, w.rh[:8]); err != nil {
 				return err
 			}
-			u := binary.BigEndian.Uint64(b[:])
+			u := binary.BigEndian.Uint64(w.rh[:8])
 			if u > wsMaxFrame {
 				return errors.New("ws: frame too large")
 			}
@@ -209,17 +221,18 @@ func (w *wsConn) nextFrame() error {
 		if l > wsMaxFrame || (op >= 8 && l > 125) {
 			return errors.New("ws: bad frame size")
 		}
-		var key [4]byte
 		if masked {
-			if _, err := io.ReadFull(w.br, key[:]); err != nil {
+			if _, err := io.ReadFull(w.br, w.key[:]); err != nil {
 				return err
 			}
+		} else {
+			w.key = [4]byte{}
 		}
 		if op == 0 || op == 1 || op == 2 { // continuation/text/binary: all payload to the stream
 			if l == 0 {
 				continue
 			}
-			w.left, w.masked, w.key, w.kpos = l, masked, key, 0
+			w.left, w.masked, w.kpos = l, masked, 0
 			return nil
 		}
 		pl := make([]byte, l)
@@ -228,7 +241,7 @@ func (w *wsConn) nextFrame() error {
 		}
 		if masked {
 			for i := range pl {
-				pl[i] ^= key[i&3]
+				pl[i] ^= w.key[i&3]
 			}
 		}
 		switch op {

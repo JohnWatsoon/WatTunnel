@@ -709,8 +709,10 @@ func (s *Server) sample(now time.Time) {
 	if s.tick++; s.tick%5 == 0 {
 		s.checkAlerts(tun, live, now)
 	}
-	b, _ := json.Marshal(map[string]any{"t": now.Unix(), "ov_seq": s.ovSeq.Load(), "tunnels": rows})
-	s.hub.publish(b)
+	if s.hub.count() > 0 {
+		b, _ := json.Marshal(map[string]any{"t": now.Unix(), "ov_seq": s.ovSeq.Load(), "tunnels": rows})
+		s.hub.publish(b)
+	}
 }
 
 // lossMark is one sample of a tunnel's packet totals.
@@ -737,7 +739,10 @@ func (s *Server) windowLoss(name string, c Counters, now time.Time) float64 {
 	for i < len(w)-1 && now.Sub(w[i+1].at) >= lossWindow {
 		i++
 	}
-	w = w[i:]
+	if i > 0 {
+		n := copy(w, w[i:])
+		w = w[:n]
+	}
 	s.lossW[name] = w
 	dp, dr := c.PktsOut-w[0].pkts, c.Retrans-w[0].retrans
 	if dp < 200 || dr <= 0 {

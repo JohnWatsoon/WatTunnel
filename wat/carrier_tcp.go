@@ -1,7 +1,6 @@
 package wat
 
 import (
-	"bufio"
 	"context"
 	crand "crypto/rand"
 	"encoding/binary"
@@ -30,9 +29,9 @@ import (
 // admits sids whose packets authenticate, so all a stranger can do here is occupy capped slots for a few seconds.
 
 const (
-	poolQueue     = 256      // packets queued per connection
+	poolQueue     = 128      // packets queued per connection (8x poolBacklog; keeps burst drops zero while halving idle chan RAM)
 	poolMaxFrame  = 32 << 10 // receive bound; datagrams are at most poolMaxMTU
-	poolSmallSlab = 4 << 10  // idle / low-rate conn read slab (promotes to poolBufSize on bulk)
+	poolSmallSlab = 2 << 10  // idle / low-rate conn read slab (promotes to poolBufSize on bulk)
 	poolBufSize   = 64 << 10
 	poolSlabMin   = 16 << 10 // a 64 KB slab with less room than this left is replaced before the next read
 	poolHelloWait = 5 * time.Second
@@ -62,14 +61,12 @@ type poolAddr struct {
 func (poolAddr) Network() string  { return "pool" }
 func (a poolAddr) String() string { return hex.EncodeToString([]byte(a.key)) }
 
-// Send-side datagram buffers of the pool carriers are recycled (v2.3.0): Send copies into one and the connection's
-// writer hands it back once bufio has taken the bytes. Two size classes cover the default 4096 MTU and -mtu 16384;
-// anything else is allocated and left to the GC. Received datagrams are NOT recycled: doing so (handing the buffer
-// back on the next Recv) cost 15-25 % of loopback wss download throughput in repeated A/B runs, with a channel free
-// list and with sync.Pool alike, so readLoop keeps allocating a fresh slice per datagram.
+// Send-side datagram buffers of the pool carriers are recycled (v2.3.0): enqueueFramed copies the 2-byte length
+// prefix + payload straight into a pooled buffer so writeLoop writes directly or via writev without a second copy.
+// Two size classes cover the default 4096 MTU (+2 B framing) and -mtu 16384 (+2 B framing).
 const (
-	pktSmall = 4096
-	pktBig   = poolMaxMTU
+	pktSmall = 4096 + 2
+	pktBig   = poolMaxMTU + 2
 )
 
 var (
@@ -443,14 +440,24 @@ func (pc *poolConn) stalledFor(now int64) time.Duration {
 	return 0
 }
 
-// timedWriter marks the poolConn busy for the duration of every socket write.
-type timedWriter struct{ pc *poolConn }
+// writeDirect writes b to pc.c while recording wbusy/lastTx from a single timestamp.
+func (pc *poolConn) writeDirect(b []byte) error {
+	now := time.Now().UnixNano()
+	pc.wbusy.Store(now)
+	_, err := pc.c.Write(b)
+	pc.wbusy.Store(0)
+	pc.lastTx.Store(now)
+	return err
+}
 
-func (w timedWriter) Write(b []byte) (int, error) {
-	w.pc.wbusy.Store(time.Now().UnixNano())
-	n, err := w.pc.c.Write(b)
-	w.pc.wbusy.Store(0)
-	return n, err
+// writeVec writes *bufs to a plain *net.TCPConn in one writev/WSASend syscall with zero heap allocation.
+func (pc *poolConn) writeVec(bufs *net.Buffers) error {
+	now := time.Now().UnixNano()
+	pc.wbusy.Store(now)
+	_, err := bufs.WriteTo(pc.tc)
+	pc.wbusy.Store(0)
+	pc.lastTx.Store(now)
+	return err
 }
 
 // poolConnDeaths counts pool connections that went down, process-wide. Whatever was queued on one or still in its
@@ -474,26 +481,35 @@ func (pc *poolConn) fail() {
 	})
 }
 
-// enqueue never blocks: false means the queue is full (or the conn is dead) and the packet was dropped.
+// enqueue copies payload p into a pooled pre-framed buffer ([2B BE len][p]) and queues it without blocking.
+// False means the queue is full (or the conn is dead) and the packet was dropped.
 func (pc *poolConn) enqueue(p []byte) bool {
+	return pc.enqueueFramed(p)
+}
+
+func (pc *poolConn) enqueueFramed(p []byte) bool {
 	select {
 	case <-pc.done:
-		putPkt(p)
 		return false
 	default:
 	}
+	b := getPkt(2 + len(p))
+	binary.BigEndian.PutUint16(b[:2], uint16(len(p)))
+	copy(b[2:], p)
 	select {
 	case <-pc.done:
-		putPkt(p)
+		putPkt(b)
 		return false
-	case pc.q <- p:
+	case pc.q <- b:
 		pc.qb.Add(int64(len(p)))
 		select {
 		case <-pc.done:
 			for {
 				select {
 				case dropped := <-pc.q:
-					pc.qb.Add(-int64(len(dropped)))
+					if n := len(dropped) - 2; n > 0 {
+						pc.qb.Add(-int64(n))
+					}
 					putPkt(dropped)
 				default:
 					return false
@@ -504,7 +520,7 @@ func (pc *poolConn) enqueue(p []byte) bool {
 		}
 	default:
 		poolDrops.Add(1)
-		putPkt(p)
+		putPkt(b)
 		return false
 	}
 }
@@ -520,70 +536,158 @@ func (pc *poolConn) serve(wg *sync.WaitGroup, push func([]byte, *rxSlab) bool) {
 	pc.fail()
 }
 
-// poolWriterPool lends a 64 KB bufio.Writer only while a connection drains a write burst, so idle pool connections
-// pin 0 B of write buffer while active connections coalesce framed datagrams into a single contiguous socket write.
-var poolWriterPool = sync.Pool{New: func() any { return bufio.NewWriterSize(nil, poolBufSize) }}
-
 func (pc *poolConn) writeLoop() {
-	var hdr [2]byte
 	defer func() {
 		for {
 			select {
-			case p := <-pc.q:
-				pc.qb.Add(-int64(len(p)))
-				putPkt(p)
+			case b := <-pc.q:
+				if n := len(b) - 2; n > 0 {
+					pc.qb.Add(-int64(n))
+				}
+				putPkt(b)
 			default:
 				return
 			}
 		}
 	}()
+	// Direct *net.TCPConn uses writev (net.Buffers.WriteTo) for zero-copy multi-packet flushes;
+	// wrapped conns (TLS/WS/H2/gRPC) coalesce multi-packet bursts into a pooled 64 KB buffer (rdPool)
+	// so every flush issues one Write while single packets write straight through with 0 extra copies.
+	directTCP := pc.tc != nil && pc.c == pc.tc
+	var pkts [32][]byte
+	var iovs [32][]byte
+	var vecBufs net.Buffers
 	for {
 		select {
 		case <-pc.done:
 			return
-		case p := <-pc.q:
-			bw := poolWriterPool.Get().(*bufio.Writer)
-			bw.Reset(timedWriter{pc})
-			var batchPkts, batchBytes uint64
-			for { // batch: flush only when the queue runs dry
-				pc.qb.Add(-int64(len(p)))
-				binary.BigEndian.PutUint16(hdr[:], uint16(len(p)))
-				if pc.txm != nil {
-					pc.txm.XORKeyStream(hdr[:], hdr[:])
-				}
-				if _, err := bw.Write(hdr[:]); err != nil {
-					bw.Reset(nil)
-					poolWriterPool.Put(bw)
-					pc.tx.Add(batchPkts)
-					pc.txSize.Add(batchBytes)
-					pc.fail()
-					return
-				}
-				_, err := bw.Write(p)
-				batchPkts++
-				batchBytes += uint64(len(p))
-				putPkt(p) // bufio has copied it (or written it through)
-				if err != nil {
-					bw.Reset(nil)
-					poolWriterPool.Put(bw)
-					pc.tx.Add(batchPkts)
-					pc.txSize.Add(batchBytes)
-					pc.fail()
-					return
-				}
-				select {
-				case p = <-pc.q:
-					continue
-				default:
-				}
-				break
+		case b := <-pc.q:
+			if n := len(b) - 2; n > 0 {
+				pc.qb.Add(-int64(n))
 			}
+			if pc.txm != nil {
+				pc.txm.XORKeyStream(b[:2], b[:2])
+			}
+			// Fast path: single packet ready -> write directly with 0 staging copy and 0 pool touches.
+			var b2 []byte
+			select {
+			case b2 = <-pc.q:
+			default:
+				err := pc.writeDirect(b)
+				blen := uint64(len(b))
+				putPkt(b)
+				pc.tx.Add(1)
+				pc.txSize.Add(blen)
+				if err != nil {
+					pc.fail()
+					return
+				}
+				continue
+			}
+			if n := len(b2) - 2; n > 0 {
+				pc.qb.Add(-int64(n))
+			}
+			if pc.txm != nil {
+				pc.txm.XORKeyStream(b2[:2], b2[:2])
+			}
+			if directTCP {
+				pkts[0], iovs[0] = b, b
+				pkts[1], iovs[1] = b2, b2
+				k := 2
+				batchBytes := uint64(len(b) + len(b2))
+				for k < len(pkts) {
+					select {
+					case bn := <-pc.q:
+						if n := len(bn) - 2; n > 0 {
+							pc.qb.Add(-int64(n))
+						}
+						if pc.txm != nil {
+							pc.txm.XORKeyStream(bn[:2], bn[:2])
+						}
+						pkts[k], iovs[k] = bn, bn
+						batchBytes += uint64(len(bn))
+						k++
+					default:
+						goto flushVec
+					}
+				}
+			flushVec:
+				vecBufs = net.Buffers(iovs[:k])
+				err := pc.writeVec(&vecBufs)
+				vecBufs = nil
+				for i := 0; i < k; i++ {
+					putPkt(pkts[i])
+					pkts[i] = nil
+					iovs[i] = nil
+				}
+				pc.tx.Add(uint64(k))
+				pc.txSize.Add(batchBytes)
+				if err != nil {
+					pc.fail()
+					return
+				}
+				continue
+			}
+			// Wrapped conn (TLS / WS / WSS / H2 / H2C / gRPC): coalesce into a pooled 64 KB staging buffer.
+			stage := rdPool.Get().(*[rdChunk]byte)
+			buf := stage[:]
+			off := 0
+			var batchPkts, batchBytes uint64
+			flushStage := func() error {
+				if off == 0 {
+					return nil
+				}
+				err := pc.writeDirect(buf[:off])
+				off = 0
+				return err
+			}
+			addPkt := func(pkt []byte) error {
+				batchPkts++
+				batchBytes += uint64(len(pkt))
+				if len(pkt) > len(buf) {
+					if err := flushStage(); err != nil {
+						putPkt(pkt)
+						return err
+					}
+					err := pc.writeDirect(pkt)
+					putPkt(pkt)
+					return err
+				}
+				if off+len(pkt) > len(buf) {
+					if err := flushStage(); err != nil {
+						putPkt(pkt)
+						return err
+					}
+				}
+				off += copy(buf[off:], pkt)
+				putPkt(pkt)
+				return nil
+			}
+			err := addPkt(b)
+			if err == nil {
+				err = addPkt(b2)
+			}
+			for err == nil {
+				select {
+				case bn := <-pc.q:
+					if n := len(bn) - 2; n > 0 {
+						pc.qb.Add(-int64(n))
+					}
+					if pc.txm != nil {
+						pc.txm.XORKeyStream(bn[:2], bn[:2])
+					}
+					err = addPkt(bn)
+				default:
+					goto flushWrapped
+				}
+			}
+		flushWrapped:
+			if err == nil {
+				err = flushStage()
+			}
+			rdPool.Put(stage)
 			pc.tx.Add(batchPkts)
 			pc.txSize.Add(batchBytes)
-			pc.lastTx.Store(time.Now().UnixNano())
-			err := bw.Flush()
-			bw.Reset(nil)
-			poolWriterPool.Put(bw)
 			if err != nil {
 				pc.fail()
 				return
@@ -644,7 +748,7 @@ func (pc *poolConn) fill(slab **rxSlab, r, w *int, need int, big *bool, smallStr
 	}
 	minRoom := poolSlabMin
 	if len(cur.buf) == poolSmallSlab {
-		minRoom = 1024
+		minRoom = 512
 	}
 	if len(cur.buf)-*r < need || len(cur.buf)-*w < minRoom {
 		ns := getRxSlab(*big)
@@ -659,12 +763,12 @@ func (pc *poolConn) fill(slab **rxSlab, r, w *int, need int, big *bool, smallStr
 		if n > 0 {
 			*w += n
 			readAny = true
-			if !*big && n >= 2048 {
+			if !*big && n >= 1536 {
 				*big = true
 				*smallStreak = 0
 			} else if *big {
 				if n < 512 {
-					if *smallStreak++; *smallStreak >= 8 {
+					if *smallStreak++; *smallStreak >= 4 {
 						*big = false
 						*smallStreak = 0
 					}
@@ -908,25 +1012,26 @@ type PoolDialFunc func(ctx context.Context) (net.Conn, error)
 
 // TCPPoolClient is the client PacketIO over a pool of framed connections. The lane is ignored.
 type TCPPoolClient struct {
-	dial      func(ctx context.Context, slot int) (net.Conn, error)
-	hook      atomic.Pointer[func(ctx context.Context, slot int, inner func(context.Context, int) (net.Conn, error)) (net.Conn, error)] // SetDialHook, wraps dial (fake-SNI)
-	tlsFn     func() (string, string, bool)                                                                                             // TLS fingerprint, mode and ECH state, nil for non-TLS carriers
-	noDirect  bool                                                                                                                      // HTTP carrier: keep 4 KB MTU unless wrapped in ReverseDialRaw (3.3.8)
-	ps        *peerSet
-	peer      poolAddr
-	remIP     atomic.Value // string: remote IP of the newest connection
-	id        [8]byte
-	slots     []atomic.Pointer[poolConn]
-	rx        chan poolRx
-	prevSlab  *rxSlab     // owned by Recv goroutine: released on the next Recv call
-	prevSlabs [16]*rxSlab // owned by Recv goroutine: released on the next recvBatch call
-	prevSlabN int
-	done      chan struct{}
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	rr        atomic.Uint32
-	once      sync.Once
+	dial       func(ctx context.Context, slot int) (net.Conn, error)
+	hook       atomic.Pointer[func(ctx context.Context, slot int, inner func(context.Context, int) (net.Conn, error)) (net.Conn, error)] // SetDialHook, wraps dial (fake-SNI)
+	tlsFn      func() (string, string, bool)                                                                                             // TLS fingerprint, mode and ECH state, nil for non-TLS carriers
+	noDirect   bool                                                                                                                      // HTTP carrier: keep 4 KB MTU unless wrapped in ReverseDialRaw (3.3.8)
+	ps         *peerSet
+	peer       poolAddr
+	peerCached atomic.Pointer[net.Addr] // pre-boxed net.Addr for Recv/recvBatch (0 allocs per packet)
+	remIP      atomic.Value             // string: remote IP of the newest connection
+	id         [8]byte
+	slots      []atomic.Pointer[poolConn]
+	rx         chan poolRx
+	prevSlab   *rxSlab     // owned by Recv goroutine: released on the next Recv call
+	prevSlabs  [16]*rxSlab // owned by Recv goroutine: released on the next recvBatch call
+	prevSlabN  int
+	done       chan struct{}
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	rr         atomic.Uint32
+	once       sync.Once
 
 	keepSlow   atomic.Bool                // never close a connection for delivering below its share (SetKeepSlow)
 	maxBackoff atomic.Int64               // cap of the redial backoff in ns (0: poolBackoffMax)
@@ -1111,6 +1216,8 @@ func newSlotPoolClientInit(dial func(ctx context.Context, slot int) (net.Conn, e
 		return nil, err
 	}
 	c.peer = poolAddr{key: "server"}
+	var initPeer net.Addr = c.peer
+	c.peerCached.Store(&initPeer)
 	if initFn != nil {
 		initFn(c)
 	}
@@ -1224,10 +1331,11 @@ func (c *TCPPoolClient) noteUp() {
 	}
 }
 
-func (c *TCPPoolClient) peerAddr() poolAddr {
-	a := c.peer
-	a.ip, _ = c.remIP.Load().(string)
-	return a
+func (c *TCPPoolClient) peerAddr() net.Addr {
+	if p := c.peerCached.Load(); p != nil {
+		return *p
+	}
+	return c.peer
 }
 
 func (c *TCPPoolClient) sleep(d time.Duration) bool {
@@ -1292,10 +1400,18 @@ func (c *TCPPoolClient) slotLoop(i int) {
 			continue
 		}
 		c.noteUp()
+		var rip string
 		if ra, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
-			c.remIP.Store(ra.IP.String())
+			rip = ra.IP.String()
 		} else if conn.RemoteAddr() != nil {
-			c.remIP.Store(addrIP(conn.RemoteAddr()))
+			rip = addrIP(conn.RemoteAddr())
+		}
+		if rip != "" {
+			if prev, _ := c.remIP.Load().(string); prev != rip {
+				c.remIP.Store(rip)
+				var a net.Addr = poolAddr{key: c.peer.key, ip: rip}
+				c.peerCached.Store(&a)
+			}
 		}
 		pc := newPoolConn(conn)
 		pc.txm, pc.rxm = txm, rxm
@@ -1410,7 +1526,7 @@ func (c *TCPPoolClient) sendOne(p []byte, path int, now int64) {
 		}
 	}
 	if pc != nil {
-		pc.enqueue(append(getPkt(len(p))[:0], p...)) // full queue: drop, the session repairs it
+		pc.enqueueFramed(p) // full queue: drop, the session repairs it
 	}
 }
 
@@ -1595,6 +1711,8 @@ func (c *TCPPoolClient) releasePrevSlabs() {
 	}
 	c.prevSlabN = 0
 }
+
+func (c *TCPPoolClient) releaseBatch() { c.releasePrevSlabs() }
 
 func (c *TCPPoolClient) Recv() ([]byte, int, net.Addr, error) {
 	c.releasePrevSlabs()
@@ -1961,7 +2079,7 @@ func (s *TCPPoolServer) handle(c net.Conn) {
 		pc.fail()
 		return
 	}
-	src := poolAddr{key: key, ip: addrIP(c.RemoteAddr())}
+	var src net.Addr = poolAddr{key: key, ip: ip}
 	pc.serve(&s.wg, func(p []byte, slab *rxSlab) bool {
 		select {
 		case s.rx <- rxPkt{p: p, slab: slab, src: src}:
@@ -2118,7 +2236,7 @@ func (s *TCPPoolServer) SendTo(p []byte, lane int, dst net.Addr) error {
 	}
 	pc := pickConnTrusted(conns, lane, int(s.rr.Add(1)), ts)
 	if pc != nil {
-		pc.enqueue(append(getPkt(len(p))[:0], p...))
+		pc.enqueueFramed(p)
 	}
 	if ts != nil {
 		s.sweepUntrusted(conns, ts)
@@ -2147,7 +2265,7 @@ func (s *TCPPoolServer) SendBatchTo(ps [][]byte, lanes []int, dst net.Addr) erro
 			lane = lanes[i]
 		}
 		if pc := pickConnTrustedAt(conns, lane, base+i, ts, now); pc != nil {
-			pc.enqueue(append(getPkt(len(p))[:0], p...))
+			pc.enqueueFramed(p)
 		}
 	}
 	if ts != nil {

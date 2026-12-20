@@ -62,7 +62,7 @@ type Datagram struct {
 // counts a drop when the queue is full, the session is closed, or p is bigger than MaxDatagram. A datagram that
 // does not fit one packet goes out in pieces (see Fragments above).
 func (s *Session) SendDatagram(flow uint64, port int, p []byte) bool {
-	f := make([]byte, 0, len(p)+24)
+	f := getPkt(len(p) + 24)[:0]
 	f = append(f, frDgram)
 	f = appendUv(f, flow)
 	f = appendUv(f, uint64(port))
@@ -71,42 +71,62 @@ func (s *Session) SendDatagram(flow uint64, port int, p []byte) bool {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		putPkt(f)
 		return false
 	}
 	mtu := s.dgramMTU()
-	var frames [][]byte
 	if len(f) <= mtu {
-		frames = [][]byte{f}
-	} else {
-		piece := mtu - fragHdrMax
-		cnt := (len(p) + piece - 1) / piece
-		if piece <= 0 || cnt > dgramFragMax {
-			s.stats.DgramDropSize++
+		if len(s.dq)+1 > dgramQueueMax || s.dqBytes+len(f) > dgramQueueBytes {
+			s.stats.DgramDropQueue++
 			s.mu.Unlock()
+			putPkt(f)
 			return false
 		}
-		id := s.fragID
-		s.fragID++
-		for i := 0; i < cnt; i++ {
-			d := p[i*piece : min(len(p), (i+1)*piece)]
-			g := make([]byte, 0, len(d)+fragHdrMax)
-			g = append(g, frDgramFrag)
-			g = appendUv(g, flow)
-			g = appendUv(g, uint64(port))
-			g = appendUv(g, id)
-			g = appendUv(g, uint64(i))
-			g = appendUv(g, uint64(cnt))
-			g = appendUv(g, uint64(len(d)))
-			frames = append(frames, append(g, d...))
-		}
+		s.dq = append(s.dq, f)
+		s.dqBytes += len(f)
+		s.maySend.Store(true)
+		s.mu.Unlock()
+		s.kick()
+		return true
 	}
-	n := 0
-	for _, g := range frames {
-		n += len(g)
+	putPkt(f)
+	piece := mtu - fragHdrMax
+	cnt := (len(p) + piece - 1) / piece
+	if piece <= 0 || cnt > dgramFragMax {
+		s.stats.DgramDropSize++
+		s.mu.Unlock()
+		return false
 	}
-	if len(s.dq)+len(frames) > dgramQueueMax || s.dqBytes+n > dgramQueueBytes {
+	if len(s.dq)+cnt > dgramQueueMax {
 		s.stats.DgramDropQueue++
 		s.mu.Unlock()
+		return false
+	}
+	id := s.fragID
+	s.fragID++
+	var fragBuf [4][]byte
+	frames := fragBuf[:0]
+	n := 0
+	for i := 0; i < cnt; i++ {
+		d := p[i*piece : min(len(p), (i+1)*piece)]
+		g := getPkt(len(d) + fragHdrMax)[:0]
+		g = append(g, frDgramFrag)
+		g = appendUv(g, flow)
+		g = appendUv(g, uint64(port))
+		g = appendUv(g, id)
+		g = appendUv(g, uint64(i))
+		g = appendUv(g, uint64(cnt))
+		g = appendUv(g, uint64(len(d)))
+		g = append(g, d...)
+		frames = append(frames, g)
+		n += len(g)
+	}
+	if s.dqBytes+n > dgramQueueBytes {
+		s.stats.DgramDropQueue++
+		s.mu.Unlock()
+		for _, g := range frames {
+			putPkt(g)
+		}
 		return false
 	}
 	if len(frames) > 1 {
@@ -118,6 +138,15 @@ func (s *Session) SendDatagram(flow uint64, port int, p []byte) bool {
 	s.mu.Unlock()
 	s.kick()
 	return true
+}
+
+// dropDgrams returns all queued datagram frame buffers to the packet pool (called under s.mu on Close/resetAll).
+func (s *Session) dropDgrams() {
+	for i, f := range s.dq {
+		putPkt(f)
+		s.dq[i] = nil
+	}
+	s.dq, s.dqBytes = nil, 0
 }
 
 // MaxDatagram is the largest payload SendDatagram accepts (conservative: 10-byte flow id).
@@ -138,8 +167,9 @@ func (s *Session) Done() <-chan struct{} { return s.stop }
 // head-of-line stalling the entire datagram queue (4.6.4).
 func (s *Session) takeDgrams(dst []byte, room, pathMTU int, shared bool) []byte {
 	limit := room
-	for len(s.dq) > 0 {
-		f := s.dq[0]
+	head := 0
+	for head < len(s.dq) {
+		f := s.dq[head]
 		if len(dst)+len(f) > limit {
 			if len(dst) == 0 && room == pathMTU && len(f) > pathMTU {
 				if frags := refragDgram(f, pathMTU, s.fragID); len(frags) > 0 {
@@ -149,18 +179,21 @@ func (s *Session) takeDgrams(dst []byte, room, pathMTU int, shared bool) []byte 
 					for _, g := range frags {
 						newBytes += len(g)
 					}
-					rest := s.dq[1:]
+					rest := s.dq[head+1:]
 					dq := make([][]byte, 0, len(frags)+len(rest))
 					dq = append(dq, frags...)
 					dq = append(dq, rest...)
+					putPkt(f)
 					s.dq = dq
+					head = 0
 					s.dqBytes += newBytes - len(f)
 					continue
 				}
 				if !s.anyPathFits(len(f) + overhead) {
-					s.dq[0] = nil
-					s.dq = s.dq[1:]
+					s.dq[head] = nil
+					head++
 					s.dqBytes -= len(f)
+					putPkt(f)
 					s.stats.DgramDropSize++
 					continue
 				}
@@ -168,19 +201,30 @@ func (s *Session) takeDgrams(dst []byte, room, pathMTU int, shared bool) []byte 
 			break
 		}
 		dst = append(dst, f...)
-		s.dq[0] = nil
-		s.dq = s.dq[1:]
+		isFrag := f[0] == frDgramFrag
+		s.dq[head] = nil
+		head++
 		s.dqBytes -= len(f)
+		putPkt(f)
 		s.stats.DgramSent++ // a fragmented piece counts too: a dropped /stats undercounted UDP (audit 2026-10-22)
-		if f[0] == frDgramFrag {
+		if isFrag {
 			break // a piece is always the last frame: an older peer stops parsing at it
 		}
 		if shared {
 			limit = room / 2
 		}
 	}
-	if len(s.dq) == 0 {
-		s.dq, s.dqBytes = nil, 0
+	if head == len(s.dq) {
+		if cap(s.dq) > 64 {
+			s.dq = nil
+		} else {
+			s.dq = s.dq[:0]
+		}
+		s.dqBytes = 0
+	} else if head > 0 {
+		n := copy(s.dq, s.dq[head:])
+		clear(s.dq[n:])
+		s.dq = s.dq[:n]
 	}
 	return dst
 }
@@ -210,7 +254,7 @@ func refragDgram(f []byte, pathMTU int, id uint64) [][]byte {
 	frames := make([][]byte, 0, cnt)
 	for i := 0; i < cnt; i++ {
 		d := data[i*piece : min(len(data), (i+1)*piece)]
-		g := make([]byte, 0, len(d)+fragHdrMax)
+		g := getPkt(len(d) + fragHdrMax)[:0]
 		g = append(g, frDgramFrag)
 		g = appendUv(g, flow)
 		g = appendUv(g, port)

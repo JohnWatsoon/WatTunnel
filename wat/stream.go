@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"math"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,12 +26,32 @@ type seg struct {
 	data []byte
 }
 
+// monoEpoch anchors monotonic int64 timestamps (ns since process start - 24h) so per-stream timers and
+// session tombstones carry 0 GC pointers and stay immune to wall-clock jumps. 0 means unset.
+var monoEpoch = time.Now().Add(-24 * time.Hour)
+
+func monoNS(t time.Time) int64 {
+	ns := t.Sub(monoEpoch).Nanoseconds()
+	if ns == 0 {
+		return 1
+	}
+	return ns
+}
+
 // Stream is one reliable, ordered byte stream (one TCP connection) inside a Session.
-// Fields are ordered to minimize struct padding across hundreds of concurrent streams.
+// Pointer-bearing fields come first and all scalar fields follow, so Go's GC scan bitmap stops early
+// across hundreds/thousands of concurrent streams.
 type Stream struct {
-	s         *Session
-	fg        *fairGroup
-	err       error
+	s      *Session
+	fg     *fairGroup
+	err    error
+	rc, wc sync.Cond // readers / writers wait on these (both guarded by s.mu)
+	snd    sndQueue  // unacknowledged data; its first byte is stream offset sbase
+	ready  rdQueue   // in-order bytes Read has not taken yet
+	retx   []frameRef
+	acked  rangeSet
+	segs   []seg
+
 	id        uint64
 	sbase     uint64
 	snext     uint64 // next never-sent offset
@@ -49,24 +68,16 @@ type Stream struct {
 	tuneRx    uint64 // rnext at the start of the current measuring epoch
 	rhigh     uint64 // highest stream offset received so far, in order or not (tuneWindow: did the sender hit our edge?)
 	peerFinO  uint64
+	heatAtNS  int64 // monoNS when heat was last decayed (0 = unset)
+	slowAtNS  int64 // monoNS for tuneSlow (0 = unset)
+	tuneAtNS  int64 // monoNS for tuneWindow (0 = unset)
 
-	heatAt time.Time // when heat was last decayed
-	slowAt time.Time
-	tuneAt time.Time
-
-	rc, wc sync.Cond // readers / writers wait on these (both guarded by s.mu)
-
-	snd   sndQueue // unacknowledged data; its first byte is stream offset sbase
-	ready rdQueue  // in-order bytes Read has not taken yet
-	retx  []frameRef
-	acked rangeSet
-	segs  []seg
-
-	pin    int    // direct pool: the stream's connection slot, handed out round-robin (Session.pinNext)
-	group  uint32 // fair-queue group (SetGroup): the public port the stream belongs to
-	rcWait int32  // goroutines currently blocked in rc.Wait (guarded by s.mu)
-	wcWait int32  // goroutines currently blocked in wc.Wait (guarded by s.mu)
-	wcWant int    // smallest chunk (<= 64 KB) a blocked writer wants before waking (coalesces bulk wakeups)
+	segHead int    // index of first live out-of-order segment in segs (avoids cap-draining st.segs[1:])
+	pin     int    // direct pool: the stream's connection slot, handed out round-robin (Session.pinNext)
+	wcWant  int    // smallest chunk (<= 64 KB) a blocked writer wants before waking (coalesces bulk wakeups)
+	group   uint32 // fair-queue group (SetGroup): the public port the stream belongs to
+	rcWait  int32  // goroutines currently blocked in rc.Wait (guarded by s.mu)
+	wcWait  int32  // goroutines currently blocked in wc.Wait (guarded by s.mu)
 
 	finQueued   bool
 	finSent     bool
@@ -212,17 +223,21 @@ func (st *Stream) writeCap() int {
 // RTTs of what the reader actually consumed (at least slowWinMin); when the backlog runs dry it grows back by half. The
 // advertised limit never moves back, updates just pause, so an older sender is unaffected (2.4.3).
 func (st *Stream) tuneSlow(now time.Time) {
-	if st.slowAt.IsZero() {
-		st.slowAt, st.slowC = now, st.consumed
+	nowNS := monoNS(now)
+	if st.slowAtNS == 0 {
+		st.slowAtNS, st.slowC = nowNS, st.consumed
 		return
 	}
 	rtt := max(st.s.cc.srtt, 5*time.Millisecond)
-	el := now.Sub(st.slowAt)
+	el := time.Duration(nowNS - st.slowAtNS)
 	if el < rtt {
+		if el < 0 {
+			st.slowAtNS = nowNS
+		}
 		return
 	}
 	used := st.consumed - st.slowC
-	st.slowAt, st.slowC = now, st.consumed
+	st.slowAtNS, st.slowC = nowNS, st.consumed
 	lim := st.win
 	if st.slowWin > 0 {
 		lim = st.slowWin
@@ -251,20 +266,24 @@ func (st *Stream) tuneWindow(now time.Time) {
 	if s.noWinTune {
 		return
 	}
-	if st.tuneAt.IsZero() {
-		st.tuneAt, st.tuneRx = now, st.rnext
+	nowNS := monoNS(now)
+	if st.tuneAtNS == 0 {
+		st.tuneAtNS, st.tuneRx = nowNS, st.rnext
 		return
 	}
 	rtt := s.cc.srtt
 	if rtt < 5*time.Millisecond {
 		rtt = 5 * time.Millisecond
 	}
-	if now.Sub(st.tuneAt) < rtt {
+	if dt := time.Duration(nowNS - st.tuneAtNS); dt < rtt {
+		if dt < 0 {
+			st.tuneAtNS = nowNS
+		}
 		return
 	}
 	got := st.rnext - st.tuneRx
 	edge := st.tuneEdge
-	st.tuneAt, st.tuneRx, st.tuneEdge = now, st.rnext, false
+	st.tuneAtNS, st.tuneRx, st.tuneEdge = nowNS, st.rnext, false
 	// Grow when the sender filled half the window in one RTT, or when it ran into the advertised edge at all. The
 	// second case is a lossy multi-connection path (2.4.18): one connection stalled in a TCP retransmit holds the
 	// in-order point back while the others fill the window with out-of-order data, so in-order arrivals per RTT never
@@ -462,7 +481,10 @@ func (s *Session) killStream(st *Stream, err error) {
 	if s.lastRxSt == st {
 		s.lastRxSt = nil
 	}
-	s.tomb[st.id] = s.now
+	if s.lastAckSt == st {
+		s.lastAckSt = nil
+	}
+	s.tomb[st.id] = monoNS(s.now)
 	st.dropRxBuffers()
 	st.wakeReaders()
 	st.wakeWriters()
@@ -505,7 +527,10 @@ func (st *Stream) maybeFinish() {
 	if s.lastRxSt == st {
 		s.lastRxSt = nil
 	}
-	s.tomb[st.id] = s.now
+	if s.lastAckSt == st {
+		s.lastAckSt = nil
+	}
+	s.tomb[st.id] = monoNS(s.now)
 	if extra := st.win - streamWindow; extra > 0 {
 		if s.winExtra >= extra {
 			s.winExtra -= extra
@@ -601,7 +626,12 @@ func (st *Stream) emit(p []byte, sp *sentPkt, room int) (np []byte, sent, fit bo
 			n = piece
 			fin = false
 		} else {
-			st.retx = st.retx[1:]
+			if len(st.retx) == 1 {
+				st.retx = st.retx[:0]
+			} else {
+				copy(st.retx, st.retx[1:])
+				st.retx = st.retx[:len(st.retx)-1]
+			}
 		}
 		p = st.appendFrame(p, off, n, fin)
 		sp.frames = append(sp.frames, frameRef{st.id, off, n, fin})
@@ -670,7 +700,7 @@ func (st *Stream) insert(off uint64, data []byte) {
 			st.tuneEdge = true
 		}
 	}
-	if off == st.rnext && len(st.segs) == 0 && len(data) > 0 { // in order, nothing buffered: no copy into a segment first
+	if off == st.rnext && st.segHead == len(st.segs) && len(data) > 0 { // in order, nothing buffered: no copy into a segment first
 		st.holdRx(len(data))
 		st.appendReady(data)
 		st.rnext += uint64(len(data))
@@ -685,7 +715,17 @@ func (st *Stream) insert(off uint64, data []byte) {
 			data, off = data[skip:], off+skip
 			continue
 		}
-		i := sort.Search(len(st.segs), func(i int) bool { return st.segs[i].off+uint64(len(st.segs[i].data)) > off })
+		// Inline binary search in live segments st.segs[st.segHead:] (no sort.Search closure overhead).
+		lo, hi := st.segHead, len(st.segs)
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if st.segs[mid].off+uint64(len(st.segs[mid].data)) > off {
+				hi = mid
+			} else {
+				lo = mid + 1
+			}
+		}
+		i := lo
 		if i < len(st.segs) && st.segs[i].off <= off {
 			skip := st.segs[i].off + uint64(len(st.segs[i].data)) - off
 			if skip >= uint64(len(data)) {
@@ -701,6 +741,14 @@ func (st *Stream) insert(off uint64, data []byte) {
 		cp := getPkt(int(limit))
 		copy(cp, data[:limit])
 		st.holdRx(len(cp))
+		// Compact before append would allocate when dead slots sit at the head.
+		if st.segHead > 0 && len(st.segs) == cap(st.segs) {
+			n := copy(st.segs, st.segs[st.segHead:])
+			clear(st.segs[n:])
+			st.segs = st.segs[:n]
+			i -= st.segHead
+			st.segHead = 0
+		}
 		// Fast append: arrivals behind a hole usually ascend (retransmit stream order), so appending
 		// skips the O(n) shift-insert that dominated the out-of-order path at a 4 MB window (audit
 		// 2026-10-22); the shift stays for a true middle insert.
@@ -713,15 +761,26 @@ func (st *Stream) insert(off uint64, data []byte) {
 		}
 		data, off = data[limit:], off+limit
 	}
-	for len(st.segs) > 0 && st.segs[0].off == st.rnext {
-		st.appendReady(st.segs[0].data)
-		st.rnext += uint64(len(st.segs[0].data))
-		putPkt(st.segs[0].data)
-		st.segs[0].data = nil
-		st.segs = st.segs[1:]
+	for st.segHead < len(st.segs) && st.segs[st.segHead].off == st.rnext {
+		sg := st.segs[st.segHead]
+		st.appendReady(sg.data)
+		st.rnext += uint64(len(sg.data))
+		putPkt(sg.data)
+		st.segs[st.segHead].data = nil
+		st.segHead++
 	}
-	if len(st.segs) == 0 {
-		st.segs = st.segs[:0]
+	if st.segHead == len(st.segs) {
+		if cap(st.segs) > 32 {
+			st.segs = nil
+		} else {
+			st.segs = st.segs[:0]
+		}
+		st.segHead = 0
+	} else if st.segHead >= 32 && st.segHead*2 >= len(st.segs) {
+		n := copy(st.segs, st.segs[st.segHead:])
+		clear(st.segs[n:])
+		st.segs = st.segs[:n]
+		st.segHead = 0
 	}
 	if st.peerFin && st.rnext == st.peerFinO {
 		st.eof = true
@@ -752,44 +811,55 @@ func (st *Stream) releaseRx(n int) { rxHeld.Add(-int64(n)) }
 // idempotent: a second call finds the buffers empty and releases nothing.
 func (st *Stream) dropRxBuffers() {
 	n := st.ready.n
-	for _, sg := range st.segs {
-		n += len(sg.data)
-		putPkt(sg.data)
+	for i := st.segHead; i < len(st.segs); i++ {
+		n += len(st.segs[i].data)
+		putPkt(st.segs[i].data)
 	}
 	rxHeld.Add(-int64(n))
 	st.ready.reset()
 	st.segs = nil
+	st.segHead = 0
 }
 
-// rdQueue holds received in-order bytes as a queue of pooled chunks (2.5.1). A stream starting with a small burst
-// (<= rdSmallChunk) takes a 4 KB chunk so hundreds of interactive streams do not pin 64 KB each; any larger write
-// or subsequent chunk uses 64 KB. Drained or idle streams hold no memory.
+// rdQueue holds received in-order bytes as a queue of pooled chunks (2.5.1). A stream starting with a tiny burst
+// (<= 512 B) takes a 512 B chunk, up to 4 KB takes a 4 KB chunk, and larger writes or subsequent chunks use 64 KB.
+// Inline chBuf[1] eliminates the slice-header heap allocation for single-chunk streams; drained streams hold 0 B.
 type rdQueue struct {
-	ch [][]byte
-	r  int // read offset in ch[0]
-	w  int // write offset in the last chunk
-	n  int // unread bytes
+	ch    [][]byte
+	chBuf [1][]byte
+	r     int // read offset in ch[0]
+	w     int // write offset in the last chunk
+	n     int // unread bytes
 }
 
 const (
+	rdTinyChunk  = 512
 	rdSmallChunk = 4 << 10
 	rdChunk      = 64 << 10
 )
 
 var (
+	rdTinyPool  = sync.Pool{New: func() any { return new([rdTinyChunk]byte) }}
 	rdSmallPool = sync.Pool{New: func() any { return new([rdSmallChunk]byte) }}
 	rdPool      = sync.Pool{New: func() any { return new([rdChunk]byte) }}
 )
 
-func getChunk(small bool) []byte {
-	if small {
-		return rdSmallPool.Get().(*[rdSmallChunk]byte)[:]
+func getChunkFor(first bool, n int) []byte {
+	if first {
+		if n <= rdTinyChunk {
+			return rdTinyPool.Get().(*[rdTinyChunk]byte)[:]
+		}
+		if n <= rdSmallChunk {
+			return rdSmallPool.Get().(*[rdSmallChunk]byte)[:]
+		}
 	}
 	return rdPool.Get().(*[rdChunk]byte)[:]
 }
 
 func putChunk(c []byte) {
 	switch cap(c) {
+	case rdTinyChunk:
+		rdTinyPool.Put((*[rdTinyChunk]byte)(c[:rdTinyChunk]))
 	case rdSmallChunk:
 		rdSmallPool.Put((*[rdSmallChunk]byte)(c[:rdSmallChunk]))
 	case rdChunk:
@@ -800,7 +870,10 @@ func putChunk(c []byte) {
 func (q *rdQueue) write(p []byte) {
 	for len(p) > 0 {
 		if len(q.ch) == 0 || q.w == len(q.ch[len(q.ch)-1]) {
-			q.ch = append(q.ch, getChunk(len(q.ch) == 0 && len(p) <= rdSmallChunk))
+			if q.ch == nil {
+				q.ch = q.chBuf[:0]
+			}
+			q.ch = append(q.ch, getChunkFor(len(q.ch) == 0, len(p)))
 			q.w = 0
 		}
 		last := q.ch[len(q.ch)-1]
@@ -845,7 +918,8 @@ func (q *rdQueue) popChunk() (chunk []byte, start, end int) {
 	if len(q.ch) == 1 {
 		end = q.w
 		q.ch[0] = nil
-		if cap(q.ch) > 8 {
+		q.chBuf[0] = nil
+		if cap(q.ch) > 8 || cap(q.ch) <= 1 {
 			q.ch = nil
 		} else {
 			q.ch = q.ch[:0]
@@ -868,11 +942,13 @@ func (q *rdQueue) reset() {
 		}
 	}
 	clear(q.ch)
-	if cap(q.ch) > 8 {
-		*q = rdQueue{}
+	q.chBuf[0] = nil
+	if cap(q.ch) > 8 || cap(q.ch) <= 1 {
+		q.ch = nil
 	} else {
-		*q = rdQueue{ch: q.ch[:0]}
+		q.ch = q.ch[:0]
 	}
+	q.r, q.w, q.n = 0, 0, 0
 }
 
 // prioHalfLife is how fast a stream's recent volume decays when the scheduler sorts interactive from bulk (3.0.0).
@@ -883,20 +959,27 @@ func (q *rdQueue) reset() {
 // first prioBytes, as before.
 const prioHalfLife = time.Second
 
-// cool decays heat to now and returns it. Skips math.Exp2 below 5 ms (without advancing heatAt) so decay stays
+// cool decays heat to now and returns it. Skips math.Exp2 below 5 ms (without advancing heatAtNS) so decay stays
 // accurate while avoiding per-packet transcendental calls during bursts.
 func (st *Stream) cool(now time.Time) float64 {
+	nowNS := monoNS(now)
 	if st.heat == 0 {
-		st.heatAt = now
+		st.heatAtNS = nowNS
 		return 0
 	}
-	if dt := now.Sub(st.heatAt); dt >= 5*time.Millisecond {
+	if st.heatAtNS == 0 {
+		st.heatAtNS = nowNS
+		return st.heat
+	}
+	if dt := time.Duration(nowNS - st.heatAtNS); dt >= 5*time.Millisecond {
 		if dt >= 32*prioHalfLife {
 			st.heat = 0
 		} else {
 			st.heat *= math.Exp2(-dt.Seconds() / prioHalfLife.Seconds())
 		}
-		st.heatAt = now
+		st.heatAtNS = nowNS
+	} else if dt < 0 {
+		st.heatAtNS = nowNS
 	}
 	return st.heat
 }
@@ -904,21 +987,25 @@ func (st *Stream) cool(now time.Time) float64 {
 // bulky: the stream sent prioBytes or more recently (it goes to the fair-queued bulk class, not the interactive one).
 func (st *Stream) bulky(now time.Time) bool { return st.cool(now) >= prioBytes }
 
-// sndQueue holds a stream's unacknowledged bytes as pooled chunks (3.2.0): a 4 KB first chunk for small bursts so
-// hundreds of interactive streams do not pin 64 KB each, and 64 KB chunks for bulk transfers. Only ch[0] may be
-// rdSmallChunk; every subsequent chunk is rdChunk, keeping appendRange O(1).
+// sndQueue holds a stream's unacknowledged bytes as pooled chunks (3.2.0): a 512 B or 4 KB first chunk for small
+// bursts so hundreds of interactive streams do not pin 64 KB each, and 64 KB chunks for bulk transfers. Only ch[0]
+// may be < rdChunk; every subsequent chunk is rdChunk, keeping appendRange O(1).
 type sndQueue struct {
-	ch [][]byte
-	r  int // offset of the first held byte in ch[0]
-	w  int // write offset in the last chunk
-	n  int // bytes held
+	ch    [][]byte
+	chBuf [1][]byte
+	r     int // offset of the first held byte in ch[0]
+	w     int // write offset in the last chunk
+	n     int // bytes held
 }
 
 func (q *sndQueue) write(p []byte) {
 	sndHeld.Add(int64(len(p)))
 	for len(p) > 0 {
 		if len(q.ch) == 0 || q.w == len(q.ch[len(q.ch)-1]) {
-			q.ch = append(q.ch, getChunk(len(q.ch) == 0 && len(p) <= rdSmallChunk))
+			if q.ch == nil {
+				q.ch = q.chBuf[:0]
+			}
+			q.ch = append(q.ch, getChunkFor(len(q.ch) == 0, len(p)))
 			q.w = 0
 		}
 		last := q.ch[len(q.ch)-1]
@@ -980,11 +1067,13 @@ func (q *sndQueue) release() {
 		}
 	}
 	clear(q.ch)
-	if cap(q.ch) > 8 {
-		*q = sndQueue{}
+	q.chBuf[0] = nil
+	if cap(q.ch) > 8 || cap(q.ch) <= 1 {
+		q.ch = nil
 	} else {
-		*q = sndQueue{ch: q.ch[:0]}
+		q.ch = q.ch[:0]
 	}
+	q.r, q.w, q.n = 0, 0, 0
 }
 
 // Process-wide memory accounting (3.2.0): send bytes held by every stream of every session, and the receive-window

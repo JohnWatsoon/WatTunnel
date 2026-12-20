@@ -162,6 +162,8 @@ func (b *subIO) releasePrev() {
 	b.prevPktN = 0
 }
 
+func (b *subIO) releaseBatch() { b.releasePrev() }
+
 // recvMasked is the internal server receive path (maskedReceiver) that also reports whether Server.run already
 // unmasked p[:hdrLen], eliminating a redundant 20-round ChaCha20 block per received packet.
 func (b *subIO) recvMasked() ([]byte, int, net.Addr, bool, error) {
