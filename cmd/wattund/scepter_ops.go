@@ -50,7 +50,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/mgr"
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
@@ -165,9 +165,22 @@ const scepterLinkWait = 4 * time.Second
 // server, which owns no yml the cockpit could collide with by name).
 func newFileScepterOps(conf, self string, known func(string) bool, logf func(string, ...any)) *fileScepterOps {
 	o := &fileScepterOps{
-		conf: conf, self: self, maxTunnels: scepterMaxTunnels, known: known, fwOpen: mgr.FWOpenQuiet, logf: logf,
+		conf: conf, self: self, maxTunnels: scepterMaxTunnels, known: known, fwOpen: sysutil.FWOpenQuiet, logf: logf,
 		unit: func(name, action string) error {
-			u := "wattun@" + name
+			if sup := activeSupervisor(); sup != nil {
+				switch action {
+				case "start":
+					return sup.Enable(name, true)
+				case "stop":
+					return sup.Stop(name)
+				case "restart":
+					return sup.Restart(name)
+				case "disable":
+					return sup.Disable(name, false)
+				}
+				return fmt.Errorf("scepter ops: unknown unit action %q", action)
+			}
+			u := unitPrefix() + "@" + name
 			switch action {
 			case "start": // enable --now: covers a disabled unit too, idempotent when already up
 				return runSystemctl("enable", "--now", u)
@@ -181,7 +194,11 @@ func newFileScepterOps(conf, self string, known func(string) bool, logf func(str
 			return fmt.Errorf("scepter ops: unknown unit action %q", action)
 		},
 		active: func(name string) bool {
-			return exec.Command("systemctl", "is-active", "--quiet", "wattun@"+name).Run() == nil
+			if sup := activeSupervisor(); sup != nil {
+				st, ok := sup.Tunnels()[name]
+				return ok && st.State == "active"
+			}
+			return exec.Command("systemctl", "is-active", "--quiet", unitPrefix()+"@"+name).Run() == nil
 		},
 	}
 	o.sweepOrphanProbes()  // an engine restart forgets its timers: probes from the previous life must not linger
@@ -201,6 +218,8 @@ func (o *fileScepterOps) path(name, ext string) string {
 	return filepath.Join(o.conf, name+"."+ext)
 }
 
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+
 func (o *fileScepterOps) exists(name string) bool {
 	_, err := os.Stat(o.path(name, "yml"))
 	return err == nil
@@ -213,7 +232,7 @@ func (o *fileScepterOps) writeAtomic(path, content string) error {
 	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
 		return err
 	}
-	unlock, err := mgr.WriteLock() // plan D3: the console and the web panel write these files too
+	unlock, err := sysutil.WriteLock("") // plan D3: the console and the web panel write these files too
 	if err != nil {
 		os.Remove(tmp)
 		return err
@@ -234,15 +253,36 @@ func (o *fileScepterOps) refuseSelf(name string) (map[string]any, int) {
 
 // ---- tunnel.create ----
 
+// managerBinPath locates the companion wattun manager CLI binary (separate from wattund in Phase 3).
+func managerBinPath() string {
+	if v := os.Getenv("WAT_MGR_BIN"); v != "" {
+		return v
+	}
+	if exe, err := os.Executable(); err == nil {
+		sib := filepath.Join(filepath.Dir(exe), "wattun")
+		if _, err := os.Stat(sib); err == nil {
+			return sib
+		}
+	}
+	if _, err := os.Stat("/usr/local/bin/wattun"); err == nil {
+		return "/usr/local/bin/wattun"
+	}
+	if p, err := exec.LookPath("wattun"); err == nil {
+		return p
+	}
+	exe, _ := os.Executable()
+	return exe
+}
+
 // createAuto: carrier "auto" is the manager's Kharej auto tunnel (every carrier at once plus the test plan in its
 // token), so Kharej runs its own manager unattended and hands back the token; Iran then tests and picks (3.6.1).
 func (o *fileScepterOps) createAuto(name, ports, cdn, addr string) (map[string]any, int) {
 	if p := o.capFull(16); p != nil { // an auto tunnel brings up to 15 helpers
 		return p, wat.CodeRateLimited
 	}
-	bin, err := os.Executable()
-	if err != nil {
-		return map[string]any{"detail": err.Error()}, wat.CodeInternal
+	bin := managerBinPath()
+	if bin == "" {
+		return map[string]any{"detail": "wattun manager binary not found"}, wat.CodeInternal
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -252,7 +292,7 @@ func (o *fileScepterOps) createAuto(name, ports, cdn, addr string) (map[string]a
 	}
 	// addr: where the entry server reaches this one; the token carries it only when this host cannot find its own
 	// public IP, which is otherwise the better answer (the entry server may have dialed a private or old address)
-	if net.ParseIP(addr) != nil && mgr.PublicIPNow() == "" {
+	if net.ParseIP(addr) != nil && sysutil.PublicIPNow() == "" {
 		argv = append(argv, "--addr", addr)
 	}
 	cmd := exec.CommandContext(ctx, bin, argv...)
@@ -327,9 +367,9 @@ func (o *fileScepterOps) autoIP(name, ip string) error {
 	if o.autoIPRun != nil {
 		return o.autoIPRun(name, ip)
 	}
-	bin, err := os.Executable()
-	if err != nil {
-		return err
+	bin := managerBinPath()
+	if bin == "" {
+		return errors.New("wattun manager binary not found")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -809,9 +849,7 @@ func (o *fileScepterOps) checkBindCollisions(name string, binds map[int]string) 
 // parseConfig with a nil known-set: these files were accepted by their own units at start.
 func (o *fileScepterOps) portUsers(exclude string) map[int]string {
 	out := map[int]string{}
-	if m := int(metricsPort.Load()); m > 0 {
-		out[m] = "this unit's metrics"
-	}
+	addActiveMetricsPorts(out)
 	files, _ := filepath.Glob(filepath.Join(o.conf, "*.yml"))
 	for _, f := range files {
 		n := strings.TrimSuffix(filepath.Base(f), ".yml")

@@ -1,6 +1,7 @@
 package mgr
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,14 +10,149 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/internal/daemonctl"
 )
+
+// daemonClientFn lets tests point the manager at an httptest daemon control server.
+var daemonClientFn = func() *daemonctl.Client {
+	if P.DaemonSock == "" {
+		return nil
+	}
+	return daemonctl.NewClient(P.DaemonSock)
+}
+
+func daemonClient() *daemonctl.Client {
+	if daemonClientFn == nil {
+		return nil
+	}
+	return daemonClientFn()
+}
+
+// DaemonActive reports whether single-daemon wattund is reachable over daemon.sock.
+func DaemonActive() bool {
+	if os.Getenv("WAT_DAEMON") == "0" {
+		return false
+	}
+	cl := daemonClient()
+	if cl == nil {
+		return false
+	}
+	_, err := cl.Health()
+	return err == nil
+}
+
+// tunnelNameFromUnit extracts NAME from "<prefix>@NAME" or "<prefix>@NAME.service".
+func tunnelNameFromUnit(unit string) (string, bool) {
+	pfx := P.Prefix + "@"
+	if !strings.HasPrefix(unit, pfx) {
+		return "", false
+	}
+	name := strings.TrimPrefix(unit, pfx)
+	name = strings.TrimSuffix(name, ".service")
+	if name == "" || strings.Contains(name, "*") || !daemonctl.ValidTunnelName(name) {
+		return "", false
+	}
+	return name, true
+}
+
+func daemonSystemctl(args []string) (bool, error) {
+	if !DaemonActive() {
+		return false, nil
+	}
+	var filtered []string
+	for _, a := range args {
+		if a == "--quiet" || a == "-q" {
+			continue
+		}
+		filtered = append(filtered, a)
+	}
+	if len(filtered) == 0 {
+		return false, nil
+	}
+	cl := daemonClient()
+	switch filtered[0] {
+	case "start", "stop", "restart":
+		if len(filtered) != 2 {
+			return false, nil
+		}
+		name, ok := tunnelNameFromUnit(filtered[1])
+		if !ok {
+			return false, nil
+		}
+		switch filtered[0] {
+		case "start":
+			return true, cl.Start(name)
+		case "stop":
+			return true, cl.Stop(name)
+		case "restart":
+			return true, cl.Restart(name)
+		}
+	case "enable", "disable":
+		now := false
+		var units []string
+		for _, a := range filtered[1:] {
+			if a == "--now" {
+				now = true
+				continue
+			}
+			units = append(units, a)
+		}
+		if len(units) != 1 {
+			return false, nil
+		}
+		name, ok := tunnelNameFromUnit(units[0])
+		if !ok {
+			return false, nil
+		}
+		if filtered[0] == "enable" {
+			return true, cl.Enable(name, now)
+		}
+		return true, cl.Disable(name, now)
+	case "is-active":
+		if len(filtered) != 2 {
+			return false, nil
+		}
+		name, ok := tunnelNameFromUnit(filtered[1])
+		if !ok {
+			return false, nil
+		}
+		ts, err := cl.Tunnels()
+		if err != nil {
+			return true, err
+		}
+		if st, exists := ts[name]; exists && st.State == "active" {
+			return true, nil
+		}
+		return true, fmt.Errorf("inactive")
+	case "is-enabled":
+		if len(filtered) != 2 {
+			return false, nil
+		}
+		name, ok := tunnelNameFromUnit(filtered[1])
+		if !ok {
+			return false, nil
+		}
+		ts, err := cl.Tunnels()
+		if err != nil {
+			return true, err
+		}
+		if st, exists := ts[name]; exists && st.Enabled {
+			return true, nil
+		}
+		return true, fmt.Errorf("disabled")
+	}
+	return false, nil
+}
 
 // Unit mirrors "${WAT_PREFIX}@$1": the systemd template instance of a tunnel.
 func Unit(name string) string { return P.Prefix + "@" + name }
 
-// Systemctl runs systemctl with exactly the arguments the bash passes and lets
-// it write to the terminal; nil error = rc 0.
+// Systemctl runs systemctl (or routes tunnel units through daemon.sock when wattund daemon is active).
 func Systemctl(args ...string) error {
+	if handled, err := daemonSystemctl(args); handled {
+		return err
+	}
 	if len(args) > 0 && (args[0] == "enable" || args[0] == "disable") {
 		args = append([]string{"--quiet"}, args...) // no "Created symlink ..." lines in the middle of a wizard
 	}
@@ -31,23 +167,29 @@ var sysdRun = func(args ...string) error {
 	return exec.Command("systemctl", args...).Run()
 }
 
-// systemctlOK runs systemctl quietly (the bash's -q / >/dev/null forms) and
-// reports whether it exited 0.
+// systemctlOK runs systemctl quietly (or daemon RPC for tunnel units) and reports whether it succeeded.
 func systemctlOK(args ...string) bool {
+	if handled, err := daemonSystemctl(args); handled {
+		return err == nil
+	}
 	return sysdRun(args...) == nil
 }
 
-// systemctlQ is Systemctl with its output dropped (the bash's >/dev/null 2>&1).
-func systemctlQ(args ...string) error { return sysdRun(args...) }
+// systemctlQ is Systemctl with its output dropped.
+func systemctlQ(args ...string) error {
+	if handled, err := daemonSystemctl(args); handled {
+		return err
+	}
+	return sysdRun(args...)
+}
 
-// IsActive mirrors `systemctl is-active -q unit`.
+// IsActive mirrors `systemctl is-active -q unit` (or daemon state when active).
 func IsActive(unit string) bool { return systemctlOK("is-active", "-q", unit) }
 
-// IsEnabled mirrors `systemctl is-enabled -q unit`.
+// IsEnabled mirrors `systemctl is-enabled -q unit` (or daemon enabled set when active).
 func IsEnabled(unit string) bool { return systemctlOK("is-enabled", "-q", unit) }
 
-// Start/Stop/Restart/Enable/Disable mirror the exact invocations the manager
-// uses (quiet where the bash redirects to /dev/null).
+// Start/Stop/Restart/Enable/Disable route tunnel units through daemon.sock when wattund daemon is active.
 func Start(unit string) error   { return systemctlErr("start", unit) }
 func Stop(unit string) error    { return systemctlErr("stop", unit) }
 func Restart(unit string) error { return systemctlErr("restart", unit) }
@@ -59,6 +201,9 @@ func Disable(unit string) error {
 }
 
 func systemctlErr(args ...string) error {
+	if handled, err := daemonSystemctl(args); handled {
+		return err
+	}
 	if err := sysdRun(args...); err != nil {
 		return fmt.Errorf("systemctl %v: %w", args, err)
 	}
@@ -68,9 +213,30 @@ func systemctlErr(args ...string) error {
 // EnableNow mirrors `systemctl enable --now unit` (used by tunnel start).
 func EnableNow(unit string) error { return Systemctl("enable", "--now", unit) }
 
-// ShowProp mirrors `systemctl show unit -p PROP --value` (uptime_of reads
-// ActiveEnterTimestamp); "" when systemd does not answer.
+// ShowProp mirrors `systemctl show unit -p PROP --value`; routes tunnel properties through daemon.sock when active.
 func ShowProp(unit, prop string) string {
+	if DaemonActive() {
+		if name, ok := tunnelNameFromUnit(unit); ok {
+			switch prop {
+			case "MainPID":
+				return ShowProp(P.DaemonUnit, "MainPID")
+			case "ActiveState":
+				if ts, err := daemonClient().Tunnels(); err == nil {
+					if st, exists := ts[name]; exists {
+						return st.State
+					}
+					return "inactive"
+				}
+			case "ActiveEnterTimestamp":
+				if ts, err := daemonClient().Tunnels(); err == nil {
+					if st, exists := ts[name]; exists && st.StartedAtUnix > 0 {
+						return time.Unix(st.StartedAtUnix, 0).UTC().Format("Mon 2006-01-02 15:04:05 MST")
+					}
+					return ""
+				}
+			}
+		}
+	}
 	out, err := exec.Command("systemctl", "show", unit, "-p", prop, "--value").Output()
 	if err != nil {
 		return ""
@@ -78,9 +244,18 @@ func ShowProp(unit, prop string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// Journal mirrors the failure path in start_tunnel:
-// `journalctl -u unit -n N --no-pager -o cat`.
+// Journal mirrors `journalctl -u unit -n N --no-pager -o cat`, reading the daemon log ring when active.
 func Journal(unit string, n int) {
+	if DaemonActive() {
+		if name, ok := tunnelNameFromUnit(unit); ok {
+			if lines, err := daemonClient().Logs(name, n); err == nil {
+				for _, l := range lines {
+					fmt.Fprintln(Stdout, l)
+				}
+				return
+			}
+		}
+	}
 	cmd := exec.Command("journalctl", "-u", unit, "-n", fmt.Sprint(n), "--no-pager", "-o", "cat")
 	cmd.Stdout = Stdout
 	cmd.Stderr = Stderr
@@ -88,7 +263,38 @@ func Journal(unit string, n int) {
 }
 
 // JournalFollow mirrors the `logs` command: `journalctl -u unit -f -o short-iso`.
+// In single-daemon mode it shows recent lines from the tunnel's daemon log ring and
+// streams matching `[name]` entries from `wattund.service`.
 func JournalFollow(unit string) error {
+	if DaemonActive() {
+		if name, ok := tunnelNameFromUnit(unit); ok {
+			if lines, err := daemonClient().Logs(name, 30); err == nil {
+				for _, l := range lines {
+					fmt.Fprintln(Stdout, l)
+				}
+			}
+			tag := "[" + name + "]"
+			cmd := exec.Command("journalctl", "-u", P.DaemonUnit, "-f", "-n", "0", "-o", "short-iso")
+			pipe, err := cmd.StdoutPipe()
+			if err != nil {
+				return err
+			}
+			cmd.Stderr = Stderr
+			if err := cmd.Start(); err != nil {
+				return err
+			}
+			sc := bufio.NewScanner(pipe)
+			sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+			for sc.Scan() {
+				line := sc.Text()
+				if strings.Contains(line, tag) {
+					fmt.Fprintln(Stdout, line)
+				}
+			}
+			_ = cmd.Wait()
+			return nil
+		}
+	}
 	cmd := exec.Command("journalctl", "-u", unit, "-f", "-o", "short-iso")
 	cmd.Stdout = Stdout
 	cmd.Stderr = Stderr
@@ -143,6 +349,19 @@ func EnvPortBusy(port int, proto string) bool { return portUser(port, proto) != 
 // systemd timestamps are locale-dependent; parse the common formats and fall
 // back to "" (the bash's date -d does the same job and also fails silently).
 func UptimeOf(name string) string {
+	if DaemonActive() {
+		if ts, err := daemonClient().Tunnels(); err == nil {
+			if st, exists := ts[name]; exists {
+				if st.Uptime != "" {
+					return st.Uptime
+				}
+				if st.State == "active" && st.UptimeSec >= 0 {
+					return FmtUptime(int(st.UptimeSec))
+				}
+				return ""
+			}
+		}
+	}
 	if runtime.GOOS != "linux" {
 		return ""
 	}
@@ -182,6 +401,7 @@ func FmtUptime(s int) string {
 // UnitState is one unit's systemd state as UnitStates reads it.
 type UnitState struct {
 	Active, Enabled bool
+	State           string // raw ActiveState ("active", "inactive", "failed", ...)
 	Uptime          string // FmtUptime of the time since it went active, "" when down or unknown
 	Restarts        int    // NRestarts: automatic restarts since the last start by hand (a crash loop climbs)
 }
@@ -191,15 +411,55 @@ type UnitState struct {
 // each on a 1-core server.
 func UnitStates(units []string) map[string]UnitState {
 	out := make(map[string]UnitState, len(units))
-	if len(units) == 0 || runtime.GOOS != "linux" {
+	if len(units) == 0 {
+		return out
+	}
+	var sysdUnits []string
+	if DaemonActive() {
+		ts, err := daemonClient().Tunnels()
+		if err == nil {
+			for _, u := range units {
+				if name, ok := tunnelNameFromUnit(u); ok {
+					var st UnitState
+					if ds, exists := ts[name]; exists {
+						st.State = ds.State
+						st.Active = ds.State == "active" || ds.State == "starting"
+						st.Enabled = ds.Enabled
+						st.Restarts = ds.Restarts
+						if ds.Uptime != "" {
+							st.Uptime = ds.Uptime
+						} else if st.Active {
+							st.Uptime = FmtUptime(int(ds.UptimeSec))
+						}
+					} else {
+						st.State = "inactive"
+					}
+					out[u] = st
+				} else {
+					sysdUnits = append(sysdUnits, u)
+				}
+			}
+			if len(sysdUnits) == 0 || runtime.GOOS != "linux" {
+				return out
+			}
+		} else {
+			sysdUnits = units
+		}
+	} else {
+		sysdUnits = units
+	}
+	if runtime.GOOS != "linux" {
 		return out
 	}
 	b, err := exec.Command("systemctl", append([]string{"show", "--no-pager",
-		"-p", "ActiveState,UnitFileState,ActiveEnterTimestampMonotonic,NRestarts"}, units...)...).Output()
+		"-p", "ActiveState,UnitFileState,ActiveEnterTimestampMonotonic,NRestarts"}, sysdUnits...)...).Output()
 	if err != nil {
 		return out
 	}
-	return parseUnitStates(string(b), units, uptimeSec())
+	for k, v := range parseUnitStates(string(b), sysdUnits, uptimeSec()) {
+		out[k] = v
+	}
+	return out
 }
 
 // parseUnitStates reads `systemctl show` output: one blank-line separated block per unit, in argument order.
@@ -218,6 +478,7 @@ func parseUnitStates(s string, units []string, boot float64) map[string]UnitStat
 			}
 		}
 		var st UnitState
+		st.State = kv["ActiveState"]
 		switch kv["ActiveState"] {
 		case "active", "reloading":
 			st.Active = true
@@ -253,7 +514,7 @@ func trimEOL(s string) string {
 
 // BinVersion mirrors `$BIN -version | awk '{print $2}'`.
 func BinVersion() string {
-	out, err := exec.Command(P.Bin, "-version").Output()
+	out, err := exec.Command(engineBin(), "-version").Output()
 	if err != nil {
 		return ""
 	}

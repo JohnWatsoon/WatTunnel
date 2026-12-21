@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 )
 
 func init() {
@@ -215,13 +217,9 @@ func cachedPublicIP() string {
 	return hostIP
 }
 
-var ownIPOnce sync.Once
-
-// OwnPublicIP is cachedPublicIP for a tunnel process, which never wires p2PublicIP (its stub answers ""): Kharej's
-// scepter hello sent an empty ip, so Iran never learned which server a reverse tunnel reaches (4.0.8).
+// OwnPublicIP delegates to the shared cached public-IP helper (10-minute TTL).
 func OwnPublicIP() string {
-	ownIPOnce.Do(func() { p2PublicIP = publicIP })
-	return cachedPublicIP()
+	return sysutil.OwnPublicIP()
 }
 
 // serverSide mirrors server_side(): saved role, else read from the tunnels.
@@ -1356,13 +1354,13 @@ AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target
-`, P.Prefix, P.Bin, P.Conf)
+`, P.Prefix, engineBin(), P.Conf)
 	if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
 		Err(err.Error())
 		return false
 	}
 	_ = Systemctl("daemon-reload")
-	Ok("Sandbox: created " + f + " (ExecStart " + P.Bin + ", configs in " + P.Conf + ")")
+	Ok("Sandbox: created " + f + " (ExecStart " + engineBin() + ", configs in " + P.Conf + ")")
 	return true
 }
 
@@ -1391,7 +1389,11 @@ func staleTunnels() []string {
 }
 
 func isStale(n string) bool {
-	pid := ShowProp(Unit(n), "MainPID")
+	unit := Unit(n)
+	if DaemonActive() {
+		unit = P.DaemonUnit
+	}
+	pid := ShowProp(unit, "MainPID")
 	if pid == "" || pid == "0" {
 		return false
 	}
@@ -1433,6 +1435,7 @@ func settingsItems() []Item {
 		}
 		items = append(items, Item{Label: "Pairing", Desc: desc})
 	}
+	items = append(items, Item{Label: "Single-daemon", Desc: onOff(DaemonActive()) + GRY + "   run all tunnels in one wattund process (saves RAM/CPU)" + RST})
 	items = append(items, Item{Label: "Web panel", Desc: onOff(panelOn()) + GRY + "   manage everything from a browser" + RST})
 	items = append(items, Item{Label: "Uninstall", Desc: RED + "remove wattun, its tunnels and configs" + RST})
 	return items
@@ -1489,6 +1492,31 @@ func settingsMenu() int {
 		case "Pairing":
 			ClearScreen()
 			scepterConsole()
+		case "Single-daemon":
+			ClearScreen()
+			Page("Single-daemon", P.DaemonUnit)
+			if DaemonActive() {
+				_ = daemonStatus()
+				fmt.Fprintln(Stdout)
+				if isStale(P.DaemonUnit) {
+					Warn(P.DaemonUnit + " is running an older binary in RAM.")
+					if Confirm("Restart "+P.DaemonUnit+" to load "+BinVersion()+"?", true) {
+						_ = Systemctl("restart", P.DaemonUnit)
+					}
+					fmt.Fprintln(Stdout)
+				}
+				if Confirm("Switch back to per-unit services ("+P.Prefix+"@*.service)?", false) {
+					_ = daemonDisable()
+				}
+			} else {
+				Warn("Single-daemon mode is currently off (each tunnel runs as its own process).")
+				Hint("Enabling it moves all enabled tunnels into one wattund process.")
+				fmt.Fprintln(Stdout)
+				if Confirm("Enable single-daemon mode now?", true) {
+					_ = daemonEnable()
+				}
+			}
+			Pause()
 		case "Web panel":
 			ClearScreen()
 			panelMenu()

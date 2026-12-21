@@ -16,6 +16,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -73,12 +74,22 @@ type latchMonitor struct {
 
 // startLatch runs the monitor loop in the background and publishes it to /scepter.
 func startLatch(m *latchMonitor) *latchMonitor {
-	latchNow.Store(m)
-	go m.run()
+	return startLatchCtx(context.Background(), m, &latchNow)
+}
+
+func startLatchCtx(ctx context.Context, m *latchMonitor, slot *atomic.Pointer[latchMonitor]) *latchMonitor {
+	if slot != nil {
+		slot.Store(m)
+	}
+	go m.runCtx(ctx)
 	return m
 }
 
 func (m *latchMonitor) run() {
+	m.runCtx(context.Background())
+}
+
+func (m *latchMonitor) runCtx(ctx context.Context) {
 	m.mu.Lock()
 	if m.loopUp { // rePair revives the loop after a revocation; never two loops (round-2 F9)
 		m.mu.Unlock()
@@ -87,7 +98,18 @@ func (m *latchMonitor) run() {
 	m.loopUp = true
 	m.mu.Unlock()
 	var inactiveSince time.Time
-	for range time.Tick(latchPoll.get()) {
+	tk := time.NewTicker(latchPoll.get())
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			m.mu.Lock()
+			m.loopUp = false
+			m.mu.Unlock()
+			m.standDown()
+			return
+		case <-tk.C:
+		}
 		m.mu.Lock()
 		if m.revoked.Load() { // the pairing poller disarmed the channel: no listener for a revoked pair
 			m.loopUp = false // cleared under mu BEFORE the return so rePair's revival check is exact: if
@@ -305,9 +327,13 @@ var (
 )
 
 func scepterServeHTTP() http.HandlerFunc {
+	return scepterServeHTTPFor(&scepterNow, &latchNow)
+}
+
+func scepterServeHTTPFor(sn *atomic.Pointer[wat.ScepterState], ln *atomic.Pointer[latchMonitor]) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(scepterSnapshot(scepterNow.Load(), latchNow.Load()))
+		json.NewEncoder(w).Encode(scepterSnapshot(sn.Load(), ln.Load()))
 	}
 }
 
@@ -412,6 +438,8 @@ type latchRevive struct {
 
 func startLatchRevive(r *latchRevive) { go r.run() }
 
+func startLatchReviveCtx(ctx context.Context, r *latchRevive) { go r.runCtx(ctx) }
+
 // latchNextWait doubles the retry interval (from latchRetryEvery, capped at latchRetryMax) and jitters it
 // +-50 %, so Iran units that lost the same Kharej do not dial its latch in lockstep (Handoff 4 R6). base is
 // the un-jittered interval the next doubling starts from.
@@ -427,8 +455,19 @@ func latchNextWait(base time.Duration) (next, jittered time.Duration) {
 }
 
 func (r *latchRevive) run() {
-	for range time.Tick(latchRevivePoll.get()) {
-		r.tick()
+	r.runCtx(context.Background())
+}
+
+func (r *latchRevive) runCtx(ctx context.Context) {
+	tk := time.NewTicker(latchRevivePoll.get())
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+			r.tick()
+		}
 	}
 }
 

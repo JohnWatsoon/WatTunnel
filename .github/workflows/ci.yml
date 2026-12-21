@@ -17,13 +17,12 @@ jobs:
       - run: go build ./...
       - run: go vet ./...
       - name: gofmt
-        run: test -z "$(gofmt -l cmd wat testbench)"
+        run: test -z "$(gofmt -l cmd internal wat testbench)"
+      - run: go test -count=1 ./internal/...
       - run: go test -count=1 ./cmd/...
       - run: bash -n install.sh
-      - run: bash -n wattun-manager
-      - run: bash -n test-manager.sh
+      - run: bash -n build.sh
       - run: bash -n bench/gate.sh
-      - run: bash test-manager.sh
       - run: python3 testbench/emulate_dpi.py --self-test
       - run: GOOS=windows GOARCH=amd64 go build ./...
       - run: GOOS=linux GOARCH=arm64 go build ./...
@@ -66,6 +65,7 @@ jobs:
         with:
           go-version: '1.26'
       - run: go build ./...
+      - run: go test -count=1 ./internal/...
       - run: go test -count=1 ./cmd/...
       # A renamed test must not turn this subset into a silent no-op (audit L18/F32): check every alternative.
       - run: |
@@ -105,6 +105,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26'
+      - run: go test -race -count=1 ./internal/...
       - run: go test -race -count=1 ./cmd/...
       # The 3.3.0 send-path state (noise/shapeData under s.mu, udpShaper.seq, shapedUDPBufs pool, deny map,
       # FEC gate/ring) must be race-checked too (audit M5).
@@ -131,19 +132,20 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26'
+      - run: go build -o wattund ./cmd/wattund
       - run: go build -o wattun ./cmd/wattun
       # The Go manager, like the bash one, refuses non-root; both wizards run as
       # root under a 300 MB cgroup cap (systemd-run; prlimit fallback with
       # headroom for the Go runtime's address-space reservations).
       - name: Kharej auto wizard
         run: |
-          export WAT_BIN="$PWD/wattun" WAT_CONF="$RUNNER_TEMP/conf" WAT_RUN="$RUNNER_TEMP/run"
+          export WAT_BIN="$PWD/wattun" WAT_ENGINE_BIN="$PWD/wattund" WAT_CONF="$RUNNER_TEMP/conf" WAT_RUN="$RUNNER_TEMP/run"
           run_cap() {
             if sudo systemd-run --scope -p MemoryMax=300M true 2>/dev/null; then
-              sudo env WAT_PREFIX="$WAT_PREFIX" WAT_CONF="$WAT_CONF" WAT_RUN="$WAT_RUN" WAT_BIN="$WAT_BIN" \
+              sudo env WAT_PREFIX="$WAT_PREFIX" WAT_CONF="$WAT_CONF" WAT_RUN="$WAT_RUN" WAT_BIN="$WAT_BIN" WAT_ENGINE_BIN="$WAT_ENGINE_BIN" \
                 WAT_GO_MGR=1 systemd-run --scope -p MemoryMax=300M "$@"
             else
-              sudo env WAT_PREFIX="$WAT_PREFIX" WAT_CONF="$WAT_CONF" WAT_RUN="$WAT_RUN" WAT_BIN="$WAT_BIN" \
+              sudo env WAT_PREFIX="$WAT_PREFIX" WAT_CONF="$WAT_CONF" WAT_RUN="$WAT_RUN" WAT_BIN="$WAT_BIN" WAT_ENGINE_BIN="$WAT_ENGINE_BIN" \
                 WAT_GO_MGR=1 prlimit --as=4000000000 "$@"
             fi
           }
@@ -154,25 +156,25 @@ jobs:
           for f in ci1.yml ci1.key ci1.token; do sudo test -f "$WAT_CONF/$f" || { echo "missing $f"; exit 1; }; done
       - name: keep the Kharej engine listening (systemd unit, else bare process)
         run: |
-          export WAT_BIN="$PWD/wattun" WAT_CONF="$RUNNER_TEMP/conf" WAT_RUN="$RUNNER_TEMP/run"
+          export WAT_BIN="$PWD/wattun" WAT_ENGINE_BIN="$PWD/wattund" WAT_CONF="$RUNNER_TEMP/conf" WAT_RUN="$RUNNER_TEMP/run"
           if sudo systemctl is-active --quiet wtci@ci1; then
             echo "kharej engine up via systemd"
           else
             echo "kharej engine not active; starting the binary directly"
-            sudo bash -c "nohup '$WAT_BIN' -config '$WAT_CONF/ci1.yml' >'$RUNNER_TEMP/engine.log' 2>&1 &"
+            sudo bash -c "nohup '$WAT_ENGINE_BIN' -config '$WAT_CONF/ci1.yml' >'$RUNNER_TEMP/engine.log' 2>&1 &"
             sleep 3
           fi
       - name: Iran auto test against the token
         run: |
-          export WAT_BIN="$PWD/wattun" WAT_CONF="$RUNNER_TEMP/conf" WAT_RUN="$RUNNER_TEMP/run"
+          export WAT_BIN="$PWD/wattun" WAT_ENGINE_BIN="$PWD/wattund" WAT_CONF="$RUNNER_TEMP/conf" WAT_RUN="$RUNNER_TEMP/run"
           TOK=$(sed -n 's/^TOKEN=//p' "$RUNNER_TEMP/kharej.out")
           test -n "$TOK"
           run_cap() {
             if sudo systemd-run --scope -p MemoryMax=300M true 2>/dev/null; then
-              sudo env WAT_PREFIX="$WAT_PREFIX" WAT_CONF="$WAT_CONF" WAT_RUN="$WAT_RUN" WAT_BIN="$WAT_BIN" \
+              sudo env WAT_PREFIX="$WAT_PREFIX" WAT_CONF="$WAT_CONF" WAT_RUN="$WAT_RUN" WAT_BIN="$WAT_BIN" WAT_ENGINE_BIN="$WAT_ENGINE_BIN" \
                 WAT_GO_MGR=1 systemd-run --scope -p MemoryMax=300M "$@"
             else
-              sudo env WAT_PREFIX="$WAT_PREFIX" WAT_CONF="$WAT_CONF" WAT_RUN="$WAT_RUN" WAT_BIN="$WAT_BIN" \
+              sudo env WAT_PREFIX="$WAT_PREFIX" WAT_CONF="$WAT_CONF" WAT_RUN="$WAT_RUN" WAT_BIN="$WAT_BIN" WAT_ENGINE_BIN="$WAT_ENGINE_BIN" \
                 WAT_GO_MGR=1 prlimit --as=4000000000 "$@"
             fi
           }

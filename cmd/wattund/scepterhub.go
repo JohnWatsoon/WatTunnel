@@ -2,21 +2,19 @@ package main
 
 import (
 	"bufio"
-	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/mgr"
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
@@ -25,12 +23,9 @@ import (
 // second, one-shot tunnel per command: a new session handshake per click, and on a reverse pool carrier the
 // one-shot had to bind the listen port the running unit already holds, so it could never work there.
 
-// scepterSockPath is the control socket of the unit whose config is cfgPath: next to the config (/etc/wattun
-// is 0700 and writable inside the unit sandbox), so the manager and the -scepter-call fallback derive the same
-// name from the same -config.
+// scepterSockPath delegates to internal/sysutil so wattun and wattund derive the exact same path.
 func scepterSockPath(cfgPath string) string {
-	name := strings.TrimSuffix(filepath.Base(cfgPath), filepath.Ext(cfgPath))
-	return filepath.Join(filepath.Dir(cfgPath), "."+name+".scepter.sock")
+	return sysutil.ScepterSockPath(cfgPath)
 }
 
 // scepterHub serializes every scepter call of this client unit over one ScepterClient: the keep-alive ping and
@@ -106,6 +101,11 @@ func (h *scepterHub) keepAlive(done <-chan struct{}) {
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
 		h.callRaw("scepter.ping", nil, "", io.Discard)
 		select {
 		case <-done:
@@ -190,74 +190,42 @@ func keepClaim(path string, c *wat.ScepterClient, logf func(string, ...any)) {
 	logf("scepter: paired — this entry server now holds its own credential (%s); the token alone no longer manages the exit server", path)
 }
 
-func init() {
-	mgr.ScepterSockCall = func(cfgPath, cmd, argsJSON string) ([]byte, bool, error) {
-		args, id, err := parseScepterCallArgs(argsJSON)
-		if err != nil {
-			return nil, true, err
-		}
-		var b bytes.Buffer
-		err = scepterCallSock(scepterSockPath(cfgPath), cmd, args, id, &b)
-		if errors.Is(err, errNoSock) {
-			return nil, false, nil
-		}
-		if err != nil {
-			return nil, true, fmt.Errorf("scepter-call: %w", err)
-		}
-		return b.Bytes(), true, nil
-	}
-}
-
-// errNoSock: no unit listens on the socket (not running, or an older binary without one).
-var errNoSock = errors.New("no running unit socket")
+// errNoSock delegates to sysutil.ErrNoSock.
+var errNoSock = sysutil.ErrNoSock
 
 // scepterCallSock runs one command through a running unit's socket and copies the answer lines to w.
 func scepterCallSock(path, cmd string, args map[string]any, id string, w io.Writer) error {
-	conn, err := net.DialTimeout("unix", path, 2*time.Second)
-	if err != nil {
-		return errNoSock
-	}
-	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(6 * time.Minute)) // the unit side's own deadline (serveScepterConn)
-	b, _ := json.Marshal(scepterSockReq{Cmd: cmd, Args: args, ID: id})
-	if _, err := conn.Write(append(b, '\n')); err != nil {
-		return err
-	}
-	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	n := 0
-	for sc.Scan() {
-		var te scepterSockErr
-		if json.Unmarshal(sc.Bytes(), &te) == nil && te.Err != "" {
-			return errors.New(te.Err)
-		}
-		fmt.Fprintf(w, "%s\n", sc.Bytes())
-		n++
-	}
-	if n == 0 {
-		return errors.New("the unit closed without an answer")
-	}
-	return nil
+	return sysutil.CallScepterSock(path, cmd, args, id, w)
 }
 
 // startScepterClient wires a paired client unit: the hub, its keep-alive and (with a config file) the socket.
 // Every dial proves the token bootstrap AND every credential this box claimed before; a claim answered in the
 // hello is stored for the next dial (Handoff 4 R2).
 func startScepterClient(tun *tunnel, cfgPath string, tokBoot *wat.PairingConfig) *scepterHub {
+	h, _ := startScepterClientCtx(context.Background(), tun, cfgPath, tokBoot, log.Printf)
+	return h
+}
+
+func startScepterClientCtx(ctx context.Context, tun *tunnel, cfgPath string, tokBoot *wat.PairingConfig, logf func(string, ...any)) (*scepterHub, io.Closer) {
+	if logf == nil {
+		logf = log.Printf
+	}
 	cp := claimsPath(cfgPath)
 	h := &scepterHub{
 		dial: func() (*wat.ScepterClient, error) {
 			return wat.DialScepter(tun.pick(), clientExtraProofs(cp, tokBoot)...)
 		},
-		logf:  log.Printf,
-		onNew: func(c *wat.ScepterClient) { keepClaim(cp, c, log.Printf) },
+		logf:  logf,
+		onNew: func(c *wat.ScepterClient) { keepClaim(cp, c, logf) },
 	}
-	go h.keepAlive(nil)
+	go h.keepAlive(ctx.Done())
+	var sock io.Closer
 	if cfgPath != "" {
 		p := scepterSockPath(cfgPath)
-		if _, err := serveScepterSock(p, h); err != nil {
-			log.Printf("scepter: control socket %s: %v (the cockpit falls back to a one-shot dial)", p, err)
+		var err error
+		if sock, err = serveScepterSock(p, h); err != nil {
+			logf("scepter: control socket %s: %v (the cockpit falls back to a one-shot dial)", p, err)
 		}
 	}
-	return h
+	return h, sock
 }

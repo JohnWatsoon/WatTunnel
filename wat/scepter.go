@@ -790,6 +790,17 @@ type ScepterRec struct {
 
 const scepterRecent = 16
 
+// Close releases resources held by the state (such as the append-only journal fd).
+func (ss *ScepterState) Close() {
+	if ss == nil {
+		return
+	}
+	ss.mu.Lock()
+	j := ss.journal
+	ss.mu.Unlock()
+	j.Close()
+}
+
 // NewScepterState builds the state for a pairing. journalPath may be empty (no journal). src may be nil (the
 // tunnel-listing commands answer empty until the binary wires a source). When journalPath is set, the shared
 // command audit (ScepterAuditFile) is opened next to it — the same config dir the manager's console writes and

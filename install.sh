@@ -18,18 +18,24 @@
 #   WAT_SKIP_CHECKSUM=1              install a local dist/ binary that has no .sha256 file
 #   WAT_NO_ANIM=1                    no animations (also automatic when output is not a terminal)
 #   NO_COLOR=1                       no colours
-# Installs: /usr/local/bin/wattun, /usr/local/bin/wattun-manager, /etc/systemd/system/wattun@.service, /etc/wattun/
+# Installs: /usr/local/bin/wattund (engine), /usr/local/bin/wattun (manager+panel),
+#           /usr/local/bin/wattun-manager -> /usr/local/bin/wattun (compat symlink),
+#           /etc/systemd/system/wattund.service, /etc/systemd/system/wattun@.service, /etc/wattun/
 set -uo pipefail
 shopt -s extglob
 
 REPO=${WAT_REPO:-JohnWatsoon/WatTunnel}
 PROXY=${WAT_PROXY:-}
 BIN=${WAT_BIN:-/usr/local/bin/wattun}
+ENGINE_BIN=${WAT_ENGINE_BIN:-$(dirname "$BIN")/wattund}
 MGR=${WAT_MGR:-/usr/local/bin/wattun-manager}
 UNIT=${WAT_UNIT:-/etc/systemd/system/wattun@.service}
+DAEMON_UNIT=${WAT_DAEMON_UNIT:-/etc/systemd/system/wattund.service}
 CONF=${WAT_CONF:-/etc/wattun}
+RUN=${WAT_RUN:-/run/wattun}
 VERSION=latest
 FORCE=0
+DAEMON_MODE=0
 MODE=install
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || echo /nonexistent)
 # Local files (dist/ build, offline bundle, wattun-manager) are used only when this script sits in a real checkout or
@@ -299,6 +305,7 @@ Usage: bash install.sh [options]
 Options:
   --version vX.Y.Z   Install that specific release instead of the latest
   --force            Reinstall even when the same version is already installed
+  --daemon           Enable single-daemon multi-tunnel mode (wattund.service) and migrate active wattun@ units
   --uninstall        Stop all tunnels and remove WatTun from this server
   -h, --help         Show this help screen
 
@@ -319,6 +326,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --version) [ $# -ge 2 ] || die "--version needs a value (example: --version v2.10.2)"; VERSION=$2; shift 2 ;;
     --force) FORCE=1; shift ;;
+    --daemon) DAEMON_MODE=1; shift ;;
     --uninstall) MODE=uninstall; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
@@ -360,16 +368,17 @@ uninstall() {
   for u in $(systemctl list-units --all --plain --no-legend 'wattun@*' 2>/dev/null | awk '{print $1}'); do
     systemctl disable --now "$u" >/dev/null 2>&1 || true
   done
+  systemctl disable --now wattund.service >/dev/null 2>&1 || true
   systemctl disable --now wattun-heal.timer >/dev/null 2>&1 || true
   systemctl disable --now wattun-auto-optimize.timer >/dev/null 2>&1 || true
   systemctl disable --now wattun-panel.service >/dev/null 2>&1 || true
 
   ok "Removed the unit files"
-  rm -f "$UNIT" /etc/systemd/system/wattun-heal.service /etc/systemd/system/wattun-heal.timer /etc/systemd/system/wattun-auto-optimize.service /etc/systemd/system/wattun-auto-optimize.timer /etc/systemd/system/wattun-panel.service
+  rm -f "$UNIT" "$DAEMON_UNIT" /etc/systemd/system/wattun-heal.service /etc/systemd/system/wattun-heal.timer /etc/systemd/system/wattun-auto-optimize.service /etc/systemd/system/wattun-auto-optimize.timer /etc/systemd/system/wattun-panel.service
   systemctl daemon-reload
 
-  ok "Removed $BIN and $MGR"
-  rm -f "$BIN" "$BIN.prev" "$BIN.new" "$MGR" "$MGR.new"
+  ok "Removed $ENGINE_BIN, $BIN and $MGR"
+  rm -f "$ENGINE_BIN" "$ENGINE_BIN.prev" "$ENGINE_BIN.new" "$BIN" "$BIN.prev" "$BIN.new" "$MGR" "$MGR.new"
 
   if [ -d "$CONF" ]; then
     echo
@@ -398,6 +407,7 @@ detect_env() {
     *) die "unsupported CPU architecture $(uname -m) (amd64 and arm64 supported only)" ;;
   esac
   NAME=wattun-linux-$ARCH
+  ENG_NAME=wattund-linux-$ARCH
 
   OS_DISTRO="Linux"
   if [ -f /etc/os-release ]; then
@@ -540,27 +550,32 @@ step_stage1_verify_env() {
   DETAIL="linux/$ARCH · $OS_DISTRO · $RAM_TOTAL · $SYSTEMD_VER"
 }
 
-# Stage 2: Binary & Manager Retrieval
+# Stage 2: Split Engine (wattund) & Manager/Panel (wattun) Retrieval (Phase 3 — no bash manager)
 step_stage2_retrieve_payload() {
   local base ldir=''
-  if [ -f "$HERE/dist/$NAME" ]; then ldir="$HERE/dist"
-  elif [ -f "$HERE/$NAME" ]; then ldir="$HERE"; fi
+  if [ -f "$HERE/dist/$NAME" ] && [ -f "$HERE/dist/$ENG_NAME" ]; then ldir="$HERE/dist"
+  elif [ -f "$HERE/$NAME" ] && [ -f "$HERE/$ENG_NAME" ]; then ldir="$HERE"; fi
   if [ -n "$ldir" ]; then
     cp "$ldir/$NAME" "$TMP/wattun" || { ERRMSG="cannot read $ldir/$NAME"; return 1; }
+    cp "$ldir/$ENG_NAME" "$TMP/wattund" || { ERRMSG="cannot read $ldir/$ENG_NAME"; return 1; }
     if [ -f "$ldir/SHA256SUMS" ] && [ -f "$ldir/SHA256SUMS.sig" ]; then
       cp "$ldir/SHA256SUMS" "$TMP/SHA256SUMS" && cp "$ldir/SHA256SUMS.sig" "$TMP/SHA256SUMS.sig"
       LOCAL_SIG=1
       awk -v n="$NAME" '$2 == n { print $1; exit }' "$ldir/SHA256SUMS" >"$TMP/sum"
+      awk -v n="$ENG_NAME" '$2 == n { print $1; exit }' "$ldir/SHA256SUMS" >"$TMP/eng_sum"
       [ -s "$TMP/sum" ] || rm -f "$TMP/sum"
-      DETAIL="offline bundle (${ldir##*/}), $(human_size "$(stat -c %s "$TMP/wattun")")"
+      [ -s "$TMP/eng_sum" ] || rm -f "$TMP/eng_sum"
+      DETAIL="offline bundle (${ldir##*/}), wattund $(human_size "$(stat -c %s "$TMP/wattund")") + wattun $(human_size "$(stat -c %s "$TMP/wattun")")"
     else
       [ -f "$ldir/$NAME.sha256" ] && cp "$ldir/$NAME.sha256" "$TMP/sum"
+      [ -f "$ldir/$ENG_NAME.sha256" ] && cp "$ldir/$ENG_NAME.sha256" "$TMP/eng_sum"
       FROM_DIST=1
-      DETAIL="local build (${ldir##*/})"
+      DETAIL="local build (${ldir##*/}), wattund $(human_size "$(stat -c %s "$TMP/wattund")") + wattun $(human_size "$(stat -c %s "$TMP/wattun")")"
     fi
   elif [ -f "$HERE/go.mod" ] && command -v go >/dev/null; then
     (cd "$HERE" && timeout 900 sh build.sh "$ARCH") >"$TMP/build.log" 2>&1 || { ERRMSG="source build failed (see: sh build.sh)"; return 1; }
     cp "$HERE/dist/$NAME" "$TMP/wattun"; cp "$HERE/dist/$NAME.sha256" "$TMP/sum"
+    cp "$HERE/dist/$ENG_NAME" "$TMP/wattund"; cp "$HERE/dist/$ENG_NAME.sha256" "$TMP/eng_sum"
     FROM_DIST=1
     DETAIL="compiled from source"
   else
@@ -568,59 +583,21 @@ step_stage2_retrieve_payload() {
     if [ -n "$TAG" ]; then base="https://github.com/$REPO/releases/download/$TAG"
     else base="https://github.com/$REPO/releases/latest/download"; fi
     DL_BASE=$base
-    rm -f "$TMP/wattun" "$TMP/hdr"
-    if fetch "$base/$NAME" "$TMP/wattun" "$TMP/hdr"; then
-      fetch "$base/$NAME.sha256" "$TMP/sum" || { ERRMSG="could not download checksum file"; return 1; }
-      DETAIL="release ${TAG:-latest} · $(human_size "$(stat -c %s "$TMP/wattun")")"
+    rm -f "$TMP/wattun" "$TMP/wattund" "$TMP/hdr"
+    if fetch "$base/$NAME" "$TMP/wattun" "$TMP/hdr" && fetch "$base/$ENG_NAME" "$TMP/wattund"; then
+      fetch "$base/$NAME.sha256" "$TMP/sum" || { ERRMSG="could not download checksum file for $NAME"; return 1; }
+      fetch "$base/$ENG_NAME.sha256" "$TMP/eng_sum" || { ERRMSG="could not download checksum file for $ENG_NAME"; return 1; }
+      DETAIL="release ${TAG:-latest} · wattund $(human_size "$(stat -c %s "$TMP/wattund")") + wattun $(human_size "$(stat -c %s "$TMP/wattun")")"
     else
-      ERRMSG="could not reach github.com (use an offline bundle via 'wattun bundle $ARCH' on the exit server, or set WAT_PROXY / WAT_CURL_PROXY)"
+      ERRMSG="could not reach github.com (use an offline Phase 3 bundle or set WAT_PROXY / WAT_CURL_PROXY)"
       return 3
-    fi
-  fi
-
-  # Retrieve manager payload. Prefer $ldir/wattun-manager so signed dist/ copies win over working-tree edits.
-  # raw.githubusercontent is only an opt-in fallback for releases that predate the asset, never through a proxy.
-  if [ -n "$ldir" ] && [ -f "$ldir/wattun-manager" ]; then
-    cp "$ldir/wattun-manager" "$TMP/mgr"
-    [ "$LOCAL_SIG" = 1 ] && MGR_FROM_REL=1
-  elif [ -f "$HERE/wattun-manager" ]; then
-    cp "$HERE/wattun-manager" "$TMP/mgr"
-    [ "$LOCAL_SIG" = 1 ] && MGR_FROM_REL=1
-  elif [ -f "$HERE/dist/wattun-manager" ]; then
-    cp "$HERE/dist/wattun-manager" "$TMP/mgr"
-    [ "$LOCAL_SIG" = 1 ] && MGR_FROM_REL=1
-  elif [ -n "$DL_BASE" ] && fetch "$DL_BASE/wattun-manager" "$TMP/mgr"; then
-    MGR_FROM_REL=1
-  elif [ "${WAT_ALLOW_UNSIGNED_MANAGER:-0}" != 1 ]; then
-    ERRMSG="this release does not ship a signed wattun-manager; refusing to install an unsigned copy (set WAT_ALLOW_UNSIGNED_MANAGER=1 only if you trust the source)"; return 1
-  elif fetch "https://raw.githubusercontent.com/$REPO/${WAT_MGR_REF:-main}/wattun-manager" "$TMP/mgr"; then
-    [ -n "$PROXY" ] && { ERRMSG="this release does not ship wattun-manager; refusing to fetch it unsigned through WAT_PROXY"; return 1; }
-    WARNINGS+=("wattun-manager comes from main, not from the signed release (WAT_ALLOW_UNSIGNED_MANAGER=1)")
-    DETAIL="$DETAIL · manager unsigned"
-  elif [ -n "$TAG" ] && fetch "https://raw.githubusercontent.com/$REPO/$TAG/wattun-manager" "$TMP/mgr"; then
-    [ -n "$PROXY" ] && { ERRMSG="this release does not ship wattun-manager; refusing to fetch it unsigned through WAT_PROXY"; return 1; }
-    WARNINGS+=("wattun-manager comes from $TAG, not from the signed release (WAT_ALLOW_UNSIGNED_MANAGER=1)")
-    DETAIL="$DETAIL · manager unsigned"
-  else
-    ERRMSG="could not download wattun-manager"; return 1
-  fi
-  head -c 2 "$TMP/mgr" | grep -q '#!' || { ERRMSG="wattun-manager payload is corrupt"; return 1; }
-  if [ "${WAT_REQUIRE_SANDBOX:-0}" = 1 ] && ! grep -q 'WAT_PREFIX' "$TMP/mgr"; then
-    ERRMSG="the downloaded wattun-manager lacks sandbox support; preserving current version"; return 1
-  fi
-  if [ -f "$MGR" ]; then
-    local vold vnew
-    vold=$(sed -n 's/^MGR_VERSION=\([0-9]\{10\}\).*/\1/p' "$MGR" 2>/dev/null | head -n1)
-    vnew=$(sed -n 's/^MGR_VERSION=\([0-9]\{10\}\).*/\1/p' "$TMP/mgr" | head -n1)
-    if [ -n "$vold" ] && [ -n "$vnew" ] && [ "$vnew" -lt "$vold" ]; then
-      ERRMSG="the downloaded wattun-manager ($vnew) is older than installed ($vold); keeping current version"; return 1
     fi
   fi
 }
 
 # Stage 3: Cryptographic Signature & SHA-256 Verification
 step_verify_sig() {
-  local got=$1 sums="$TMP/SHA256SUMS" sig="$TMP/SHA256SUMS.sig" pub="$TMP/sigpub.pem"
+  local got=$1 eg=$2 sums="$TMP/SHA256SUMS" sig="$TMP/SHA256SUMS.sig" pub="$TMP/sigpub.pem"
   [ "$FROM_DIST" = 1 ] && { DETAIL="$DETAIL · local build (unsigned)"; return 0; }
   if ! command -v openssl >/dev/null 2>&1; then
     ERRMSG="openssl is required to verify the release signature (install openssl and retry)"; return 1
@@ -634,41 +611,42 @@ step_verify_sig() {
   if ! openssl dgst -sha256 -verify "$pub" -signature "$sig" "$sums" >/dev/null 2>&1; then
     ERRMSG="release RSA signature failed verification (download tampered with)"; return 1
   fi
-  grep -qx -- "$got  $NAME" "$sums" || { ERRMSG="binary hash missing from signed SHA256SUMS"; return 1; }
-  if [ "$MGR_FROM_REL" = 1 ]; then
-    got=$(sha256sum "$TMP/mgr" | awk '{print $1}')
-    grep -qx -- "$got  wattun-manager" "$sums" || { ERRMSG="manager hash missing from signed SHA256SUMS"; return 1; }
-  fi
+  grep -qx -- "$got  $NAME" "$sums" || { ERRMSG="wattun hash missing from signed SHA256SUMS"; return 1; }
+  grep -qx -- "$eg  $ENG_NAME" "$sums" || { ERRMSG="wattund hash missing from signed SHA256SUMS"; return 1; }
   DETAIL="RSA-SHA256 verified · $DETAIL"
 }
 
 step_stage3_verify_crypto() {
-  local want got
+  local want got ewant egot mver
   got=$(sha256sum "$TMP/wattun" | awk '{print $1}')
+  egot=$(sha256sum "$TMP/wattund" | awk '{print $1}')
   if [ -f "$TMP/sum" ]; then
     want=$(awk '{print $1}' "$TMP/sum")
-    [ "$want" = "$got" ] || { ERRMSG="checksum mismatch (want $want, got $got)"; return 1; }
-    DETAIL="sha256 ${got:0:8}"
-  else
-    if [ "${WAT_SKIP_CHECKSUM:-0}" != 1 ]; then
-      ERRMSG="no checksum file found (include SHA256SUMS + SHA256SUMS.sig or .sha256 next to $NAME, or set WAT_SKIP_CHECKSUM=1)"; return 1
-    fi
-    DETAIL="checksum skipped (WAT_SKIP_CHECKSUM=1)"
+    [ "$want" = "$got" ] || { ERRMSG="wattun checksum mismatch (want $want, got $got)"; return 1; }
+  elif [ "${WAT_SKIP_CHECKSUM:-0}" != 1 ]; then
+    ERRMSG="no checksum file found for $NAME"; return 1
   fi
-  step_verify_sig "$got" || return 1
-  chmod 755 "$TMP/wattun"
-  NEW=$("$TMP/wattun" -version 2>&1 | awk '{print $2; exit}')
-  [ -n "$NEW" ] || { ERRMSG="retrieved binary failed execution on this host"; return 1; }
-  bash -n "$TMP/mgr" 2>/dev/null || { ERRMSG="retrieved wattun-manager failed bash syntax check"; return 1; }
+  if [ -f "$TMP/eng_sum" ]; then
+    ewant=$(awk '{print $1}' "$TMP/eng_sum")
+    [ "$ewant" = "$egot" ] || { ERRMSG="wattund checksum mismatch (want $ewant, got $egot)"; return 1; }
+  elif [ "${WAT_SKIP_CHECKSUM:-0}" != 1 ]; then
+    ERRMSG="no checksum file found for $ENG_NAME"; return 1
+  fi
+  DETAIL="sha256 ${egot:0:8}/${got:0:8}"
+  step_verify_sig "$got" "$egot" || return 1
+  chmod 755 "$TMP/wattun" "$TMP/wattund"
+  NEW=$("$TMP/wattund" -version 2>&1 | awk '{print $2; exit}')
+  [ -n "$NEW" ] || { ERRMSG="retrieved wattund binary failed execution on this host"; return 1; }
+  mver=$("$TMP/wattun" -version 2>&1 | awk '{print $2; exit}')
+  [ -n "$mver" ] || { ERRMSG="retrieved wattun binary failed execution on this host"; return 1; }
 }
 
-# Stage 4: Binary & Permission Installation
+# Stage 4: Binary & Symlink Installation
 step_stage4_install_binaries() {
-  [ -x "$BIN" ] && OLD=$("$BIN" -version 2>/dev/null | awk '{print $2; exit}')
-  if [ "$OLD" = "$NEW" ] && [ "$FORCE" = 0 ]; then
-    # Binary already current, install/update manager
-    install -m 755 "$TMP/mgr" "$MGR.new" && mv -f "$MGR.new" "$MGR" || { ERRMSG="cannot write $MGR"; return 1; }
-    DETAIL="$NEW current · manager updated"
+  [ -x "$ENGINE_BIN" ] && OLD=$("$ENGINE_BIN" -version 2>/dev/null | awk '{print $2; exit}')
+  [ -z "$OLD" ] && [ -x "$BIN" ] && OLD=$("$BIN" -version 2>/dev/null | awk '{print $2; exit}')
+  if [ "$OLD" = "$NEW" ] && [ "$FORCE" = 0 ] && [ -x "$ENGINE_BIN" ]; then
+    DETAIL="$NEW current"
     return 2
   fi
 
@@ -676,24 +654,36 @@ step_stage4_install_binaries() {
     if cp -f "$BIN" "$BIN.prev.tmp" && mv -f "$BIN.prev.tmp" "$BIN.prev"; then :
     else rm -f "$BIN.prev.tmp"; PREV_WARN=1; fi
   fi
+  if [ -x "$ENGINE_BIN" ]; then
+    if cp -f "$ENGINE_BIN" "$ENGINE_BIN.prev.tmp" && mv -f "$ENGINE_BIN.prev.tmp" "$ENGINE_BIN.prev"; then :
+    else rm -f "$ENGINE_BIN.prev.tmp"; PREV_WARN=1; fi
+  fi
 
+  install -m 755 "$TMP/wattund" "$ENGINE_BIN.new" && mv -f "$ENGINE_BIN.new" "$ENGINE_BIN" || { ERRMSG="cannot write $ENGINE_BIN"; return 1; }
   install -m 755 "$TMP/wattun" "$BIN.new" && mv -f "$BIN.new" "$BIN" || { ERRMSG="cannot write $BIN"; return 1; }
-  # No file capabilities: on a mode-755 binary they would give every local user raw sockets through wattun. The
-  # systemd unit grants what the service needs; clear any left by an older installer.
   if command -v setcap >/dev/null 2>&1; then
+    setcap -r "$ENGINE_BIN" 2>/dev/null || true
     setcap -r "$BIN" 2>/dev/null || true
   fi
 
-  local now; now=$("$BIN" -version 2>/dev/null | awk '{print $2; exit}')
-  [ "$now" = "$NEW" ] || { ERRMSG="$BIN reports ${now:-nothing} after installing $NEW"; return 1; }
+  local enow mnow
+  enow=$("$ENGINE_BIN" -version 2>/dev/null | awk '{print $2; exit}')
+  [ "$enow" = "$NEW" ] || { ERRMSG="$ENGINE_BIN reports ${enow:-nothing} after installing $NEW"; return 1; }
+  mnow=$("$BIN" -version 2>/dev/null | awk '{print $2; exit}')
+  [ "$mnow" = "$NEW" ] || { ERRMSG="$BIN reports ${mnow:-nothing} after installing $NEW"; return 1; }
 
-  install -m 755 "$TMP/mgr" "$MGR.new" && mv -f "$MGR.new" "$MGR" || { ERRMSG="cannot write $MGR"; return 1; }
-  DETAIL="$NEW -> ${BIN%/*}"
+  # Compatibility symlink: any legacy script or timer calling wattun-manager hits native Go wattun.
+  if [ "$MGR" != "$BIN" ]; then
+    rm -f "$MGR.new"
+    ln -sf "$BIN" "$MGR.new" && mv -f "$MGR.new" "$MGR" || { ERRMSG="cannot link $MGR -> $BIN"; return 1; }
+  fi
+  DETAIL="$NEW -> wattund + wattun (compat symlink)"
 }
 
-# Stage 5: Systemd Service Unit Generation
+# Stage 5: Systemd Unit Generation (wattun@.service + wattund.service + Go heal migration)
 step_stage5_systemd_setup() {
   mkdir -p "$CONF" && chmod 700 "$CONF"
+  mkdir -p "$RUN" && chmod 755 "$RUN"
   cat >"$TMP/unit" <<'EOF'
 [Unit]
 Description=WatTun Anti-Censorship Tunnel (%i)
@@ -703,12 +693,11 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/wattun -config /etc/wattun/%i.yml
+ExecStart=/usr/local/bin/wattund -config /etc/wattun/%i.yml
 Restart=always
 RestartSec=2
 LimitNOFILE=1048576
 LimitMEMLOCK=infinity
-# Ambient capabilities: CAP_NET_RAW (ICMP & raw sockets), CAP_NET_ADMIN (TCP_REPAIR & pacing), CAP_NET_BIND_SERVICE (privileged ports)
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
@@ -723,9 +712,6 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_PACKET AF_NETLINK AF_UNIX
 RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
-# -state-dir may point at tmpfs (/run/wattun, the documented value). RuntimeDirectory creates it writable
-# inside the ProtectSystem=strict sandbox; Preserve keeps it across a unit restart (the multi-instance template
-# shares the path) and ReadWritePaths is kept for the legacy /etc/wattun state next to configs.
 RuntimeDirectory=wattun
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
@@ -734,15 +720,82 @@ ReadWritePaths=/etc/wattun /run/wattun
 [Install]
 WantedBy=multi-user.target
 EOF
-  # WAT_BIN override (2026-11-20 review F6): the heredoc stays quoted, so the documented WAT_BIN path is
-  # substituted afterwards — without this the unit always ExecStart'd /usr/local/bin/wattun, silently
-  # ignoring the override (systemd would restart the old binary forever)
-  sed -i "s|^ExecStart=.*|ExecStart=$BIN -config /etc/wattun/%i.yml|" "$TMP/unit"
+  sed -i "s|^ExecStart=.*|ExecStart=$ENGINE_BIN -config $CONF/%i.yml|" "$TMP/unit"
   if ! cmp -s "$TMP/unit" "$UNIT" 2>/dev/null; then
     install -m 644 "$TMP/unit" "$UNIT" || { ERRMSG="cannot write $UNIT"; return 1; }
   fi
+
+  cat >"$TMP/daemon_unit" <<'EOF'
+[Unit]
+Description=WatTun Single-Daemon Multi-Tunnel Supervisor
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/wattund -daemon -conf-dir /etc/wattun -run-dir /run/wattun -sock /run/wattun/daemon.sock
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=2
+LimitNOFILE=1048576
+LimitMEMLOCK=infinity
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_PACKET AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RuntimeDirectory=wattun
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/etc/wattun /run/wattun
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  sed -i "s|^ExecStart=.*|ExecStart=$ENGINE_BIN -daemon -conf-dir $CONF -run-dir $RUN -sock $RUN/daemon.sock|" "$TMP/daemon_unit"
+  if ! cmp -s "$TMP/daemon_unit" "$DAEMON_UNIT" 2>/dev/null; then
+    install -m 644 "$TMP/daemon_unit" "$DAEMON_UNIT" || { ERRMSG="cannot write $DAEMON_UNIT"; return 1; }
+  fi
+
+  # Migrate existing heal / bond-retest units from bash wattun-manager to native Go wattun.
+  for uf in /etc/systemd/system/wattun-heal.service /etc/systemd/system/wattun-bondretest-*.service; do
+    [ -f "$uf" ] || continue
+    if grep -q 'wattun-manager' "$uf"; then
+      sed -i "s|/usr/local/bin/wattun-manager|$BIN|g" "$uf"
+    fi
+  done
+
   systemctl daemon-reload || { ERRMSG="systemctl daemon-reload failed"; return 1; }
-  DETAIL="${UNIT##*/} (sandboxed)"
+
+  # Decide daemon activation safely: zero-downtime upgrade by default if wattun@* or wattund.service is already active.
+  local active_per_unit=0 active_daemon=0
+  if systemctl list-units --plain --no-legend --state=active 'wattun@*.service' 2>/dev/null | grep -q .; then
+    active_per_unit=1
+  fi
+  if systemctl is-active -q wattund.service 2>/dev/null; then
+    active_daemon=1
+  fi
+  if [ "$DAEMON_MODE" = 1 ]; then
+    "$BIN" daemon enable >/dev/null 2>&1 || WARNINGS+=("daemon migration failed; run: wattun daemon enable")
+    DETAIL="wattund.service (daemon enabled) + wattun@.service + Go heal"
+  elif [ "$active_daemon" = 1 ]; then
+    DETAIL="wattund.service kept active (restart it to load $NEW)"
+  elif [ "$active_per_unit" = 0 ] && [ "${WAT_REQUIRE_SANDBOX:-0}" != 1 ]; then
+    systemctl enable --now wattund.service >/dev/null 2>&1 || true
+    DETAIL="wattund.service (ready) + wattun@.service + Go heal"
+  else
+    DETAIL="wattun@.service kept active (zero downtime; run 'wattun daemon enable' to switch)"
+  fi
 }
 
 # Stage 6: Kernel Network Tuning (bbr, fq and large socket buffers; wattun boost --undo opts out)
@@ -768,7 +821,7 @@ step_stage6_kernel_boost() {
     DETAIL="skipped (container)"
     return 2
   fi
-  "$MGR" boost auto >/dev/null 2>&1 || true
+  "$BIN" boost auto >/dev/null 2>&1 || true
   cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo "")
   qdisc=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null || echo "")
   DETAIL="${cc:-bbr} · ${qdisc:-fq} · 64 MB buffers"
@@ -795,7 +848,7 @@ prompt_download_recovery() { # interactive recovery when GitHub is blocked
     apply_proxy_input "$ans"
   fi
   LOCAL_SIG=0; FROM_DIST=0; MGR_FROM_REL=0; DL_BASE=''; TAG=''
-  rm -f "$TMP/wattun" "$TMP/sum" "$TMP/mgr" "$TMP/hdr" "$TMP/SHA256SUMS" "$TMP/SHA256SUMS.sig"
+  rm -f "$TMP/wattun" "$TMP/wattund" "$TMP/sum" "$TMP/eng_sum" "$TMP/hdr" "$TMP/SHA256SUMS" "$TMP/SHA256SUMS.sig"
   return 0
 }
 
@@ -904,15 +957,33 @@ if [ -z "${OLD:-}" ] && [ "$(id -u)" -eq 0 ]; then
   fi
   [ "$said" = 1 ] && echo
 fi
-total=0; running=0; stale_names=''
+total=0; running=0; stale_names=''; daemon_stale=0
 is_stale() {
   local pid; pid=$(systemctl show -p MainPID --value "wattun@$1" 2>/dev/null)
   [ -n "$pid" ] && [ "$pid" != 0 ] && [[ "$(readlink "/proc/$pid/exe" 2>/dev/null)" == *"(deleted)"* ]]
 }
+is_daemon_stale() {
+  local pid; pid=$(systemctl show -p MainPID --value wattund.service 2>/dev/null)
+  [ -n "$pid" ] && [ "$pid" != 0 ] && [[ "$(readlink "/proc/$pid/exe" 2>/dev/null)" == *"(deleted)"* ]]
+}
+daemon_running=0
+daemon_up_names=' '
+if systemctl is-active -q wattund.service 2>/dev/null; then
+  daemon_running=1
+  is_daemon_stale && daemon_stale=1
+  while IFS= read -r _dn; do
+    [ -n "$_dn" ] && daemon_up_names="$daemon_up_names$_dn "
+  done < <("$BIN" daemon status 2>/dev/null | awk '$2 == "active" { print $1 }')
+  if [ "$daemon_up_names" = " " ] && [ -f "$CONF/.daemon-enabled" ]; then
+    while IFS= read -r _dn; do
+      [ -n "$_dn" ] && daemon_up_names="$daemon_up_names$_dn "
+    done <"$CONF/.daemon-enabled"
+  fi
+fi
 while IFS= read -r n; do
   [ -n "$n" ] || continue
   if is_hidden "$n"; then
-    if systemctl is-active -q "wattun@$n" 2>/dev/null && is_stale "$n"; then
+    if [ "$daemon_running" = 0 ] && systemctl is-active -q "wattun@$n" 2>/dev/null && is_stale "$n"; then
       p=''; [ -f "$CONF/$n.autoext" ] && read -r p <"$CONF/$n.autoext" 2>/dev/null || true
       [ -z "$p" ] && [ "${n%-r}" != "$n" ] && p=${n%-r}
       p=${p:-$n}
@@ -921,7 +992,9 @@ while IFS= read -r n; do
     continue
   fi
   total=$((total+1))
-  if systemctl is-active -q "wattun@$n" 2>/dev/null; then
+  if [ "$daemon_running" = 1 ]; then
+    case "$daemon_up_names" in *" $n "*) running=$((running+1)) ;; esac
+  elif systemctl is-active -q "wattun@$n" 2>/dev/null; then
     running=$((running+1))
     if is_stale "$n"; then
       case " $stale_names " in *" $n "*) ;; *) stale_names="$stale_names $n" ;; esac
@@ -940,11 +1013,15 @@ fi
 
 box "$title" \
   "${GRY}command   ${RST} ${CYN}wattun${RST}" \
-  "${GRY}binary    ${RST} $BIN" \
+  "${GRY}engine    ${RST} $ENGINE_BIN" \
+  "${GRY}manager   ${RST} $BIN" \
   "${GRY}config    ${RST} $CONF · $total tunnel$([ "$total" = 1 ] || echo s) ($running running)" \
   "${GRY}rollback  ${RST} ${prev:-none}${prev:+ ${GRY}(wattun -> Settings -> v)${RST}}"
 
-if [ -n "$stale_names" ]; then
+if [ "$daemon_stale" = 1 ]; then
+  echo
+  warn "wattund.service is still running the old binary in RAM — restart it to load $NEW: systemctl restart wattund"
+elif [ -n "$stale_names" ]; then
   echo
   warn "Still running the old binary:${stale_names}"
   hint "Restart them to load $NEW: wattun, then s, then r (open connections drop)."

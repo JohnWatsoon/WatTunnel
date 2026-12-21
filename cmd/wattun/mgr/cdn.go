@@ -380,7 +380,7 @@ func cdnScan(dom, port, path, car string) (r cdnScanRes, ok bool) {
 				}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-			cmd := exec.CommandContext(ctx, P.Bin, a...)
+			cmd := exec.CommandContext(ctx, engineBin(), a...)
 			var up []string
 			if cmd.Start() == nil {
 				for t := 0; t < 12; t++ {

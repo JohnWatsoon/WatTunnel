@@ -29,7 +29,7 @@ func TestBondRuleMatchesEngine(t *testing.T) {
 }
 
 func TestPanelBondRuleMatchesEngine(t *testing.T) {
-	js, err := os.ReadFile("panel/web/pages.js")
+	js, err := os.ReadFile("../wattun/panel/web/pages.js")
 	if err != nil {
 		t.Fatal(err)
 	}

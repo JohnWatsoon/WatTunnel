@@ -76,6 +76,8 @@ Usage: $SELF [command]
   bond-del-rev NAME C-rev  remove that reverse leg on both servers
   cdn-tune NAME [full]  the entry server CDN tunnel (ws/wss/h2/h2c/grpc): find the Cloudflare edges that serve the domain over ECH + TLS settings, apply (needs wattun 2.2.0)
   heal                  restart the entry tunnels whose link is down (used by the timer)
+  daemon [status|enable|disable|reload|migrate]
+                        manage single-daemon multi-tunnel mode (wattund.service + daemon.sock)
   bundle [amd64|arm64] [OUT.tar.gz]  build a signed offline install/update bundle (e.g. on the exit server for the entry server)
   update [--from PATH]  install the latest release (or offline from a verified bundle .tar.gz / directory)
   rollback              go back one version
@@ -128,6 +130,6 @@ Environment: WAT_NO_ANIM=1 (no animations)  NO_COLOR=1 (no colours)
   WAT_PROXY=https://ghproxy.net/  WAT_CURL_PROXY=socks5h://127.0.0.1:1080  WAT_OFFLINE_DIR=/path/to/bundle
   WAT_ALLOW_UNSIGNED_UPDATE=1 runs install.sh from main without checking the release signature (not recommended)
 
-Sandbox: WAT_PREFIX=wattest wattun-manager ... keeps everything under /etc/wattest, /opt/wattest and wattest@ units.
-  Other overrides: WAT_CONF, WAT_BIN, WAT_RUN, WAT_AUTO_RUN (single paths). The first run needs: WAT_PREFIX=wattest wattun-manager update
+Sandbox: WAT_PREFIX=wattest wattun ... keeps everything under /etc/wattest, /opt/wattest and wattest@ units.
+  Other overrides: WAT_CONF, WAT_BIN, WAT_ENGINE_BIN, WAT_RUN, WAT_DAEMON_SOCK, WAT_AUTO_RUN. The first run needs: WAT_PREFIX=wattest wattun update
 `

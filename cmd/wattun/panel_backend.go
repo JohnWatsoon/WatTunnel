@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/mgr"
 	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/panel"
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
@@ -80,7 +80,11 @@ func cpuUse() (cpu, wat, memMB float64, procs int) {
 		}
 		s := string(st)
 		o, c := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
-		if o < 0 || c < o || s[o+1:c] != "wattun" {
+		if o < 0 || c < o {
+			continue
+		}
+		comm := s[o+1 : c]
+		if comm != "wattun" && comm != "wattund" {
 			continue
 		}
 		f := strings.Fields(s[c+1:]) // f[0] is the state; utime, stime are fields 14, 15 of the line
@@ -113,63 +117,12 @@ func cpuUse() (cpu, wat, memMB float64, procs int) {
 
 // hostRes fills the cheap /proc numbers: uptime, load, cores, memory and disk use.
 func hostRes(h *panel.Host) {
-	h.CPUs = runtime.NumCPU()
-	if b, err := os.ReadFile("/proc/uptime"); err == nil {
-		f, _ := strconv.ParseFloat(strings.Fields(string(b) + " 0")[0], 64)
-		h.Uptime = int64(f)
-	}
-	if b, err := os.ReadFile("/proc/loadavg"); err == nil {
-		h.Load1, _ = strconv.ParseFloat(strings.Fields(string(b) + " 0")[0], 64)
-	}
-	if b, err := os.ReadFile("/proc/meminfo"); err == nil {
-		var total, avail float64
-		for _, l := range strings.Split(string(b), "\n") {
-			f := strings.Fields(l)
-			if len(f) < 2 {
-				continue
-			}
-			v, _ := strconv.ParseFloat(f[1], 64)
-			switch f[0] {
-			case "MemTotal:":
-				total = v
-			case "MemAvailable:":
-				avail = v
-			}
-		}
-		if total > 0 {
-			h.MemPct = (total - avail) * 100 / total
-		}
-	}
-	h.DiskPct = diskUsedPct("/")
-}
-
-// engineTunnel is the tunnel this engine process runs (its -config name; a companion -e-SHAPE or a -r half is
-// reported as its parent), sent in the hello so Iran learns its twin's name on Kharej (4.0.11).
-var engineTunnel string
-
-func tunnelOfConfig(path string) string {
-	n := strings.TrimSuffix(filepath.Base(path), ".yml")
-	if i := strings.Index(n, "-e-"); i > 0 {
-		return n[:i]
-	}
-	if p, ok := strings.CutSuffix(n, "-r"); ok {
-		if _, err := os.Stat(filepath.Join(filepath.Dir(path), p+".yml")); err == nil {
-			return p
-		}
-	}
-	return n
-}
-
-// Kharej's answer to scepter.hello carries these, so the Iran panel can draw its gauges (3.6.1; an older Kharej
-// leaves them out and the card shows none)
-func init() {
-	wat.ScepterHostInfo = func() map[string]any {
-		var h panel.Host
-		hostRes(&h)
-		// ip (4.0.1): an Iran tunnel with no peer address (reverse, auto-linked) learns which server this is from it
-		return map[string]any{"load1": h.Load1, "cpus": h.CPUs, "mem_pct": h.MemPct, "disk_pct": h.DiskPct, "uptime_s": h.Uptime,
-			"ip": mgr.OwnPublicIP(), "tunnel": engineTunnel}
-	}
+	m := sysutil.ReadHostMetrics()
+	h.CPUs = m.CPUs
+	h.Uptime = m.Uptime
+	h.Load1 = m.Load1
+	h.MemPct = m.MemPct
+	h.DiskPct = m.DiskPct
 }
 
 var (

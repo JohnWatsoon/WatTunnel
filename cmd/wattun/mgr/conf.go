@@ -10,25 +10,37 @@ import (
 	"strings"
 )
 
-// Paths mirrors the bash startup block (wattun-manager L24-82): WAT_PREFIX moves
-// every path and unit name; WAT_CONF/WAT_BIN/WAT_RUN override single paths.
+// Paths mirrors the manager's path layout: WAT_PREFIX moves every path and unit name;
+// WAT_CONF/WAT_BIN/WAT_ENGINE_BIN/WAT_RUN/WAT_DAEMON_SOCK override single paths.
 type Paths struct {
-	Prefix  string // WAT_PREFIX (default wattun)
-	Sandbox bool   // WAT_PREFIX != wattun
-	Conf    string // /etc/$PREFIX or $WAT_CONF
-	Run     string // /run/$PREFIX or $WAT_RUN
-	Bin     string // /usr/local/bin/wattun, /opt/$PREFIX/wattun in a sandbox, or $WAT_BIN
-	Mgr     string // this manager's own path ($0 in a sandbox)
-	Self    string // the command a user types to start the manager
-	MConf   string // $CONF/.manager.conf
-	Heal    string // $PREFIX-heal
+	Prefix     string // WAT_PREFIX (default wattun)
+	Sandbox    bool   // WAT_PREFIX != wattun
+	Conf       string // /etc/$PREFIX or $WAT_CONF
+	Run        string // /run/$PREFIX or $WAT_RUN
+	Bin        string // /usr/local/bin/wattun, /opt/$PREFIX/wattun in a sandbox, or $WAT_BIN
+	EngineBin  string // /usr/local/bin/wattund (or sibling of Bin), or $WAT_ENGINE_BIN
+	Mgr        string // native Go manager path (same as Bin in Phase 3)
+	Self       string // the command a user types to start the manager
+	MConf      string // $CONF/.manager.conf
+	Heal       string // $PREFIX-heal
+	DaemonSock string // $RUN/daemon.sock or $WAT_DAEMON_SOCK
+	DaemonUnit string // $PREFIXd.service
 }
 
 // P is the process-wide path set, filled by InitPaths.
 var P Paths
 
-// InitPaths computes P from the environment; the bash validates WAT_PREFIX the
-// same way and refuses a sandbox that shares a production path.
+// engineBin returns the tunnel engine binary (wattund), falling back to P.Bin if wattund is absent.
+func engineBin() string {
+	if P.EngineBin != "" {
+		if _, err := os.Stat(P.EngineBin); err == nil {
+			return P.EngineBin
+		}
+	}
+	return P.Bin
+}
+
+// InitPaths computes P from the environment and refuses a sandbox that shares a production path.
 func InitPaths() error {
 	P = Paths{}
 	P.Prefix = envOr("WAT_PREFIX", "wattun")
@@ -47,17 +59,17 @@ func InitPaths() error {
 		}
 	} else {
 		P.Bin = envOr("WAT_BIN", "/usr/local/bin/wattun")
-		P.Mgr = "/usr/local/bin/wattun-manager"
+		P.Mgr = P.Bin
 	}
+	P.EngineBin = envOr("WAT_ENGINE_BIN", filepath.Join(filepath.Dir(P.Bin), "wattund"))
+	P.DaemonSock = envOr("WAT_DAEMON_SOCK", filepath.Join(P.Run, "daemon.sock"))
+	P.DaemonUnit = P.Prefix + "d.service"
 	P.MConf = P.Conf + "/.manager.conf"
 	P.Heal = P.Prefix + "-heal"
 	if P.Sandbox {
 		P.Self = "WAT_PREFIX=" + P.Prefix + " " + P.Mgr
 	} else {
 		P.Self = "wattun"
-	}
-	if os.Getenv("WAT_GO_MGR") == "1" { // without it, the command we print opens the bash manager
-		P.Self = "WAT_GO_MGR=1 " + P.Self
 	}
 	return nil
 }

@@ -74,12 +74,12 @@ func verParts(v string) [3]int {
 // BinVersion (sysd.go); this var stays so tests can pin the version.
 var binVer = func() string { return BinVersion() }
 
-// wattunBin: the engine binary path from P1's path set ($WAT_BIN honoured there).
+// wattunBin: the engine binary path (wattund, falling back to wattun).
 func wattunBin() string {
-	if P.Bin != "" {
-		return P.Bin
+	if p := engineBin(); p != "" {
+		return p
 	}
-	return "/usr/local/bin/wattun"
+	return "/usr/local/bin/wattund"
 }
 
 // at_probe_mb(): start 8, x4 until >= min-secs at that rate, capped.
