@@ -2000,7 +2000,12 @@ func healEnable() bool {
 	if P.Sandbox {
 		desc = " (sandbox " + P.Prefix + ")"
 	}
-	svc := "[Unit]\nDescription=WatTunnel auto-heal" + desc + "\n[Service]\nType=oneshot\n" + unitEnvLines() + "ExecStart=" + P.Mgr + " heal\n"
+	// Run the native Go binary directly instead of spawning the 11k-line bash manager every minute (4.6.7).
+	execCmd := P.Bin
+	if execCmd == "" {
+		execCmd = P.Mgr
+	}
+	svc := "[Unit]\nDescription=WatTunnel auto-heal" + desc + "\n[Service]\nType=oneshot\n" + unitEnvLines() + "ExecStart=" + execCmd + " heal\n"
 	tmr := "[Unit]\nDescription=WatTunnel auto-heal and auto-tunnel cleanup every minute\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=1min\n[Install]\nWantedBy=timers.target\n"
 	if os.WriteFile(filepath.Join(ud, P.Heal+".service"), []byte(svc), 0o644) != nil ||
 		os.WriteFile(filepath.Join(ud, P.Heal+".timer"), []byte(tmr), 0o644) != nil {

@@ -265,12 +265,12 @@ func TestTotalsPersist(t *testing.T) {
 	b.loadTotals(path, func() (uint64, uint64) { return 10, 20 })
 	q := b.get("c", 20001)
 	q.add(true, 5)
-	m := b.snapshot("c")["20001"].(map[string]any)
-	if m["bytes_up_total"] != int64(305) || m["bytes_down_total"] != int64(700) || m["conns_all_time"] != int64(2) {
-		t.Fatalf("totals after restart: %v", m)
+	m := b.snapshot("c")["20001"]
+	if m.BytesUpTotal != 305 || m.BytesDownTotal != 700 || m.ConnsAllTime != 2 {
+		t.Fatalf("totals after restart: %+v", m)
 	}
-	if m["bytes_up"] != int64(5) {
-		t.Fatalf("live counter should start at zero: %v", m["bytes_up"])
+	if m.BytesUp != 5 {
+		t.Fatalf("live counter should start at zero: %d", m.BytesUp)
 	}
 	if in, out := b.sessionTotals(10, 20); in != 1010 || out != 2020 {
 		t.Fatalf("session totals %d/%d", in, out)
@@ -296,9 +296,9 @@ func TestTotalsResetOnAnotherMachine(t *testing.T) {
 		t.Fatalf("foreign totals leaked into this machine: %d/%d", in, out)
 	}
 	b.get("c", 20001)
-	m := b.snapshot("c")["20001"].(map[string]any)
-	if m["bytes_up_total"] != int64(0) || m["bytes_down_total"] != int64(0) {
-		t.Fatalf("per-port totals from another machine: %v", m)
+	m := b.snapshot("c")["20001"]
+	if m.BytesUpTotal != 0 || m.BytesDownTotal != 0 {
+		t.Fatalf("per-port totals from another machine: %+v", m)
 	}
 }
 
@@ -365,9 +365,9 @@ func TestQuotaPeriod(t *testing.T) {
 	if !r2.rollPeriods(time.Date(2027, 1, 2, 0, 0, 0, 0, loc)) || r2.loaded[7001] != 0 || r2.get("c", 7001).qused.Load() != 0 {
 		t.Fatal("rollover while stopped not applied")
 	}
-	snap := r2.snapshot("c")["7001"].(map[string]any)
-	if snap["quota_period"] != "month" || snap["quota_resets_at"].(int64) <= time.Now().Unix() {
-		t.Fatalf("snapshot: %v", snap)
+	snap := r2.snapshot("c")["7001"]
+	if snap.QuotaPeriod != "month" || snap.QuotaResetsAt <= time.Now().Unix() {
+		t.Fatalf("snapshot: %+v", snap)
 	}
 }
 

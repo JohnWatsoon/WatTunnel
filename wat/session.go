@@ -259,27 +259,29 @@ type Session struct {
 	lanes         []int
 
 	// receive state
-	rxAny      bool
-	rxLargest  uint64
-	rxBits     []uint64 // replay window bitset: 1024 bits (128 B), or reliableReplayWin bits (16 KB) for reliable/bond
-	replayWin  uint64
-	ackMax     int // SACK ranges per ACK frame (the wire format allows 64)
-	rxKeep     int // received ranges remembered
-	ackEvery   int // ack after this many ack-eliciting packets (or 2 ms)
-	rxRanges   rangeSet
-	rxSince    []uint64 // reliable: packet numbers received since the last ACK (lateAck reports the ones it leaves out)
-	rxLate     rangeSet // reliable: received packets no ACK has reported yet, below the newest ackMax ranges
-	lateAck    bool
-	curRxPN    uint64    // packet number currently being handled (under s.mu)
-	dupCheckAt time.Time // recvLoop-owned throttle for duplicate-PN frBoot recovery checks
-	rxAt       time.Time
-	ackPend    int
-	ackSince   time.Time
-	lastRecv   time.Time    // cleared after 30 s of silence (the session then counts as dead)
-	srcPort    int          // server: last UDP source port of the peer, for udp-hop detection (3.3.9)
-	srcHops    int          // server: how often that port changed
-	lastAuth   time.Time    // same, never cleared: what LastRecv reports
-	lastAuthNS atomic.Int64 // lock-free unix ns mirror of lastAuth for Alive() and LastRecv() (4.6.5)
+	rxAny        bool
+	rxLargest    uint64
+	rxBits       []uint64 // replay window bitset: 1024 bits (128 B), or reliableReplayWin bits (16 KB) for reliable/bond
+	replayWin    uint64
+	ackMax       int // SACK ranges per ACK frame (the wire format allows 64)
+	rxKeep       int // received ranges remembered
+	ackEvery     int // ack after this many ack-eliciting packets (or 2 ms)
+	rxRanges     rangeSet
+	rxSince      []uint64 // reliable: packet numbers received since the last ACK (lateAck reports the ones it leaves out)
+	rxLate       rangeSet // reliable: received packets no ACK has reported yet, below the newest ackMax ranges
+	lateAck      bool
+	curRxPN      uint64    // packet number currently being handled (under s.mu)
+	dupCheckAt   time.Time // recvLoop-owned throttle for duplicate-PN frBoot recovery checks
+	rxAt         time.Time
+	ackPend      int
+	ackSince     time.Time
+	lastRecv     time.Time    // cleared after 30 s of silence (the session then counts as dead)
+	srcPort      int          // server: last UDP source port of the peer, for udp-hop detection (3.3.9)
+	srcHops      int          // server: how often that port changed
+	lastAuth     time.Time    // same, never cleared: what LastRecv reports
+	lastAuthNS   atomic.Int64 // lock-free unix ns mirror of lastAuth for Alive() and LastRecv() (4.6.5)
+	lastAuthIP   string       // cached authenticated poolAddr.ip so PeerAuthenticated skips steady-state packets (4.6.7)
+	lastAuthAddr net.Addr     // cached authenticated non-poolAddr peer address
 
 	streams       map[uint64]*Stream
 	lastRxSID     uint64 // 1-entry cache for onStream (cleared on delete/reset)
@@ -299,6 +301,8 @@ type Session struct {
 	inflight      int
 	cc            cc
 	lastSend      time.Time
+	txFreshBytes  int           // stream bytes written since the last emitted stream packet (micro-coalescing, 4.6.7)
+	pumpWait      time.Duration // last timer duration armed by pump()
 	wantPing      bool
 	pingGap       time.Duration // idle time before the next keepalive: PingEvery, re-rolled after each ping (nextPingGap)
 	hk            []byte        // header-mask key (nil: NoMask)
@@ -501,8 +505,8 @@ func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 		s.backlog = b
 	}
 	s.deathIO, _ = pio.(DeathReporter) // per-IO death counter: repairs only after THIS carrier lost a conn
-	if b, ok := pio.(BatchSender); ok && !isChooser(pio) && batchWanted(pio) {
-		s.batcher = b // the multipath chooser has its own Send and never implements BatchSender
+	if b, ok := pio.(BatchSender); ok && batchWanted(pio) {
+		s.batcher = b // BondIO and multiSubIO override SendBatch cleanly for per-path batching (4.6.7)
 	}
 	if copies(pio) {
 		s.copier = true
@@ -996,7 +1000,40 @@ func (s *Session) activate(st *Stream) {
 	st.inActive = true
 	s.enqueue(st)
 	s.maySend.Store(true)
+	s.txFreshBytes = max(s.txFreshBytes, 4096)
 	s.kick()
+}
+
+// activateWrite queues a stream after Stream.Write and coalesces rapid sub-4 KB trickles across
+// multiplexed high-RTT reliable streams instead of firing a futex + TLS write per tiny read (4.6.7).
+func (s *Session) activateWrite(st *Stream, n int) {
+	s.txFreshBytes += n
+	if !st.inActive && !st.dead && st.sendable() {
+		st.inActive = true
+		s.enqueue(st)
+		s.maySend.Store(true)
+	}
+	cw := s.coalesceWindow()
+	if cw == 0 || s.txFreshBytes >= 4096 || s.now.Sub(s.lastSend) >= cw || s.pumpWait > cw {
+		s.kick()
+	}
+}
+
+// coalesceWindow returns a short micro-coalescing window (2–4 ms) for high-RTT reliable pools with
+// multiple active streams. First packet after >= cw idle and writes/bursts >= 4 KB flush with 0 ms delay;
+// low-RTT, local, single-stream, and datagram paths return 0 (4.6.7).
+func (s *Session) coalesceWindow() time.Duration {
+	if s.bulk.n == 0 && (s.cc.reliable || s.cc.anyRel) && s.cc.srtt >= 30*time.Millisecond && len(s.streams) >= 4 {
+		w := s.cc.srtt / 20
+		if w > 4*time.Millisecond {
+			return 4 * time.Millisecond
+		}
+		if w < 2*time.Millisecond {
+			return 2 * time.Millisecond
+		}
+		return w
+	}
+	return 0
 }
 
 func (s *Session) enqueue(st *Stream) {
@@ -1074,10 +1111,44 @@ func (s *Session) nextWake(now time.Time, batchFull bool) time.Duration {
 	return s.nextWakeWork(now, s.hasWork())
 }
 
+// ackDelay bounds how long an unacknowledged packet waits before emitting a pure ACK when no outgoing
+// data piggybacks it. On high-RTT reliable pools (>= 30 ms), scaling to min(srtt/6, 15 ms) coalesces bursts
+// and eliminates the 2 ms delayed-ACK syscall/TLS storm without inflating measured RTT (wire ACK carries delayUs).
+func (s *Session) ackDelay() time.Duration {
+	if (s.cc.reliable || s.cc.anyRel) && s.cc.srtt >= 30*time.Millisecond {
+		d := s.cc.srtt / 6
+		if d > 15*time.Millisecond {
+			return 15 * time.Millisecond
+		}
+		if d > 2*time.Millisecond {
+			return d
+		}
+	}
+	return 2 * time.Millisecond
+}
+
 func (s *Session) nextWakeWork(now time.Time, work bool) time.Duration {
 	next := 100 * time.Millisecond
+	if s.sentHead == len(s.sent) && !s.cc.draining && s.pingGap > 0 && (s.cfg.Server || s.kexPriv == nil || s.kexDone) {
+		// Truly idle session: wake at the next keepalive/boot deadline (capped at 1 s) instead of 10 Hz (4.6.7).
+		next = time.Second
+		if rem := s.pingGap - now.Sub(s.lastSend); rem < next {
+			if rem < 50*time.Millisecond {
+				rem = 50 * time.Millisecond
+			}
+			next = rem
+		}
+		if s.cfg.Server && s.cfg.Boot != 0 {
+			if rem := max(s.cfg.PingEvery, time.Second) - now.Sub(s.bootAt); rem < next {
+				if rem < 50*time.Millisecond {
+					rem = 50 * time.Millisecond
+				}
+				next = rem
+			}
+		}
+	}
 	if s.ackPend > 0 {
-		d := 2*time.Millisecond - now.Sub(s.ackSince)
+		d := s.ackDelay() - now.Sub(s.ackSince)
 		if d < 200*time.Microsecond {
 			d = 200 * time.Microsecond
 		}
@@ -1108,6 +1179,14 @@ func (s *Session) nextWakeWork(now time.Time, work bool) time.Duration {
 			if d < next {
 				next = d
 			}
+		} else if cw := s.coalesceWindow(); cw > 0 && s.txFreshBytes > 0 && s.txFreshBytes < 4096 && len(s.dq) == 0 {
+			d := cw - now.Sub(s.lastSend)
+			if d < 200*time.Microsecond {
+				d = 200 * time.Microsecond
+			}
+			if d < next {
+				next = d
+			}
 		} else if s.chooser != nil || len(s.lanes) > 0 {
 			if time.Millisecond < next {
 				next = time.Millisecond
@@ -1121,8 +1200,8 @@ func (s *Session) nextWakeWork(now time.Time, work bool) time.Duration {
 			}
 			next = d
 		}
-		if s.backlog != nil && (s.cc.reliable || s.cc.anyRel) && 25*time.Millisecond < next {
-			next = 25 * time.Millisecond
+		if s.backlog != nil && (s.cc.reliable || s.cc.anyRel) && 50*time.Millisecond < next {
+			next = 50 * time.Millisecond
 		}
 		pto := s.cc.pto()
 		if s.cc.reliable && s.cc.relLossMul > 1 {
@@ -1235,10 +1314,12 @@ func (s *Session) pump() {
 		if batchFull {
 			// Batch hit the L2-cache byte/count cap while more work may be ready: loop immediately without touching the timer heap.
 			s.pumpSlow = false
+			s.pumpWait = 0
 			runNow = true
 		} else {
 			next = s.nextWakeWork(now, work)
-			s.pumpSlow = next > 2*time.Millisecond
+			s.pumpWait = next
+			s.pumpSlow = next > s.ackDelay()
 		}
 		s.mu.Unlock()
 		for i := range batch { // AEAD outside the lock, so the receive side is not held up behind up to 160 seals
@@ -1393,7 +1474,8 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 			return o, true
 		}
 	}
-	needAck := s.ackPend > 0 && (s.ackPend >= s.ackEvery || now.Sub(s.ackSince) >= 2*time.Millisecond)
+	ad := s.ackDelay()
+	needAck := s.ackPend > 0 && (s.ackPend >= s.ackEvery || now.Sub(s.ackSince) >= ad)
 	if !s.held && s.bulkHolder != nil && s.bulkHolder.BulkHeld() {
 		s.held = true
 	}
@@ -1410,6 +1492,17 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 		}
 		return outPkt{}, false
 	}
+	if !needAck && !s.wantPing && len(s.ctrl) == 0 && !needBoot && !s.kexPending() && len(s.dq) == 0 {
+		if cw := s.coalesceWindow(); cw > 0 && s.txFreshBytes > 0 && s.txFreshBytes < 4096 && now.Sub(s.lastSend) < cw {
+			return outPkt{}, false
+		}
+	}
+	// Piggyback a small pending ACK onto an outgoing packet after 2 ms so light bidirectional flows avoid
+	// emitting a separate pure-ACK packet + TLS write later, while heavy bidirectional bulk keeps 1 ACK per
+	// ackEvery packets instead of attaching large multi-range SACK frames to every packet (4.6.7).
+	piggyAck := !needAck && s.ackPend > 0 && len(s.rxLate) == 0 && len(s.rxRanges) <= 4 &&
+		now.Sub(s.ackSince) >= 2*time.Millisecond &&
+		(s.wantPing || len(s.ctrl) > 0 || needBoot || s.kexPending() || (canData && s.hasWork()))
 	lane := -1
 	if s.chooser == nil {
 		if lane = s.nextLane(); lane < 0 {
@@ -1431,7 +1524,7 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 		p = appendUv(p, s.cfg.Boot)
 		s.bootAt = now
 	}
-	if needAck {
+	if needAck || piggyAck {
 		if s.lateAck {
 			p = s.appendLateAck(p, now)
 		}
@@ -1515,6 +1608,12 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 				break
 			}
 			isBulk := st.bulky(now)
+			if s.pin && prioSeen && isBulk {
+				// Keep interactive packets pure on the express lane so pinned bulk streams never split across
+				// conns[0] and their pinned bulk slot (eliminates cross-connection reordering, 4.6.7).
+				s.requeue(st)
+				break
+			}
 			if isBulk {
 				bulkSeen = true
 			} else {
@@ -1562,6 +1661,9 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 		s.freeSent(sp)
 		return outPkt{}, false
 	}
+	if len(sp.frames) > 0 {
+		s.txFreshBytes = 0
+	}
 	if s.noise != nil && (len(sp.frames) > 0 || sp.dgram) { // L2: user data restarts the idle-noise clock (F13)
 		s.lastUser = now
 	}
@@ -1578,8 +1680,12 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 			}
 		}
 	}
-	if s.pin && pinned && !sp.rtx && !prioSeen { // interactive data takes the least queued connection, not a bulk one's
-		lane = PinLaneBase + pinSlot
+	if s.pin && !sp.rtx {
+		if pinned && !prioSeen {
+			lane = PinLaneBase + pinSlot
+		} else if !bulkSeen {
+			lane = ExpressLane
+		}
 	}
 	var capped bool
 	if !dgramFrag {
@@ -1752,18 +1858,22 @@ func (s *Session) probePath(path int) {
 }
 
 // buildProbe sends one PING on the oldest requested path. It is not paced (a handful of bytes) but is tracked, so
-// its ack revives the path and its loss is just counted.
+// its ack revives the path and its loss is just counted. Uses pooled out buffers + sentPkt (0 allocs, 4.6.7).
 func (s *Session) buildProbe(now time.Time) outPkt {
 	lane := s.probeQ[0]
 	s.probeQ = s.probeQ[1:]
-	out, pn := s.seal([]byte{frPing})
-	size := len(out) + ipIcmpHdr
-	s.sent = append(s.sent, &sentPkt{pn: pn, at: now, size: size, ctrl: [][]byte{pingFrame}, lane: lane})
+	out, pn := s.frame(pingFrame)
+	n := len(out) + tagLen
+	size := n + ipIcmpHdr
+	sp := s.newSent()
+	sp.pn, sp.at, sp.size, sp.lane = pn, now, size, lane
+	sp.ctrl = append(sp.ctrl, pingFrame)
+	s.sent = append(s.sent, sp)
 	s.inflight += size
 	s.lastSend = now
 	s.stats.PktsOut++
-	s.stats.BytesOut += uint64(len(out))
-	return outPkt{p: out, lane: lane, dupLane: -1}
+	s.stats.BytesOut += uint64(n)
+	return outPkt{p: out, lane: lane, dupLane: -1, aead: s.aead}
 }
 
 // pathPTO: a tail packet on a slow path is not lost just because the fast path's timeout passed.
@@ -2546,8 +2656,17 @@ func (s *Session) applyDecryptedLocked(pn uint64, lane int, src net.Addr, rawLen
 		s.laneSeen[lane] = now
 	} else if pa, ok := s.io.(interface{ PeerAuthenticated(net.Addr) }); ok {
 		// Reverse pools: tell the carrier which source addresses proved they hold the session key, so a stranger's
-		// connection cannot be chosen to receive the tunnel's packets. No effect on forward carriers.
-		pa.PeerAuthenticated(src)
+		// connection cannot be chosen to receive the tunnel's packets. Cache the last authenticated peer so steady-state
+		// traffic skips the interface dispatch / kid fan-out on every packet (4.6.7).
+		if a, ok := src.(poolAddr); ok {
+			if a.ip != "" && a.ip != s.lastAuthIP {
+				s.lastAuthIP = a.ip
+				pa.PeerAuthenticated(src)
+			}
+		} else if src != nil && !addrsEqual(src, s.lastAuthAddr) {
+			s.lastAuthAddr = src
+			pa.PeerAuthenticated(src)
+		}
 	}
 	eliciting := s.parse(plain, now, src)
 	if firstContact && !s.cfg.Server && !s.kexDone && s.kexPriv != nil {
@@ -2561,10 +2680,10 @@ func (s *Session) applyDecryptedLocked(pn uint64, lane int, src net.Addr, rawLen
 			s.ackSince = now
 		}
 		s.ackPend++
-		// Only wake pump when an ACK is immediately due (ackEvery reached) or when pump is on the 100 ms idle
-		// tick (so it switches to the 1 ms timer for the 2 ms delayed-ACK deadline). Waking pump on every packet
-		// 1..ackEvery-1 caused pointless lock contention and timer resets with nothing to emit.
-		if s.ackPend >= s.ackEvery || (s.ackPend == 1 && s.pumpSlow) || now.Sub(s.ackSince) >= 2*time.Millisecond {
+		// Only wake pump when an ACK is immediately due (ackEvery reached) or when pump is sleeping past ackDelay
+		// (so it switches to the delayed-ACK deadline). Waking pump on every packet 1..ackEvery-1 caused pointless
+		// lock contention and timer resets with nothing to emit.
+		if ad := s.ackDelay(); s.ackPend >= s.ackEvery || (s.ackPend == 1 && s.pumpSlow) || now.Sub(s.ackSince) >= ad {
 			s.kick()
 		}
 	}

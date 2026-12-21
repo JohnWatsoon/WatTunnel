@@ -263,3 +263,147 @@ func TestServerPreUnmaskedParity(t *testing.T) {
 		cli.Close()
 	}
 }
+
+func TestBondStandbyProbeGapScalesWithTimings(t *testing.T) {
+	prod := newPathSet([]string{"h2", "tls", "ws"}, true, PathTimings{Mode: "adaptive"}, false)
+	if g := prod.standbyProbeGap(); g != 2*time.Second {
+		t.Fatalf("prod adaptive standbyProbeGap = %v, want 2s", g)
+	}
+	ab := newPathSet([]string{"tcp", "tls"}, true, PathTimings{Mode: "active-backup"}, false)
+	if g := ab.standbyProbeGap(); g != time.Second {
+		t.Fatalf("prod active-backup standbyProbeGap = %v, want 1s", g)
+	}
+	fast := newPathSet([]string{"p0", "p1"}, true, PathTimings{Mode: "adaptive", SwitchAfter: 40 * time.Millisecond}, false)
+	if g := fast.standbyProbeGap(); g != 50*time.Millisecond {
+		t.Fatalf("fast adaptive standbyProbeGap = %v, want 50ms", g)
+	}
+	if d := bondTickInterval(prod.cfg); d != 250*time.Millisecond {
+		t.Fatalf("prod bondTickInterval = %v, want 250ms", d)
+	}
+	if d := bondTickInterval(fastTimings.norm()); d > 50*time.Millisecond {
+		t.Fatalf("fast bondTickInterval = %v, want <= 50ms", d)
+	}
+}
+
+func TestAdaptiveAckDelayAndIdleNextWake(t *testing.T) {
+	now := time.Now()
+	s := &Session{
+		cc:       newCC(10e6, 2e5, 64e6, 8*time.Millisecond),
+		lanes:    []int{0},
+		pingGap:  10 * time.Second,
+		lastSend: now,
+	}
+	// Datagram / low-RTT keeps 2 ms ackDelay.
+	s.cc.srtt = 90 * time.Millisecond
+	if d := s.ackDelay(); d != 2*time.Millisecond {
+		t.Fatalf("datagram ackDelay = %v, want 2ms", d)
+	}
+	// Reliable high-RTT scales to min(srtt/6, 15ms).
+	s.cc.reliable = true
+	if d := s.ackDelay(); d != 15*time.Millisecond {
+		t.Fatalf("reliable 90ms ackDelay = %v, want 15ms", d)
+	}
+	s.cc.srtt = 48 * time.Millisecond
+	if d := s.ackDelay(); d != 8*time.Millisecond {
+		t.Fatalf("reliable 48ms ackDelay = %v, want 8ms", d)
+	}
+	s.cc.srtt = 10 * time.Millisecond
+	if d := s.ackDelay(); d != 2*time.Millisecond {
+		t.Fatalf("reliable 10ms ackDelay = %v, want 2ms", d)
+	}
+	// Truly idle session sleeps 1 s instead of 100 ms.
+	if d := s.nextWakeWork(now, false); d != time.Second {
+		t.Fatalf("idle nextWakeWork = %v, want 1s", d)
+	}
+}
+
+func TestMicroCoalesceHighRTTMultiStream(t *testing.T) {
+	s := &Session{
+		cc:      newCC(10e6, 2e5, 64e6, 8*time.Millisecond),
+		streams: map[uint64]*Stream{},
+	}
+	s.cc.reliable = true
+	s.cc.srtt = 90 * time.Millisecond
+	// < 4 streams -> coalescing off.
+	for i := uint64(1); i <= 3; i++ {
+		s.streams[i] = &Stream{id: i}
+	}
+	if w := s.coalesceWindow(); w != 0 {
+		t.Fatalf("3-stream coalesceWindow = %v, want 0", w)
+	}
+	// 4+ streams at 90 ms -> 4 ms cap.
+	s.streams[4] = &Stream{id: 4}
+	if w := s.coalesceWindow(); w != 4*time.Millisecond {
+		t.Fatalf("4-stream 90ms coalesceWindow = %v, want 4ms", w)
+	}
+	// Low-RTT -> off.
+	s.cc.srtt = 10 * time.Millisecond
+	if w := s.coalesceWindow(); w != 0 {
+		t.Fatalf("low-RTT coalesceWindow = %v, want 0", w)
+	}
+	// Datagram -> off.
+	s.cc.srtt = 90 * time.Millisecond
+	s.cc.reliable = false
+	if w := s.coalesceWindow(); w != 0 {
+		t.Fatalf("datagram coalesceWindow = %v, want 0", w)
+	}
+}
+
+func TestPoolExpressAffinityReducesScatter(t *testing.T) {
+	mk := func() *poolConn { return &poolConn{q: make(chan []byte, poolQueue), done: make(chan struct{})} }
+	conns := []*poolConn{mk(), mk(), mk(), mk()}
+	conns[0].lastRx.Store(time.Now().UnixNano())
+	// Pure interactive/ACK packets (ExpressLane) stay on live conns[0] while its queue is below expressAffinityBytes.
+	for i := 0; i < 16; i++ {
+		if got := pickConn(conns, ExpressLane, i); got != conns[0] {
+			t.Fatalf("interactive start=%d picked conn %p, want express conns[0] %p", i, got, conns[0])
+		}
+	}
+	// Once express conn holds >= expressAffinityBytes, interactive spills to an empty sibling.
+	conns[0].enqueue(make([]byte, expressAffinityBytes))
+	if got := pickConn(conns, ExpressLane, 1); got == conns[0] {
+		t.Fatal("interactive stayed on busy express conn instead of spilling")
+	}
+	// A stale express conn (no rx in > 2 s, e.g. half-open after blackhole redial) must not trap ExpressLane.
+	conns2 := []*poolConn{mk(), mk(), mk(), mk()}
+	if got := pickConn(conns2, ExpressLane, 1); got == conns2[0] {
+		t.Fatal("stale express conn trapped ExpressLane instead of rotating")
+	}
+}
+
+func TestStreamGradualChunkPromotion(t *testing.T) {
+	// rdQueue: two 400 B writes stay in 512 B + 4 KB instead of jumping to 64 KB.
+	var rq rdQueue
+	rq.write(bytes.Repeat([]byte("a"), 400))
+	rq.write(bytes.Repeat([]byte("b"), 400))
+	if len(rq.ch) != 2 || len(rq.ch[0]) != rdTinyChunk || len(rq.ch[1]) != rdSmallChunk {
+		t.Fatalf("rdQueue chunks = %d (%d, %d), want 2 (%d, %d)", len(rq.ch), len(rq.ch[0]), len(rq.ch[1]), rdTinyChunk, rdSmallChunk)
+	}
+	rq.reset()
+
+	// sndQueue: two 400 B writes promote ch[0] in-place from 512 B to 4 KB (1 chunk, 0 64 KB alloc).
+	var sq sndQueue
+	p1 := bytes.Repeat([]byte("x"), 400)
+	p2 := bytes.Repeat([]byte("y"), 400)
+	sq.write(p1)
+	sq.write(p2)
+	if len(sq.ch) != 1 || len(sq.ch[0]) != rdSmallChunk {
+		t.Fatalf("sndQueue chunks = %d (len0=%d), want 1 (%d)", len(sq.ch), len(sq.ch[0]), rdSmallChunk)
+	}
+	got := sq.appendRange(nil, 0, 800)
+	if !bytes.Equal(got[:400], p1) || !bytes.Equal(got[400:], p2) {
+		t.Fatalf("sndQueue promoted bytes mismatch")
+	}
+	// Growing past 4 KB appends a 64 KB chunk and appendRange stays exact across the boundary.
+	p3 := bytes.Repeat([]byte("z"), 4000)
+	sq.write(p3)
+	if len(sq.ch) != 2 || len(sq.ch[1]) != rdChunk {
+		t.Fatalf("sndQueue bulk chunks = %d (len1=%d), want 2 (%d)", len(sq.ch), len(sq.ch[1]), rdChunk)
+	}
+	got2 := sq.appendRange(nil, 350, 4450)
+	want2 := append(append(bytes.Repeat([]byte("x"), 50), p2...), p3...)
+	if !bytes.Equal(got2, want2) {
+		t.Fatalf("sndQueue cross-chunk appendRange mismatch")
+	}
+	sq.reset()
+}

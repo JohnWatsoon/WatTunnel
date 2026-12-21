@@ -31,24 +31,48 @@ type BondOptions struct {
 
 type bondPkt struct {
 	p    []byte
+	slab *rxSlab // non-nil when borrowed from a slabReceiver kid (0-copy, 4.6.7)
 	path int
 	src  net.Addr
 }
 
+// bondTickInterval scales the pathSet health/probe ticker with configured timings so fast unit tests
+// keep snappy failover while production bonds tick at 4 Hz (250 ms) instead of 20 Hz (50 ms) (4.6.7).
+func bondTickInterval(tm PathTimings) time.Duration {
+	d := min(tm.Silence, tm.ProbeFirst) / 4
+	if tm.Mode == "adaptive" && tm.SwitchAfter > 0 {
+		if g := max(50*time.Millisecond, tm.SwitchAfter/10); g < d {
+			d = g
+		}
+	}
+	if d < 25*time.Millisecond {
+		return 25 * time.Millisecond
+	}
+	if d > 250*time.Millisecond {
+		return 250 * time.Millisecond
+	}
+	return d
+}
+
 // BondIO is the client PacketIO over N child PacketIOs.
 type BondIO struct {
-	kids   []PacketIO
-	lanes  []int
-	laneRR []atomic.Uint32
-	ps     *pathSet
-	prof   Profile
-	profs  []Profile
-	in     chan bondPkt
-	done   chan struct{}
-	once   sync.Once
-	prober atomic.Value // func(int)
-	prev   []byte
-	copier bool // true when every child PacketIO copies on Send
+	kids      []PacketIO
+	lanes     []int
+	laneRR    []atomic.Uint32
+	ps        *pathSet
+	prof      Profile
+	profs     []Profile
+	in        chan bondPkt
+	done      chan struct{}
+	once      sync.Once
+	prober    atomic.Value // func(int)
+	prev      []byte
+	prevSlab  *rxSlab
+	prevPkts  [16][]byte
+	prevSlabs [16]*rxSlab
+	prevPktN  int
+	prevSlabN int
+	copier    bool // true when every child PacketIO copies on Send
 
 	// Bifrost NAT knock (found live 2026-11-19): the ":down" legs this client must knock for, when the next
 	// knock is due on each (tickLoop-owned) and how many knocks went out. Knocked unconditionally at the
@@ -107,8 +131,19 @@ func NewBondIO(kids []PacketIO, opt BondOptions) (*BondIO, error) {
 
 func (b *BondIO) recvKid(i int) {
 	backoff := time.Millisecond
+	sr, hasSlab := b.kids[i].(slabReceiver)
 	for {
-		p, _, src, err := b.kids[i].Recv()
+		var (
+			p    []byte
+			slab *rxSlab
+			src  net.Addr
+			err  error
+		)
+		if hasSlab {
+			p, slab, _, src, err = sr.recvSlab()
+		} else {
+			p, _, src, err = b.kids[i].Recv()
+		}
 		if err != nil {
 			select {
 			case <-b.done:
@@ -119,10 +154,18 @@ func (b *BondIO) recvKid(i int) {
 			continue
 		}
 		backoff = time.Millisecond
+		if slab != nil {
+			select {
+			case b.in <- bondPkt{p: p, slab: slab, path: i, src: src}:
+			default: // overloaded: a dropped datagram is just loss
+				slab.put()
+			}
+			continue
+		}
 		buf := getPkt(len(p))
 		copy(buf, p)
 		select {
-		case b.in <- bondPkt{buf, i, src}:
+		case b.in <- bondPkt{p: buf, path: i, src: src}:
 		default: // overloaded: a dropped datagram is just loss
 			putPkt(buf)
 		}
@@ -130,7 +173,7 @@ func (b *BondIO) recvKid(i int) {
 }
 
 func (b *BondIO) tickLoop() {
-	tk := time.NewTicker(50 * time.Millisecond)
+	tk := time.NewTicker(bondTickInterval(b.ps.cfg))
 	defer tk.Stop()
 	for {
 		select {
@@ -202,17 +245,162 @@ func (b *BondIO) Send(p []byte, path int) error {
 	return err
 }
 
-func (b *BondIO) Recv() ([]byte, int, net.Addr, error) {
-	if b.prev != nil {
+func (b *BondIO) SendBatch(ps [][]byte, lanes []int) error {
+	if len(ps) == 0 {
+		return nil
+	}
+	if b.ps.Mode() == "replicate" {
+		var first error
+		for i, p := range ps {
+			path := 0
+			if i < len(lanes) {
+				path = lanes[i]
+			}
+			if err := b.Send(p, path); err != nil && first == nil {
+				first = err
+			}
+		}
+		return first
+	}
+	var first error
+	var kidLanesBuf [160]int
+	for i := 0; i < len(ps); {
+		path := 0
+		if i < len(lanes) {
+			path = lanes[i]
+		}
+		if path < 0 || path >= len(b.kids) {
+			path = 0
+		}
+		j := i + 1
+		for j < len(ps) {
+			p2 := 0
+			if j < len(lanes) {
+				p2 = lanes[j]
+			}
+			if p2 < 0 || p2 >= len(b.kids) {
+				p2 = 0
+			}
+			if p2 != path {
+				break
+			}
+			j++
+		}
+		runLen := j - i
+		if runLen == 1 || b.ps.p[path].dir == DirDown {
+			for k := i; k < j; k++ {
+				if err := b.Send(ps[k], path); err != nil && first == nil {
+					first = err
+				}
+			}
+			i = j
+			continue
+		}
+		bs, ok := b.kids[path].(BatchSender)
+		if !ok {
+			for k := i; k < j; k++ {
+				if err := b.Send(ps[k], path); err != nil && first == nil {
+					first = err
+				}
+			}
+			i = j
+			continue
+		}
+		totalBytes := 0
+		for k := i; k < j; k++ {
+			totalBytes += len(ps[k])
+		}
+		b.ps.onSendBatch(path, runLen, totalBytes)
+		var kl []int
+		if n := b.lanes[path]; n > 1 {
+			if runLen <= len(kidLanesBuf) {
+				kl = kidLanesBuf[:runLen]
+			} else {
+				kl = make([]int, runLen)
+			}
+			base := b.laneRR[path].Add(uint32(runLen)) - uint32(runLen) + 1
+			for k := 0; k < runLen; k++ {
+				kl[k] = int((base + uint32(k)) % uint32(n))
+			}
+		}
+		if err := bs.SendBatch(ps[i:j], kl); err != nil && first == nil {
+			first = err
+		}
+		i = j
+	}
+	return first
+}
+
+func (b *BondIO) releasePrev() {
+	if b.prevSlab != nil {
+		b.prevSlab.put()
+		b.prevSlab = nil
+	} else if b.prev != nil {
 		putPkt(b.prev)
 		b.prev = nil
 	}
+	for i := 0; i < b.prevSlabN; i++ {
+		b.prevSlabs[i].put()
+		b.prevSlabs[i] = nil
+	}
+	b.prevSlabN = 0
+	for i := 0; i < b.prevPktN; i++ {
+		putPkt(b.prevPkts[i])
+		b.prevPkts[i] = nil
+	}
+	b.prevPktN = 0
+}
+
+func (b *BondIO) releaseBatch() { b.releasePrev() }
+
+func (b *BondIO) Recv() ([]byte, int, net.Addr, error) {
+	b.releasePrev()
 	select {
 	case r := <-b.in:
-		b.prev = r.p
+		if r.slab != nil {
+			b.prevSlab = r.slab
+		} else {
+			b.prev = r.p
+		}
 		return r.p, r.path, r.src, nil
 	case <-b.done:
 		return nil, 0, nil, net.ErrClosed
+	}
+}
+
+func (b *BondIO) recvBatch(dst []rxItem) (int, error) {
+	b.releasePrev()
+	limit := min(len(dst), len(b.prevSlabs))
+	select {
+	case r := <-b.in:
+		dst[0] = rxItem{p: r.p, lane: r.path, src: r.src}
+		if r.slab != nil {
+			b.prevSlabs[0] = r.slab
+			b.prevSlabN = 1
+		} else {
+			b.prevPkts[0] = r.p
+			b.prevPktN = 1
+		}
+		n := 1
+		for n < limit {
+			select {
+			case r = <-b.in:
+				dst[n] = rxItem{p: r.p, lane: r.path, src: r.src}
+				if r.slab != nil {
+					b.prevSlabs[b.prevSlabN] = r.slab
+					b.prevSlabN++
+				} else {
+					b.prevPkts[b.prevPktN] = r.p
+					b.prevPktN++
+				}
+				n++
+			default:
+				return n, nil
+			}
+		}
+		return n, nil
+	case <-b.done:
+		return 0, net.ErrClosed
 	}
 }
 
@@ -231,11 +419,15 @@ func (b *BondIO) PeerAuthenticated(a net.Addr) {
 func (b *BondIO) Close() error {
 	b.once.Do(func() {
 		close(b.done)
-		// b.prev stays: it belongs to the Recv goroutine, which may still be handling it (left to the GC)
+		// b.prev/b.prevSlab stay: they belong to the Recv goroutine, which may still be handling them (left to the GC)
 		for {
 			select {
 			case r := <-b.in:
-				putPkt(r.p)
+				if r.slab != nil {
+					r.slab.put()
+				} else {
+					putPkt(r.p)
+				}
 			default:
 				goto drained
 			}
@@ -348,6 +540,7 @@ func (a *TaggedAddr) String() string {
 
 type multiPkt struct {
 	p    []byte
+	slab *rxSlab // non-nil when borrowed from a slabReceiver child RawIO (0-copy, 4.6.7)
 	lane int
 	src  net.Addr
 }
@@ -355,13 +548,14 @@ type multiPkt struct {
 // MultiRaw is the server RawIO over several RawIOs (one per carrier). The Server detects it and gives every
 // client session a path scheduler over the carriers that client has been heard on.
 type MultiRaw struct {
-	raws   []RawIO
-	names  []string
-	in     chan multiPkt
-	done   chan struct{}
-	once   sync.Once
-	prev   []byte
-	copier bool // true when every child RawIO copies on SendTo
+	raws     []RawIO
+	names    []string
+	in       chan multiPkt
+	done     chan struct{}
+	once     sync.Once
+	prev     []byte
+	prevSlab *rxSlab
+	copier   bool // true when every child RawIO copies on SendTo
 }
 
 func NewMultiRaw(names []string, raws []RawIO) *MultiRaw {
@@ -384,8 +578,20 @@ func NewMultiRaw(names []string, raws []RawIO) *MultiRaw {
 
 func (m *MultiRaw) readLoop(i int) {
 	backoff := time.Millisecond
+	sr, hasSlab := m.raws[i].(slabReceiver)
 	for {
-		p, lane, src, err := m.raws[i].Recv()
+		var (
+			p    []byte
+			slab *rxSlab
+			lane int
+			src  net.Addr
+			err  error
+		)
+		if hasSlab {
+			p, slab, lane, src, err = sr.recvSlab()
+		} else {
+			p, lane, src, err = m.raws[i].Recv()
+		}
 		if err != nil {
 			select {
 			case <-m.done:
@@ -396,27 +602,60 @@ func (m *MultiRaw) readLoop(i int) {
 			continue
 		}
 		backoff = time.Millisecond
+		if slab != nil {
+			select {
+			case m.in <- multiPkt{p: p, slab: slab, lane: lane, src: &TaggedAddr{i, src, lane}}:
+			default:
+				slab.put()
+			}
+			continue
+		}
 		buf := getPkt(len(p))
 		copy(buf, p)
 		select {
-		case m.in <- multiPkt{buf, lane, &TaggedAddr{i, src, lane}}:
+		case m.in <- multiPkt{p: buf, lane: lane, src: &TaggedAddr{i, src, lane}}:
 		default:
 			putPkt(buf)
 		}
 	}
 }
 
-func (m *MultiRaw) Recv() ([]byte, int, net.Addr, error) {
-	if m.prev != nil {
+func (m *MultiRaw) releasePrev() {
+	if m.prevSlab != nil {
+		m.prevSlab.put()
+		m.prevSlab = nil
+	} else if m.prev != nil {
 		putPkt(m.prev)
 		m.prev = nil
 	}
+}
+
+func (m *MultiRaw) Recv() ([]byte, int, net.Addr, error) {
+	m.releasePrev()
 	select {
 	case r := <-m.in:
-		m.prev = r.p
+		if r.slab != nil {
+			m.prevSlab = r.slab
+		} else {
+			m.prev = r.p
+		}
 		return r.p, r.lane, r.src, nil
 	case <-m.done:
 		return nil, 0, nil, net.ErrClosed
+	}
+}
+
+func (m *MultiRaw) recvSlab() ([]byte, *rxSlab, int, net.Addr, error) {
+	m.releasePrev()
+	select {
+	case r := <-m.in:
+		if r.slab != nil {
+			return r.p, r.slab, r.lane, r.src, nil
+		}
+		m.prev = r.p
+		return r.p, nil, r.lane, r.src, nil
+	case <-m.done:
+		return nil, nil, 0, nil, net.ErrClosed
 	}
 }
 
@@ -431,11 +670,15 @@ func (m *MultiRaw) SendTo(p []byte, lane int, dst net.Addr) error {
 func (m *MultiRaw) Close() error {
 	m.once.Do(func() {
 		close(m.done)
-		// m.prev stays: it belongs to the Recv goroutine, which may still be handling it (left to the GC)
+		// m.prev/m.prevSlab stay: they belong to the Recv goroutine, which may still be handling them (left to the GC)
 		for {
 			select {
 			case r := <-m.in:
-				putPkt(r.p)
+				if r.slab != nil {
+					r.slab.put()
+				} else {
+					putPkt(r.p)
+				}
 			default:
 				goto drained
 			}
@@ -487,7 +730,7 @@ func newMultiSubIO(base *subIO, mr *MultiRaw, tm PathTimings, admittingIdx int) 
 	}
 	m.ps.setProfiles(profs)
 	go func() {
-		tk := time.NewTicker(50 * time.Millisecond)
+		tk := time.NewTicker(bondTickInterval(m.ps.cfg))
 		defer tk.Stop()
 		for {
 			select {
@@ -648,6 +891,101 @@ func (m *multiSubIO) Send(p []byte, path int) error {
 		_ = d.raw.SendTo(p, d.lane, d.addr)
 	}
 	return err
+}
+
+// SendBatch overrides subIO.SendBatch so bonded server sessions route per-path and batch contiguous
+// packets on the same carrier through RawBatchSender under one lock (4.6.7).
+func (m *multiSubIO) SendBatch(ps [][]byte, lanes []int) error {
+	if len(ps) == 0 {
+		return nil
+	}
+	if m.ps.Mode() == "replicate" {
+		var first error
+		for i, p := range ps {
+			path := 0
+			if i < len(lanes) {
+				path = lanes[i]
+			}
+			if err := m.Send(p, path); err != nil && first == nil {
+				first = err
+			}
+		}
+		return first
+	}
+	var first error
+	var runLanesBuf [160]int
+	for i := 0; i < len(ps); {
+		path := 0
+		if i < len(lanes) {
+			path = lanes[i]
+		}
+		j := i + 1
+		for j < len(ps) {
+			p2 := 0
+			if j < len(lanes) {
+				p2 = lanes[j]
+			}
+			if p2 != path {
+				break
+			}
+			j++
+		}
+		runLen := j - i
+		if runLen == 1 {
+			if err := m.Send(ps[i], path); err != nil && first == nil {
+				first = err
+			}
+			i = j
+			continue
+		}
+		m.mu.Lock()
+		if path < 0 || path >= len(m.slots) || m.slots[path].dst == nil || !m.ps.canSend(path) {
+			m.mu.Unlock()
+			if first == nil {
+				first = errors.New("wat: no peer yet")
+			}
+			i = j
+			continue
+		}
+		s := &m.slots[path]
+		dst := s.dst
+		var rl []int
+		if len(s.lanes) > 0 {
+			if runLen <= len(runLanesBuf) {
+				rl = runLanesBuf[:runLen]
+			} else {
+				rl = make([]int, runLen)
+			}
+			for k := 0; k < runLen; k++ {
+				s.rr++
+				rl[k] = s.lanes[s.rr%len(s.lanes)]
+			}
+		}
+		m.mu.Unlock()
+		raw := m.mr.raws[path]
+		totalBytes := 0
+		for k := i; k < j; k++ {
+			totalBytes += len(ps[k])
+		}
+		m.ps.onSendBatch(path, runLen, totalBytes)
+		if rb, ok := raw.(RawBatchSender); ok {
+			if err := rb.SendBatchTo(ps[i:j], rl, dst.Addr); err != nil && first == nil {
+				first = err
+			}
+		} else {
+			for k := 0; k < runLen; k++ {
+				lane := 0
+				if k < len(rl) {
+					lane = rl[k]
+				}
+				if err := raw.SendTo(ps[i+k], lane, dst.Addr); err != nil && first == nil {
+					first = err
+				}
+			}
+		}
+		i = j
+	}
+	return first
 }
 
 func (m *multiSubIO) NumPaths() int                            { return len(m.slots) }

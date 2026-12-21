@@ -183,7 +183,7 @@ func (st *Stream) Write(b []byte) (int, error) {
 		st.snd.write(b[:n])
 		b = b[n:]
 		total += n
-		s.activate(st)
+		s.activateWrite(st, n)
 	}
 	return total, nil
 }
@@ -871,14 +871,15 @@ var (
 	rdPool      = sync.Pool{New: func() any { return new([rdChunk]byte) }}
 )
 
-func getChunkFor(first bool, n int) []byte {
-	if first {
-		if n <= rdTinyChunk {
-			return rdTinyPool.Get().(*[rdTinyChunk]byte)[:]
-		}
-		if n <= rdSmallChunk {
-			return rdSmallPool.Get().(*[rdSmallChunk]byte)[:]
-		}
+// getChunkFor picks a pooled chunk sized to both the already-queued volume and incoming write size:
+// interactive streams stay in 512 B / 4 KB chunks until > 8 KB is buffered, instead of jumping straight
+// to 64 KB on the second small write (4.6.7).
+func getChunkFor(queued, n int) []byte {
+	if queued == 0 && n <= rdTinyChunk {
+		return rdTinyPool.Get().(*[rdTinyChunk]byte)[:]
+	}
+	if queued <= 8<<10 && n <= rdSmallChunk {
+		return rdSmallPool.Get().(*[rdSmallChunk]byte)[:]
 	}
 	return rdPool.Get().(*[rdChunk]byte)[:]
 }
@@ -900,7 +901,7 @@ func (q *rdQueue) write(p []byte) {
 			if q.ch == nil {
 				q.ch = q.chBuf[:0]
 			}
-			q.ch = append(q.ch, getChunkFor(len(q.ch) == 0, len(p)))
+			q.ch = append(q.ch, getChunkFor(q.n, len(p)))
 			q.w = 0
 		}
 		last := q.ch[len(q.ch)-1]
@@ -1029,11 +1030,28 @@ func (q *sndQueue) write(p []byte) {
 	sndHeld.Add(int64(len(p)))
 	for len(p) > 0 {
 		if len(q.ch) == 0 || q.w == len(q.ch[len(q.ch)-1]) {
-			if q.ch == nil {
-				q.ch = q.chBuf[:0]
+			// Promote a full 512 B first chunk in-place to 4 KB when total queued bytes still fit in 4 KB,
+			// avoiding a 64 KB allocation for ~600 B–4 KB interactive bursts while preserving O(1) ch[1:] indexing.
+			if len(q.ch) == 1 && len(q.ch[0]) < rdSmallChunk && q.n+len(p) <= rdSmallChunk {
+				old := q.ch[0]
+				ns := rdSmallPool.Get().(*[rdSmallChunk]byte)[:]
+				kept := copy(ns, old[q.r:q.w])
+				putChunk(old)
+				q.ch[0] = ns
+				q.r, q.w = 0, kept
+			} else {
+				if q.ch == nil {
+					q.ch = q.chBuf[:0]
+				}
+				var c []byte
+				if len(q.ch) == 0 {
+					c = getChunkFor(0, len(p))
+				} else {
+					c = rdPool.Get().(*[rdChunk]byte)[:]
+				}
+				q.ch = append(q.ch, c)
+				q.w = 0
 			}
-			q.ch = append(q.ch, getChunkFor(len(q.ch) == 0, len(p)))
-			q.w = 0
 		}
 		last := q.ch[len(q.ch)-1]
 		c := copy(last[q.w:], p)

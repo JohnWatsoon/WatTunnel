@@ -45,8 +45,11 @@ func (r *ReverseListenIO) PeerAuthenticated(a net.Addr) {
 func (r *ReverseListenIO) Recv() ([]byte, int, net.Addr, error) { return r.ps.Recv() }
 func (r *ReverseListenIO) recvBatch(dst []rxItem) (int, error)  { return r.ps.recvBatch(dst) }
 func (r *ReverseListenIO) releaseBatch()                        { r.ps.releasePrevSlabs() }
-func (r *ReverseListenIO) SetPeer(net.Addr)                     {}
-func (r *ReverseListenIO) Close() error                         { return r.ps.Close() }
+func (r *ReverseListenIO) recvSlab() ([]byte, *rxSlab, int, net.Addr, error) {
+	return r.ps.recvSlab()
+}
+func (r *ReverseListenIO) SetPeer(net.Addr) {}
+func (r *ReverseListenIO) Close() error     { return r.ps.Close() }
 
 // Conns reports how many dialed-in connections are up; Addr is the bound address.
 func (r *ReverseListenIO) Conns() int     { return r.ps.Conns() }

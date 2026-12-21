@@ -152,10 +152,17 @@ func serveScepterSock(path string, h *scepterHub) (io.Closer, error) {
 	return l, nil
 }
 
+var scepterBufPool = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 64<<10) }}
+
 func serveScepterConn(conn net.Conn, h *scepterHub) {
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(6 * time.Minute)) // a call waits behind a few others; an auto create alone takes up to 4 min (wat.ScepterCallWait)
-	br := bufio.NewReaderSize(conn, 64<<10)
+	br := scepterBufPool.Get().(*bufio.Reader)
+	br.Reset(conn)
+	defer func() {
+		br.Reset(nil)
+		scepterBufPool.Put(br)
+	}()
 	line, err := br.ReadSlice('\n')
 	if err != nil {
 		return

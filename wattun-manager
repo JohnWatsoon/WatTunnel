@@ -73,7 +73,7 @@ sums_verify() { # sums sig [pubfile]: the optional third argument lets the self-
   return "$rc"
 }
 sums_has() { grep -qx -- "$3  $2" "$1"; } # sums name sha
-MGR_VERSION=2026121701   # YYYYMMDDNN; install.sh refuses to replace a newer manager with an older one
+MGR_VERSION=2026122101   # YYYYMMDDNN; install.sh refuses to replace a newer manager with an older one
 HEAL_UNIT=$WAT_PREFIX-heal
 MCONF=$CONF/.manager.conf
 self_cmd() { # the command to type to start this manager (user-facing hints)
@@ -10028,6 +10028,8 @@ heal_enable() {
   local mgr=/usr/local/bin/wattun-manager ud
   ud=$(unit_dir); mkdir -p "$ud" 2>/dev/null
   [ "$SANDBOX" = 1 ] && mgr=$MGR
+  # Prefer native Go `wattun heal` over spawning bash every minute (4.6.7).
+  [ "${WAT_BASH_MGR:-0}" != 1 ] && [ -x "$BIN" ] && mgr=$BIN
   {
     printf '[Unit]\nDescription=WatTunnel auto-heal%s\n[Service]\nType=oneshot\n' "$([ "$SANDBOX" = 1 ] && echo " (sandbox $WAT_PREFIX)")"
     unit_env_lines
@@ -10893,7 +10895,9 @@ main() {
     audit-blackout) need_tunnel "${NI_POS[0]:-${2:-}}" && ni_run audit_blackout_cmd "${NI_POS[0]:-${2:-}}" ;;
     matrix|anti-censor-matrix) need_tunnel "${NI_POS[0]:-${2:-}}" || return 1; mgr_lock || return 0; ni_run ac_matrix_cmd "${NI_POS[0]:-${2:-}}" ;;
     reset-traffic) need_tunnel "${NI_POS[0]:-${2:-}}" && ni_run reset_traffic "${NI_POS[0]:-${2:-}}" ;;
-    heal) mgr_lock || return 0; heal ;;
+    heal)
+      if [ "${WAT_BASH_MGR:-0}" != 1 ] && [ -x "$BIN" ]; then exec env -u WAT_BASH_MGR "$BIN" heal; fi
+      mgr_lock || return 0; heal ;;
     auto-test) need_tunnel "${NI_POS[0]:?name}" || return 1; mgr_lock || return 0; ni_run auto_test_cmd "${NI_POS[0]}" ;;
     auto-ip) need_tunnel "${2:?name}" || return 1; mgr_lock || return 0; auto_ip "$2" "${3:-}" ;;
     auto-widen) need_tunnel "${NI_POS[0]:-${2:-}}" || return 1; mgr_lock || return 0; ni_run auto_reopen "${NI_POS[0]:-${2:-}}" ;;

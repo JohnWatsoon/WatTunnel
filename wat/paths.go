@@ -718,13 +718,20 @@ func (ps *pathSet) markPresent(i int) {
 }
 
 func (ps *pathSet) onSend(i, n int) {
+	ps.onSendBatch(i, 1, n)
+}
+
+func (ps *pathSet) onSendBatch(i, count, bytes int) {
+	if count <= 0 {
+		return
+	}
 	now := time.Now()
 	ps.mu.Lock()
 	if i >= 0 && i < len(ps.p) {
 		p := &ps.p[i]
 		p.refill(now)
-		p.tokens -= float64(n)
-		p.sent++
+		p.tokens -= float64(bytes)
+		p.sent += uint64(count)
 		p.lastSend = now
 		if p.firstUnacked.IsZero() {
 			p.firstUnacked = now
@@ -1146,12 +1153,37 @@ func (ps *pathSet) choose(size int, interactive bool) int {
 	return 0
 }
 
+// standbyProbeGap bounds how often live standby legs in adaptive / active-backup modes are probed.
+// Scales with configured switch/silence timings so fast unit tests keep 50 ms probing while production
+// avoids a 20 Hz/leg idle probe storm on both ends (4.6.7).
+func (ps *pathSet) standbyProbeGap() time.Duration {
+	if ps.mode == "adaptive" {
+		g := ps.cfg.SwitchAfter / 10
+		if g < 50*time.Millisecond {
+			return 50 * time.Millisecond
+		}
+		if g > 2*time.Second {
+			return 2 * time.Second
+		}
+		return g
+	}
+	g := ps.cfg.Silence
+	if g < 50*time.Millisecond {
+		return 50 * time.Millisecond
+	}
+	if g > time.Second {
+		return time.Second
+	}
+	return g
+}
+
 // tick re-evaluates health and returns the paths that should get a probe now.
 func (ps *pathSet) tick() []int {
 	now := time.Now()
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	ps.eval(now)
+	standbyGap := ps.standbyProbeGap()
 	var out []int
 	for i := range ps.p {
 		p := &ps.p[i]
@@ -1162,7 +1194,7 @@ func (ps *pathSet) tick() []int {
 			continue // Bifrost (3.3.9): a probe IS a send — never probe a leg this end must not send on
 		}
 		if (ps.mode == "active-backup" && i > 0 || ps.mode == "adaptive" && i != ps.active) && p.state == pLive {
-			if now.Sub(p.lastSend) >= 50*time.Millisecond {
+			if now.Sub(p.lastSend) >= standbyGap {
 				p.lastSend = now
 				out = append(out, i)
 				continue

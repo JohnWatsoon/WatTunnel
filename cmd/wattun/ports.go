@@ -885,11 +885,38 @@ func (r *registry) tick() {
 	clear(ps)
 }
 
+// portSnapshot is the typed JSON view of one forwarded port in /ports and /stats (replaces per-poll map[string]any
+// allocations when the web panel polls /stats every second, 4.6.7).
+type portSnapshot struct {
+	BytesUp        int64  `json:"bytes_up"`
+	BytesDown      int64  `json:"bytes_down"`
+	BytesUpTotal   int64  `json:"bytes_up_total"`
+	BytesDownTotal int64  `json:"bytes_down_total"`
+	ConnsTotal     int64  `json:"conns_total"`
+	ConnsAllTime   int64  `json:"conns_all_time"`
+	ConnsActive    int64  `json:"conns_active"`
+	UDPFlowsActive int64  `json:"udp_flows_active"`
+	DgramUp        int64  `json:"dgram_up"`
+	DgramDown      int64  `json:"dgram_down"`
+	Errors         int64  `json:"errors"`
+	Refused        int64  `json:"refused"`
+	RateBpsUp      int64  `json:"rate_bps_up"`
+	RateBpsDown    int64  `json:"rate_bps_down"`
+	PeakBpsUp      int64  `json:"peak_bps_up"`
+	PeakBpsDown    int64  `json:"peak_bps_down"`
+	RateLimitBps   int64  `json:"rate_limit_bps"`
+	QuotaLimit     int64  `json:"quota_limit"`
+	QuotaUsed      int64  `json:"quota_used"`
+	QuotaExceeded  bool   `json:"quota_exceeded"`
+	QuotaPeriod    string `json:"quota_period"`
+	QuotaResetsAt  int64  `json:"quota_resets_at"`
+}
+
 // snapshot is the /ports map for one side ("c" or "s").
-func (r *registry) snapshot(side string) map[string]any {
+func (r *registry) snapshot(side string) map[string]portSnapshot {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := map[string]any{}
+	out := make(map[string]portSnapshot, len(r.stats))
 	now := time.Now()
 	for k, p := range r.stats {
 		if !strings.HasPrefix(k, side+":") {
@@ -899,18 +926,19 @@ func (r *registry) snapshot(side string) map[string]any {
 		if per != "" {
 			resets = periodNext(now, per).Unix()
 		}
-		out[strconv.Itoa(p.port)] = map[string]any{
-			"bytes_up": p.bytesUp.Load(), "bytes_down": p.bytesDown.Load(),
-			"bytes_up_total": p.baseUp + p.bytesUp.Load(), "bytes_down_total": p.baseDown + p.bytesDown.Load(),
-			"conns_total": p.connsTotal.Load(), "conns_all_time": p.baseConns + p.connsTotal.Load(),
-			"conns_active":     p.connsActive.Load(),
-			"udp_flows_active": p.udpFlows.Load(), "dgram_up": p.dgUp.Load(), "dgram_down": p.dgDown.Load(),
-			"errors": p.errs.Load(), "refused": p.refused.Load(),
-			"rate_bps_up": p.rateUp.Load(), "rate_bps_down": p.rateDown.Load(),
-			"peak_bps_up": p.peakUp.Load(), "peak_bps_down": p.peakDown.Load(),
-			"rate_limit_bps": p.rateLim.Load(), "quota_limit": p.quota.Load(),
-			"quota_used": p.qused.Load(), "quota_exceeded": p.exceeded(),
-			"quota_period": per, "quota_resets_at": resets,
+		up, down, ct := p.bytesUp.Load(), p.bytesDown.Load(), p.connsTotal.Load()
+		out[strconv.Itoa(p.port)] = portSnapshot{
+			BytesUp: up, BytesDown: down,
+			BytesUpTotal: p.baseUp + up, BytesDownTotal: p.baseDown + down,
+			ConnsTotal: ct, ConnsAllTime: p.baseConns + ct,
+			ConnsActive:    p.connsActive.Load(),
+			UDPFlowsActive: p.udpFlows.Load(), DgramUp: p.dgUp.Load(), DgramDown: p.dgDown.Load(),
+			Errors: p.errs.Load(), Refused: p.refused.Load(),
+			RateBpsUp: p.rateUp.Load(), RateBpsDown: p.rateDown.Load(),
+			PeakBpsUp: p.peakUp.Load(), PeakBpsDown: p.peakDown.Load(),
+			RateLimitBps: p.rateLim.Load(), QuotaLimit: p.quota.Load(),
+			QuotaUsed: p.qused.Load(), QuotaExceeded: p.exceeded(),
+			QuotaPeriod: per, QuotaResetsAt: resets,
 		}
 	}
 	return out

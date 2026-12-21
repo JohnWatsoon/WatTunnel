@@ -27,6 +27,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	rdebug "runtime/debug"
+	rmetrics "runtime/metrics"
 	"sort"
 	"strconv"
 	"strings"
@@ -1435,12 +1436,29 @@ func main() {
 				for k, v := range statsAliases(st) {
 					out[k] = v
 				}
-				out["cc"] = map[string]any{ // pacer diagnostics (2.4.10): what held the sender back, and why it slowed
-					"ticks": st.CC.Ticks, "tok_limited": st.CC.TokLimited, "cwnd_limited": st.CC.CwndLimited,
-					"app_limited": st.CC.AppLimited, "loss_cuts": st.CC.LossCuts, "delay_cuts": st.CC.DelayCuts,
-					"deep_trips": st.CC.DeepTrips, "pool_full": st.CC.PoolFull, "lost": st.CC.Lost, "spurious": st.CC.Spurious,
-					"floor_bps": st.FloorBps, "cwnd": st.Cwnd, "loss_time_ms": st.LossTime.Milliseconds(),
-					"pto_ms": st.PTO.Milliseconds(), "loss_timer_x": st.RelLossMul, "win_blocked": st.WinBlocked,
+				out["cc"] = struct {
+					Ticks       uint64  `json:"ticks"`
+					TokLimited  uint64  `json:"tok_limited"`
+					CwndLimited uint64  `json:"cwnd_limited"`
+					AppLimited  uint64  `json:"app_limited"`
+					LossCuts    uint64  `json:"loss_cuts"`
+					DelayCuts   uint64  `json:"delay_cuts"`
+					DeepTrips   uint64  `json:"deep_trips"`
+					PoolFull    uint64  `json:"pool_full"`
+					Lost        uint64  `json:"lost"`
+					Spurious    uint64  `json:"spurious"`
+					FloorBps    float64 `json:"floor_bps"`
+					Cwnd        int     `json:"cwnd"`
+					LossTimeMs  int64   `json:"loss_time_ms"`
+					PTOMs       int64   `json:"pto_ms"`
+					LossTimerX  float64 `json:"loss_timer_x"`
+					WinBlocked  int     `json:"win_blocked"`
+				}{
+					Ticks: st.CC.Ticks, TokLimited: st.CC.TokLimited, CwndLimited: st.CC.CwndLimited,
+					AppLimited: st.CC.AppLimited, LossCuts: st.CC.LossCuts, DelayCuts: st.CC.DelayCuts,
+					DeepTrips: st.CC.DeepTrips, PoolFull: st.CC.PoolFull, Lost: st.CC.Lost, Spurious: st.CC.Spurious,
+					FloorBps: st.FloorBps, Cwnd: st.Cwnd, LossTimeMs: st.LossTime.Milliseconds(),
+					PTOMs: st.PTO.Milliseconds(), LossTimerX: st.RelLossMul, WinBlocked: st.WinBlocked,
 				}
 				out["ports"] = portReg.snapshot(side)
 				var edges []wat.EdgeStat
@@ -1480,6 +1498,8 @@ func main() {
 	go func() {
 		var last, prev wat.Stats // last: at the last printed line (its deltas); prev: at the previous tick
 		var lw linkWatch
+		var scvTicks int
+		var lastGCCycles uint64
 		for range time.Tick(10 * time.Second) {
 			st := stats()
 			if !server {
@@ -1495,7 +1515,15 @@ func main() {
 			}
 			// M7 (3.3.0): noise filler is never acked and must not keep the quiet-idle stats line alive forever.
 			quiet := quietStats(st, prev, nSess)
+			recentBytes := (st.BytesIn - prev.BytesIn) + (st.BytesOut - prev.BytesOut)
 			prev = st
+			scvTicks++
+			if scvTicks >= 6 { // every 60 s: return idle/post-burst heap spans to the OS (4.6.7)
+				scvTicks = 0
+				if recentBytes < 40<<20 { // skip while sustaining >= 4 MB/s bulk traffic
+					lastGCCycles = maybeScavengeMem(quiet, lastGCCycles)
+				}
+			}
 			if quiet {
 				continue
 			}
@@ -1638,7 +1666,7 @@ func main() {
 					log.Fatalf("bad -map entry %q with -port-offset %d: listen port %d out of 1..65535", m, *offset, pub)
 				}
 				addr := net.JoinHostPort(bindAddr, strconv.Itoa(pub))
-				ln, err := net.Listen("tcp", addr)
+				ln, err := listenFwdTCP(addr)
 				if err != nil {
 					log.Fatalf("listen %s: %v", addr, err)
 				}
@@ -1680,7 +1708,7 @@ func main() {
 					return nil, fmt.Errorf("port %d with -port-offset %d out of 1..65535", p, *offset)
 				}
 				addr := net.JoinHostPort(bindHost, strconv.Itoa(pub))
-				ln, err := net.Listen("tcp", addr)
+				ln, err := listenFwdTCP(addr)
 				if err == nil {
 					log.Printf("forwarding %s -> server :%d", addr, t)
 					ps := portReg.get("c", pub)
@@ -1741,7 +1769,6 @@ func acceptLoop(ln net.Listener, handle func(net.Conn)) {
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
-		tuneFwdTCP(c)
 		ip := remoteIP(c.RemoteAddr())
 		if !publicConns.acquire(ip) {
 			if connLimitDrops.Add(1)%100 == 1 { // say why, without one line per refused connection
@@ -1930,6 +1957,27 @@ func memDefaults(ramMB, n int) (limit, budget int64) {
 	return
 }
 
+// maybeScavengeMem reads lock-free Go runtime metrics and calls FreeOSMemory when unreleased idle spans or
+// post-burst sync.Pool caches linger while no GC has run in the past minute (4.6.7).
+func maybeScavengeMem(quiet bool, lastCycles uint64) uint64 {
+	samples := [3]rmetrics.Sample{
+		{Name: "/memory/classes/heap/free:bytes"},
+		{Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/gc/cycles/total:gc-cycles"},
+	}
+	rmetrics.Read(samples[:])
+	freeB := samples[0].Value.Uint64()
+	objB := samples[1].Value.Uint64()
+	cycles := samples[2].Value.Uint64()
+	staleBurst := cycles == lastCycles && objB > 16<<20
+	if (freeB > 12<<20 && freeB > objB) || staleBurst || (quiet && (freeB > 4<<20 || (cycles == lastCycles && objB > 8<<20))) {
+		rdebug.FreeOSMemory()
+		rmetrics.Read(samples[2:3])
+		return samples[2].Value.Uint64()
+	}
+	return cycles
+}
+
 // writeFlatStats writes /stats?flat=1: one key=value line per top-level scalar of out, keys sorted; nested maps and
 // lists are skipped. Values are in their JSON form, strings unquoted with newlines replaced by spaces.
 func writeFlatStats(w io.Writer, out map[string]any) {
@@ -1986,21 +2034,24 @@ func crossSiteRequest(r *http.Request) bool {
 	return !loopbackHost(u.Hostname())
 }
 
-// tuneFwdTCP enables a ~70 s TCP keepalive on forwarded public and local sockets so dead mobile peers and half-dead
-// backend connections are reaped promptly instead of sitting for minutes holding publicConns slots (4.6.5).
-func tuneFwdTCP(c net.Conn) {
-	if tc, ok := c.(*net.TCPConn); ok {
-		_ = tc.SetKeepAliveConfig(net.KeepAliveConfig{
-			Enable:   true,
-			Idle:     30 * time.Second,
-			Interval: 10 * time.Second,
-			Count:    4,
-		})
-	}
+// fwdListenCfg sets a ~70 s TCP keepalive once on each public listening socket so accepted child sockets
+// inherit it automatically in the kernel (0 setsockopt syscalls per accepted connection instead of 9, 4.6.7).
+var fwdListenCfg = net.ListenConfig{
+	KeepAliveConfig: net.KeepAliveConfig{
+		Enable:   true,
+		Idle:     30 * time.Second,
+		Interval: 10 * time.Second,
+		Count:    4,
+	},
+}
+
+func listenFwdTCP(addr string) (net.Listener, error) {
+	return fwdListenCfg.Listen(context.Background(), "tcp", addr)
 }
 
 // dialLocal connects to the local service on port: 127.0.0.1, and [::1] once when that is refused, for a service
-// bound to the IPv6 loopback only (3.3.6).
+// bound to the IPv6 loopback only (3.3.6). Loopback sockets receive immediate kernel RST/EOF on peer exit, so they
+// skip per-connection keepalive setsockopt syscalls (4.6.7).
 func dialLocal(port int) (net.Conn, error) {
 	p := strconv.Itoa(port)
 	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", p), 5*time.Second)
@@ -2008,12 +2059,8 @@ func dialLocal(port int) (net.Conn, error) {
 	// 10061 is WSAECONNREFUSED: Windows reports refusal with its own errno, not syscall.ECONNREFUSED
 	if err != nil && errors.As(err, &en) && (en == syscall.ECONNREFUSED || en == 10061) {
 		if c6, err6 := net.DialTimeout("tcp", net.JoinHostPort("::1", p), 5*time.Second); err6 == nil {
-			tuneFwdTCP(c6)
 			return c6, nil
 		}
-	}
-	if err == nil {
-		tuneFwdTCP(c)
 	}
 	return c, err
 }

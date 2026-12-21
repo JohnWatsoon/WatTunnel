@@ -706,7 +706,7 @@ func (g *grpcConn) Write(p []byte) (int, error) {
 		var pooled []byte
 		var buf []byte
 		if need <= rdChunk {
-			pooled = getChunkFor(true, need)
+			pooled = getChunkFor(0, need)
 			buf = pooled[:0]
 		} else {
 			buf = make([]byte, 0, need)
@@ -771,7 +771,7 @@ func (g *grpcConn) Read(p []byte) (int, error) {
 		}
 		var msg []byte
 		if l <= rdChunk {
-			g.rchk = getChunkFor(true, int(l))
+			g.rchk = getChunkFor(0, int(l))
 			msg = g.rchk[:l]
 		} else {
 			msg = make([]byte, l)

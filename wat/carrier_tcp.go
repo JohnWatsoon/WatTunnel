@@ -821,7 +821,10 @@ func (pc *poolConn) fill(slab **rxSlab, r, w *int, need int, big *bool, smallStr
 // wait on whichever connection was stalled in a TCP retransmit: on the lossy Kharej -> Iran path a session moved
 // ~20-25 MB/s whether 1, 4 or 8 streams ran, while 8 bare TCP connections moved 78 (field 2026-10-16). A pinned
 // connection that is write-stalled or half full falls back to the least-queued one. Other lanes are ignored, as before.
-const PinLaneBase = 1 << 24
+const (
+	PinLaneBase = 1 << 24
+	ExpressLane = -2 // pure interactive/ACK packets on a direct pinned pool (4.6.7)
+)
 
 // pinnedConn returns the pinned connection for lane, or nil when lane does not pin or that connection cannot take it.
 func pinnedConn(conns []*poolConn, lane int) *poolConn {
@@ -959,6 +962,15 @@ func pickConnTrusted(conns []*poolConn, lane, start int, ts *trustedIPs) *poolCo
 	return pickConnTrustedAt(conns, lane, start, ts, time.Now().UnixNano())
 }
 
+// expressAffinityBytes: pure interactive/ACK packets (lane == ExpressLane) on a direct pinned pool stay on
+// the express connection (conns[0]) while it received traffic within 2 s and holds < 16 KB queued. Gating on
+// ExpressLane leaves unpinned CDN pools (e.g. WS) free to spread across all connections, and requiring recent
+// rx prevents sticking to an old half-open socket after a blackhole redial (4.6.7).
+const (
+	expressAffinityBytes = 16 << 10
+	expressAliveWindow   = int64(2 * time.Second)
+)
+
 func pickConnTrustedAt(conns []*poolConn, lane, start int, ts *trustedIPs, now int64) *poolConn {
 	if lane >= PinLaneBase && len(conns) > 0 { // a stable order, so a stream keeps its connection
 		bulk := conns[expressSkip(len(conns)):] // bulk keeps off the express lane (3.0.0)
@@ -967,6 +979,17 @@ func pickConnTrustedAt(conns []*poolConn, lane, start int, ts *trustedIPs, now i
 		}
 		if pc := leastQueuedTrustedAt(bulk, start, ts, now); pc != nil {
 			return pc
+		}
+	} else if lane == ExpressLane && expressSkip(len(conns)) > 0 {
+		if pc := conns[0]; pc != nil && (ts == nil || trustedHas(ts, pc.ip)) &&
+			!pc.suspect.Load() && pc.stalledFor(now) <= poolStall &&
+			now-pc.lastRx.Load() < expressAliveWindow &&
+			pc.qb.Load() < expressAffinityBytes && !pc.full() {
+			select {
+			case <-pc.done:
+			default:
+				return pc
+			}
 		}
 	}
 	return leastQueuedTrustedAt(conns, start, ts, now)
@@ -1509,6 +1532,17 @@ func (c *TCPPoolClient) sendOne(p []byte, path int, now int64) {
 	if path >= PinLaneBase && len(c.slots) > skip { // pinned first, exactly like pinnedConn
 		if cand := c.slots[skip+(path-PinLaneBase)%(len(c.slots)-skip)].Load(); cand != nil &&
 			!cand.full() && !cand.suspect.Load() && cand.stalledFor(now) <= poolStall {
+			select {
+			case <-cand.done:
+			default:
+				pc = cand
+			}
+		}
+	} else if path == ExpressLane && expressSkip(len(c.slots)) > 0 {
+		if cand := c.slots[0].Load(); cand != nil &&
+			!cand.suspect.Load() && cand.stalledFor(now) <= poolStall &&
+			now-cand.lastRx.Load() < expressAliveWindow &&
+			cand.qb.Load() < expressAffinityBytes && !cand.full() {
 			select {
 			case <-cand.done:
 			default:
