@@ -181,6 +181,14 @@ func (d *Desync) Wrap(c net.Conn) (net.Conn, error) { // the tls/wss/h2 carriers
 		isn--
 	}
 	d.inj.addPeer(r)
+	// Switch the kernel BPF filter from SYN-only to full TCP only for the brief Wrap window when this mode
+	// needs non-SYN segments (late trigger without TCP_REPAIR, or waiting for the server's duplicate ACK).
+	// Modes like rst/ttl/sum/hlen0/fakeip with TCP_REPAIR fire synchronously inside announce() and keep the
+	// sniffer in zero-CPU SYN-only mode throughout bulk traffic (4.6.6).
+	if !known || rcvNxt == 0 || d.inj.tr.needsAck() {
+		d.inj.acquireFull()
+		defer d.inj.releaseFull()
+	}
 	ch := d.inj.tr.announce(k, isn, known, rcvNxt)
 	ackCh := d.inj.tr.ackChan(k)
 	if !known { // no socket probe: the fake fires late, off the first data segment, which only the caller's write produces
@@ -241,12 +249,13 @@ func (d *Desync) Close() error { d.inj.close(); return nil }
 
 // desyncInjector is one sniffer for the pool of one client process, over the portable tracker.
 type desyncInjector struct {
-	tr      *desyncTracker
-	fd      int
-	closing atomic.Bool
-	wg      sync.WaitGroup
-	closed  sync.Once
-	fmu     sync.Mutex // serializes addPeer: two new peers attaching out of order would leave the older list in force
+	tr        *desyncTracker
+	fd        int
+	closing   atomic.Bool
+	wg        sync.WaitGroup
+	closed    sync.Once
+	fmu       sync.Mutex // serializes addPeer and fullUsers BPF filter updates
+	fullUsers int        // active Wrap() calls requiring non-SYN TCP packets; 0 => SYN-only BPF filter
 }
 
 // newDesyncInjector starts the sniffer. peerIP is the pool's server IP.
@@ -258,7 +267,7 @@ func newDesyncInjector(cfg DesyncConfig, peerIP ipAddr) (*desyncInjector, error)
 		return nil, fmt.Errorf("wat: -fake-sni needs CAP_NET_RAW: %w", err)
 	}
 	d := &desyncInjector{fd: fd, tr: newDesyncTracker(cfg, peerIP)}
-	d.filter()
+	d.filterLocked()
 	d.tr.send = d.sendRaw
 	d.wg.Add(1)
 	go d.loop()
@@ -273,13 +282,33 @@ func (d *desyncInjector) addPeer(ip ipAddr) {
 		return
 	}
 	d.tr.addPeerIP(ip)
-	d.filter()
+	d.filterLocked()
 }
 
-// filter (re)attaches the kernel filter for the current peers (desync_bpf.go). A failed attach or a peer list too
-// long for the program leaves the socket unfiltered: slower, never blind.
-func (d *desyncInjector) filter() {
-	raw, ok := desyncFilter(d.tr.peerList())
+func (d *desyncInjector) acquireFull() {
+	d.fmu.Lock()
+	defer d.fmu.Unlock()
+	d.fullUsers++
+	if d.fullUsers == 1 {
+		d.filterLocked()
+	}
+}
+
+func (d *desyncInjector) releaseFull() {
+	d.fmu.Lock()
+	defer d.fmu.Unlock()
+	if d.fullUsers > 0 {
+		d.fullUsers--
+		if d.fullUsers == 0 {
+			d.filterLocked()
+		}
+	}
+}
+
+// filterLocked (re)attaches the kernel filter for the current peers (desync_bpf.go); caller holds d.fmu.
+// A failed attach or a peer list too long for the program leaves the socket unfiltered: slower, never blind.
+func (d *desyncInjector) filterLocked() {
+	raw, ok := desyncFilterMode(d.tr.peerList(), d.fullUsers == 0)
 	if !ok {
 		_ = unix.SetsockoptInt(d.fd, unix.SOL_SOCKET, unix.SO_DETACH_FILTER, 0)
 		return
@@ -326,14 +355,20 @@ func (d *desyncInjector) loop() {
 		if pfd[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
 			return
 		}
-		n, err := unix.Read(d.fd, buf)
-		if err != nil {
-			if err == unix.EAGAIN || err == unix.EINTR {
-				continue
+		// Drain all ready packets in one wakeup instead of paying ppoll+read per packet during bursts.
+		for !d.closing.Load() {
+			n, err := unix.Read(d.fd, buf)
+			if err != nil {
+				if err == unix.EAGAIN {
+					break
+				}
+				if err == unix.EINTR {
+					continue
+				}
+				return
 			}
-			return
+			d.tr.handleIP(buf[:n]) // parseIPTCP checks the version nibble and drops what is not TCP
 		}
-		d.tr.handleIP(buf[:n]) // parseIPTCP checks the version nibble and drops what is not TCP
 	}
 }
 

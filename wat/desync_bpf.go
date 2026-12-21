@@ -17,6 +17,14 @@ import (
 // extension headers is dropped, as parseIPTCP drops it. ok is false when there is nothing to filter on (no peer)
 // or the peer list is too long for 8-bit jump offsets; the caller then runs unfiltered, as before.
 func desyncFilter(peers []ipAddr) ([]bpf.RawInstruction, bool) {
+	return desyncFilterMode(peers, false)
+}
+
+// desyncFilterMode builds the AF_PACKET BPF filter for the fake-SNI sniffer. When synOnly is true (idle state:
+// no Wrap() currently waiting on non-SYN segments or duplicate ACKs), the kernel drops every non-SYN TCP packet
+// before it can wake desyncInjector.loop — eliminating 99.9%+ of packet copies and syscalls during bulk traffic
+// while still capturing every SYN/SYN-ACK for peer TTL calibration and handshake fallback (field profile, 4.6.6).
+func desyncFilterMode(peers []ipAddr, synOnly bool) ([]bpf.RawInstruction, bool) {
 	var v4, v6 []ipAddr
 	for _, p := range peers {
 		if isV4Mapped(p) {
@@ -41,6 +49,10 @@ func desyncFilter(peers []ipAddr) ([]bpf.RawInstruction, bool) {
 		fixes = append(fixes, fix{len(prog), yes, no, true})
 		prog = append(prog, bpf.JumpIf{Cond: bpf.JumpEqual, Val: v})
 	}
+	jset := func(v uint32, yes, no string) {
+		fixes = append(fixes, fix{len(prog), yes, no, true})
+		prog = append(prog, bpf.JumpIf{Cond: bpf.JumpBitsSet, Val: v})
+	}
 	ja := func(to string) {
 		fixes = append(fixes, fix{at: len(prog), yes: to})
 		prog = append(prog, bpf.Jump{})
@@ -51,6 +63,10 @@ func desyncFilter(peers []ipAddr) ([]bpf.RawInstruction, bool) {
 	label("v4")
 	prog = append(prog, bpf.LoadAbsolute{Off: 9, Size: 1})
 	jeq(6, "", "drop")
+	if synOnly {
+		prog = append(prog, bpf.LoadMemShift{Off: 0}, bpf.LoadIndirect{Off: 13, Size: 1})
+		jset(0x02, "", "drop")
+	}
 	for _, off := range []uint32{12, 16} { // source, destination
 		prog = append(prog, bpf.LoadAbsolute{Off: off, Size: 4})
 		for _, p := range v4 {
@@ -61,6 +77,10 @@ func desyncFilter(peers []ipAddr) ([]bpf.RawInstruction, bool) {
 	label("v6")
 	prog = append(prog, bpf.LoadAbsolute{Off: 6, Size: 1})
 	jeq(6, "", "drop")
+	if synOnly {
+		prog = append(prog, bpf.LoadAbsolute{Off: 53, Size: 1}) // 40 B IPv6 header + 13 B TCP flags offset
+		jset(0x02, "", "drop")
+	}
 	n := 0
 	for _, off := range []uint32{8, 24} {
 		for _, p := range v6 {

@@ -157,10 +157,14 @@ var pingFrame = []byte{frPing} // shared: control frames are never modified
 func (s *Session) getOut(n int) []byte {
 	want := max(n, s.outCap, s.maxPlain+overhead)
 	if s.copier {
-		if len(s.outStack) > 0 {
-			b := s.outStack[len(s.outStack)-1]
+		// Pop in a loop so any undersized buffer (e.g. if MTU grew) is discarded rather than
+		// wedging the top of outStack and forcing a heap allocation on every subsequent packet (4.6.6).
+		for len(s.outStack) > 0 {
+			top := len(s.outStack) - 1
+			b := s.outStack[top]
+			s.outStack[top] = nil
+			s.outStack = s.outStack[:top]
 			if cap(b) >= want {
-				s.outStack = s.outStack[:len(s.outStack)-1]
 				return b[:hdrLen]
 			}
 		}
@@ -179,6 +183,10 @@ func (s *Session) takeNextOut() []byte {
 
 func (s *Session) putOut(b []byte) {
 	if !s.copier {
+		return
+	}
+	// Reject small buffers from sealWith (e.g. 65-byte frKex probes) so they never pollute outStack (4.6.6).
+	if cap(b) < max(s.outCap, s.maxPlain+overhead) {
 		return
 	}
 	// Hold one full pump batch (<= 160 pkts, <= 256 KB total) so active batches never spill to heap, while keeping

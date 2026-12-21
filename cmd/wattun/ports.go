@@ -22,6 +22,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
 type limitSpec struct {
@@ -430,16 +432,55 @@ func (pw *portWriter) Write(buf []byte) (int, error) {
 	return w, err
 }
 
+// WriteChunks flushes up to 4 receive chunks from *wat.Stream.WriteTo in one writev syscall on *net.TCPConn
+// when no per-port rate limit is active (4.6.6).
+func (pw *portWriter) WriteChunks(chunks [][]byte) (int, error) {
+	total := 0
+	for _, c := range chunks {
+		total += len(c)
+	}
+	if total == 0 {
+		return 0, nil
+	}
+	b := pw.p.bDown.Load()
+	if pw.up {
+		b = pw.p.bUp.Load()
+	}
+	if b == nil {
+		if tc, ok := pw.dst.(*net.TCPConn); ok {
+			bufs := net.Buffers(chunks)
+			n, err := bufs.WriteTo(tc)
+			w := int(n)
+			pw.p.add(pw.up, w)
+			if w > 0 && pw.seq != nil {
+				pw.seq.Add(1)
+			}
+			return w, err
+		}
+	}
+	wrote := 0
+	for _, c := range chunks {
+		n, err := pw.Write(c)
+		wrote += n
+		if err != nil {
+			return wrote, err
+		}
+	}
+	return wrote, nil
+}
+
 func (p *portStat) copy(dst io.Writer, src io.Reader, up bool) (int64, error) {
 	return p.copySeq(dst, src, up, nil)
 }
 
 func (p *portStat) copySeq(dst io.Writer, src io.Reader, up bool, seq *atomic.Uint64) (int64, error) {
-	// Fast path for *wat.Stream (implements io.WriterTo): writes directly from its pooled receive chunks with zero
-	// intermediate copy and holds no copy buffer while blocked waiting for data.
-	if wt, ok := src.(io.WriterTo); ok {
+	// Fast path ONLY for *wat.Stream: writes directly from its pooled receive chunks with zero intermediate copy
+	// and holds no copy buffer while blocked. Never match generic io.WriterTo: *net.TCPConn implements io.WriterTo
+	// for splice(2), and when dst is &portWriter it falls back to net.genericWriteTo -> io.Copy, allocating an
+	// unpooled 32 KB buffer per TCP connection and bypassing copyPool completely (field heap profile, 4.6.6).
+	if st, ok := src.(*wat.Stream); ok {
 		pw := portWriter{p: p, dst: dst, up: up, seq: seq}
-		return wt.WriteTo(&pw)
+		return st.WriteTo(&pw)
 	}
 	buf := getCopyBuf(copyBufMin)
 	defer func() { putCopyBuf(buf) }()

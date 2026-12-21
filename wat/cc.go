@@ -618,6 +618,14 @@ func (c *cc) tick(now time.Time) {
 			if s := c.minRTT / 3; s > slack {
 				slack = s
 			}
+		} else if c.spread {
+			// Spread carriers (udp-hop, spray, ptcp) rotate 5-tuples across ECMP paths whose natural RTT differs
+			// by 10-25%: allow minRTT/4 slack and cut only while we are actually driving the pipe (c.limited),
+			// otherwise app-limited traffic saws down to the 200 KB/s floor on ECMP jitter (field 4.6.6: 10,430
+			// delay_cuts while 80% app-limited pinned 4-session udp-hop at 0.8 MB/s with 0.18% loss).
+			if s := c.minRTT / 4; s > slack {
+				slack = s
+			}
 		}
 		// reliable: even the interval's fastest sample at twice the base RTT is our own queue, not edge spread, so the
 		// cut may go under the start-rate floor (field 2026-10-12: a ~10 MB/s CDN leg under a 4 x 8 MB/s floor queued
@@ -626,7 +634,7 @@ func (c *cc) tick(now time.Time) {
 			c.lowTicks = relLowTicks
 			c.diag.DeepTrips++
 		}
-		if avg > c.minRTT+slack && (!c.reliable || c.limited) {
+		if avg > c.minRTT+slack && ((!c.reliable && !c.spread) || c.limited) {
 			if c.rateTune && avg <= prevAvg {
 				// standing queue at a stable size: hold the rate — no cut, and the growth branch below is
 				// skipped too, so the queue cannot be pumped deeper (see the RateTune comment above)

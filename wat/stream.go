@@ -359,6 +359,12 @@ func (st *Stream) Read(b []byte) (int, error) {
 	return n, nil
 }
 
+// multiChunkWriter lets a WriterTo target (e.g. portWriter wrapping *net.TCPConn) flush up to 4
+// popped receive chunks in a single writev syscall instead of 4 separate Write calls (4.6.6).
+type multiChunkWriter interface {
+	WriteChunks(chunks [][]byte) (int, error)
+}
+
 // WriteTo implements io.WriterTo: writes received stream bytes directly from rdQueue's pooled chunks
 // without holding a copy buffer while blocked or copying through an intermediate slice. Pops up to 4 ready chunks
 // per s.mu acquisition to slash mutex contention under bulk load, and reuses s.now (4.6.4 / 4.6.5).
@@ -370,6 +376,8 @@ func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 		s, e int
 	}
 	var batch [4]popped
+	var iovs [4][]byte
+	mcw, hasMCW := w.(multiChunkWriter)
 	s.mu.Lock()
 	for {
 		for st.ready.n == 0 && !st.eof && st.err == nil {
@@ -397,20 +405,39 @@ func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 
 		var wrote int
 		var werr error
-		for i := 0; i < k; i++ {
-			if werr == nil {
-				data := batch[i].ch[batch[i].s:batch[i].e]
-				wn, err := w.Write(data)
-				wrote += wn
-				total += int64(wn)
-				if err != nil {
-					werr = err
-				} else if wn < len(data) {
-					werr = io.ErrShortWrite
-				}
+		if k > 1 && hasMCW {
+			for i := 0; i < k; i++ {
+				iovs[i] = batch[i].ch[batch[i].s:batch[i].e]
 			}
-			putChunk(batch[i].ch)
-			batch[i].ch = nil
+			wn, err := mcw.WriteChunks(iovs[:k])
+			wrote = wn
+			total += int64(wn)
+			if err != nil {
+				werr = err
+			} else if wn < popBytes {
+				werr = io.ErrShortWrite
+			}
+			for i := 0; i < k; i++ {
+				iovs[i] = nil
+				putChunk(batch[i].ch)
+				batch[i].ch = nil
+			}
+		} else {
+			for i := 0; i < k; i++ {
+				if werr == nil {
+					data := batch[i].ch[batch[i].s:batch[i].e]
+					wn, err := w.Write(data)
+					wrote += wn
+					total += int64(wn)
+					if err != nil {
+						werr = err
+					} else if wn < len(data) {
+						werr = io.ErrShortWrite
+					}
+				}
+				putChunk(batch[i].ch)
+				batch[i].ch = nil
+			}
 		}
 
 		s.mu.Lock()

@@ -800,24 +800,25 @@ func parseEthIP(frame []byte) []byte {
 // becomes survivable when the shift is uniform). The inbound TTL of the peer is learned from any SYN-ACK from
 // the peer IP, which is what calibrates -fake-mode ttl with -fake-ttl 0.
 type desyncTracker struct {
-	cfg       DesyncConfig
-	peerIP    ipAddr
-	peerIPs   map[ipAddr]bool
-	hello     []byte
-	snis      []string // SNIs with a non-empty hello; pickHello rebuilds fresh bytes per fire
-	helloIdx  atomic.Uint32
-	send      func(pkt []byte) // set by the injector (raw socket) or a test (collector); nil = drop
-	logf      func(string, ...any)
-	mu        sync.Mutex
-	conns     map[desyncKey]*desyncConn
-	wait      map[desyncKey]chan struct{} // closed by fire, waited on by Wrap
-	ackWait   map[desyncKey]chan struct{} // closed by duplicate ACK from server, waited on by Wrap
-	recent    map[desyncKey]*desyncHS     // handshakes toward the peer seen before Wrap announced them (see announce)
-	peerTTLv  uint8
-	firedN    int
-	miss      int
-	missNoted bool
-	closed    bool
+	cfg         DesyncConfig
+	peerIP      ipAddr
+	peerIPs     map[ipAddr]bool
+	hello       []byte
+	snis        []string // SNIs with a non-empty hello; pickHello rebuilds fresh bytes per fire
+	helloIdx    atomic.Uint32
+	send        func(pkt []byte) // set by the injector (raw socket) or a test (collector); nil = drop
+	logf        func(string, ...any)
+	mu          sync.Mutex
+	conns       map[desyncKey]*desyncConn
+	wait        map[desyncKey]chan struct{} // closed by fire, waited on by Wrap
+	ackWait     map[desyncKey]chan struct{} // closed by duplicate ACK from server, waited on by Wrap
+	recent      map[desyncKey]*desyncHS     // handshakes toward the peer seen before Wrap announced them (see announce)
+	recentPrune time.Time                   // throttles recent map pruning so burst SYNs never trigger O(N^2) scans (4.6.6)
+	peerTTLv    uint8
+	firedN      int
+	miss        int
+	missNoted   bool
+	closed      bool
 }
 
 type desyncConn struct {
@@ -1038,10 +1039,21 @@ func (t *desyncTracker) noteHandshake(out, in desyncKey, d, s ipAddr, th []byte,
 	isSrcPeer := t.isPeer(s)
 	switch {
 	case isDstPeer && syn && !ackf && payload == 0:
-		if len(t.recent) > 64 {
+		if len(t.recent) > 64 && now.Sub(t.recentPrune) >= 5*time.Second {
+			t.recentPrune = now
 			for k, m := range t.recent {
 				if now.Sub(m.at) > 20*time.Second {
 					delete(t.recent, k)
+				}
+			}
+			if len(t.recent) > 256 {
+				for k, m := range t.recent {
+					if now.Sub(m.at) > 3*time.Second {
+						delete(t.recent, k)
+					}
+				}
+				if len(t.recent) > 512 {
+					clear(t.recent)
 				}
 			}
 		}

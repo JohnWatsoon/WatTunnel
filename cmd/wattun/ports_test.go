@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net"
@@ -438,5 +439,93 @@ func TestParseRateBitAndByteUnits(t *testing.T) {
 	}
 	if ls.Port != 443 || ls.Rate != 1_250_000 || ls.Quota != 50_000_000_000 || ls.Period != "month" {
 		t.Fatalf("parseLimitItem = %+v", ls)
+	}
+}
+
+// TestPortStatCopyTCPConnUsesCopyPool verifies *net.TCPConn does not hijack portStat.copySeq via io.WriterTo
+// (which fell back to net.genericWriteTo -> io.Copy and allocated an unpooled 32 KB buffer per TCP connection).
+func TestPortStatCopyTCPConnUsesCopyPool(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var p portStat
+	p.port = 10001
+	var dst bytes.Buffer
+
+	done := make(chan error, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer c.Close()
+		_, err = p.copy(&dst, c, true)
+		done <- err
+	}()
+
+	cli, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := bytes.Repeat([]byte("hello-copy-pool!"), 64)
+	if _, err := cli.Write(msg); err != nil {
+		t.Fatal(err)
+	}
+	cli.Close()
+
+	if err := <-done; err != nil {
+		t.Fatalf("copy: %v", err)
+	}
+	if !bytes.Equal(dst.Bytes(), msg) {
+		t.Fatalf("got %d bytes, want %d", dst.Len(), len(msg))
+	}
+	if p.bytesUp.Load() != int64(len(msg)) {
+		t.Fatalf("portStat bytesUp=%d, want %d", p.bytesUp.Load(), len(msg))
+	}
+}
+
+// TestPortWriterWriteChunksTCP verifies multi-chunk writev delivery to *net.TCPConn and byte accounting.
+func TestPortWriterWriteChunksTCP(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	gotCh := make(chan []byte, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			gotCh <- nil
+			return
+		}
+		defer c.Close()
+		b, _ := io.ReadAll(c)
+		gotCh <- b
+	}()
+
+	cli, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p portStat
+	p.port = 10002
+	pw := portWriter{p: &p, dst: cli, up: false}
+	chunks := [][]byte{[]byte("alpha-"), []byte("beta-"), []byte("gamma-"), []byte("delta")}
+	n, err := pw.WriteChunks(chunks)
+	cli.Close()
+	if err != nil {
+		t.Fatalf("WriteChunks: %v", err)
+	}
+	want := "alpha-beta-gamma-delta"
+	if n != len(want) || p.bytesDown.Load() != int64(len(want)) {
+		t.Fatalf("n=%d bytesDown=%d want %d", n, p.bytesDown.Load(), len(want))
+	}
+	if got := string(<-gotCh); got != want {
+		t.Fatalf("got %q want %q", got, want)
 	}
 }

@@ -738,11 +738,15 @@ func (pc *poolConn) readLoop(push func([]byte, *rxSlab) bool) {
 }
 
 // fill reads until at least need bytes are buffered at slab.buf[*r:*w], rotating to a fresh pooled slab when the
-// current one has no room left for them (or is nearly full, so reads stay large). Promotes 4 KB -> 64 KB on large
-// frames or bulk reads, and steps back to 4 KB after consecutive tiny reads so quiet pools stay near zero RAM.
+// current one has no room left for them (or is nearly full, so reads stay large). Promotes 2 KB -> 64 KB on large
+// frames or bulk reads, and steps back to 2 KB once smallStreak marks the conn quiet and drained so idle pools
+// stay near zero RAM.
 func (pc *poolConn) fill(slab **rxSlab, r, w *int, need int, big *bool, smallStreak *int) (int, bool) {
 	cur := *slab
-	if need > len(cur.buf) {
+	// Any frame or unread residue larger than the small slab MUST stay on a 64 KB slab: checking only
+	// need > len(cur.buf) missed rotating a 64 KB slab down to a 2 KB slab after smallStreak>=4 flipped
+	// *big=false, which truncated buffered bytes and spun pc.c.Read(cur.buf[2048:]) at 100% CPU forever (4.6.6).
+	if need > poolSmallSlab || (*w-*r) > poolSmallSlab || need > len(cur.buf) {
 		*big = true
 		*smallStreak = 0
 	}
@@ -750,17 +754,34 @@ func (pc *poolConn) fill(slab **rxSlab, r, w *int, need int, big *bool, smallStr
 	if len(cur.buf) == poolSmallSlab {
 		minRoom = 512
 	}
-	if len(cur.buf)-*r < need || len(cur.buf)-*w < minRoom {
-		ns := getRxSlab(*big)
+	shrink := !*big && len(cur.buf) == poolBufSize && *w == *r && need <= poolSmallSlab-512
+	if shrink || len(cur.buf)-*r < need || len(cur.buf)-*w < minRoom {
+		wantBig := *big || need > poolSmallSlab || (*w-*r) > poolSmallSlab
+		ns := getRxSlab(wantBig)
 		*w = copy(ns.buf, cur.buf[*r:*w])
 		cur.put()
 		cur = ns
 		*slab, *r = cur, 0
 	}
 	readAny := false
+	zeroReads := 0
 	for *w-*r < need {
+		if *w >= len(cur.buf) {
+			if len(cur.buf) < poolBufSize && need <= poolBufSize {
+				ns := getRxSlab(true)
+				*w = copy(ns.buf, cur.buf[*r:*w])
+				cur.put()
+				cur = ns
+				*slab, *r = cur, 0
+				*big = true
+				*smallStreak = 0
+			} else {
+				return 0, false
+			}
+		}
 		n, err := pc.c.Read(cur.buf[*w:])
 		if n > 0 {
+			zeroReads = 0
 			*w += n
 			readAny = true
 			if !*big && n >= 1536 {
@@ -775,6 +796,10 @@ func (pc *poolConn) fill(slab **rxSlab, r, w *int, need int, big *bool, smallStr
 				} else {
 					*smallStreak = 0
 				}
+			}
+		} else if err == nil {
+			if zeroReads++; zeroReads >= 16 {
+				return 0, false
 			}
 		}
 		if err != nil && *w-*r < need {
@@ -1832,8 +1857,9 @@ type TCPPoolServer struct {
 
 	// Reverse merge mode: source IPs whose connections delivered a packet the session authenticated. SendTo only
 	// writes to those, so an unauthenticated dialer can neither receive the tunnel's packets nor hold it hostage.
-	trustMu sync.Mutex
-	trusted atomic.Pointer[trustedIPs]
+	trustMu     sync.Mutex
+	trusted     atomic.Pointer[trustedIPs]
+	sweepNeeded atomic.Bool // set on add/addTrustedIP; cleared once sweepUntrusted finds zero untrusted conns (4.6.6)
 }
 
 type trustedIPs []string
@@ -1873,6 +1899,7 @@ func (s *TCPPoolServer) addTrustedIP(ip string) {
 	list = append(list, ips...)
 	list = append(list, ip)
 	s.trusted.Store(&list)
+	s.sweepNeeded.Store(true)
 }
 
 // ipTrusted reports whether ip is allowed to receive tunnel packets on a merged reverse pool. Before any address has
@@ -2139,6 +2166,9 @@ func (s *TCPPoolServer) add(key string, pc *poolConn) bool {
 	}
 	set[pc] = struct{}{}
 	s.ordered[key] = append(s.ordered[key], pc) // born order kept on change: SendTo must not sort per packet
+	if s.merge.Load() {
+		s.sweepNeeded.Store(true)
+	}
 	return true
 }
 
@@ -2238,7 +2268,7 @@ func (s *TCPPoolServer) SendTo(p []byte, lane int, dst net.Addr) error {
 	if pc != nil {
 		pc.enqueueFramed(p)
 	}
-	if ts != nil {
+	if ts != nil && s.sweepNeeded.Load() {
 		s.sweepUntrusted(conns, ts)
 	}
 	return nil // no live conn or full queue: dropped, the session repairs it
@@ -2268,14 +2298,16 @@ func (s *TCPPoolServer) SendBatchTo(ps [][]byte, lanes []int, dst net.Addr) erro
 			pc.enqueueFramed(p)
 		}
 	}
-	if ts != nil {
+	if ts != nil && s.sweepNeeded.Load() {
 		s.sweepUntrusted(conns, ts)
 	}
 	return nil
 }
 
 // sweepUntrusted closes old untrusted conns that survived past poolTrustGrace (pickConnTrusted skips them).
+// Clears sweepNeeded once no live untrusted conns remain so steady-state SendTo/SendBatchTo pay a single atomic load.
 func (s *TCPPoolServer) sweepUntrusted(conns []*poolConn, ts *trustedIPs) {
+	stillUntrusted := false
 	for _, uc := range conns {
 		if uc == nil {
 			continue
@@ -2285,9 +2317,16 @@ func (s *TCPPoolServer) sweepUntrusted(conns []*poolConn, ts *trustedIPs) {
 			continue
 		default:
 		}
-		if !trustedHas(ts, uc.ip) && time.Since(uc.born) > poolTrustGrace {
-			uc.fail()
+		if !trustedHas(ts, uc.ip) {
+			if time.Since(uc.born) > poolTrustGrace {
+				uc.fail()
+			} else {
+				stillUntrusted = true
+			}
 		}
+	}
+	if !stillUntrusted {
+		s.sweepNeeded.Store(false)
 	}
 }
 

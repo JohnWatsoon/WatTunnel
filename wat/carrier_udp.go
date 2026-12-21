@@ -37,18 +37,29 @@ type UDPClient struct {
 // Each source port can take its own path, so delay spreads and packets reorder with no queue of ours: Profile.Spread
 // makes the session judge delay by the fastest sample and loss by age; a 3.3.9 server sets the same on its side once
 // it sees the port keep changing (Session.noteSrcPort), an older server keeps cutting its downlink rate on the spread.
+type hopRxItem struct {
+	buf *[4096]byte
+	n   int
+}
+
+type hopRetire struct {
+	c  *net.UDPConn
+	at time.Time
+}
+
 type udpHop struct {
-	n     int
-	peer  *net.UDPAddr
-	laddr *net.UDPAddr
-	mu    sync.Mutex // guards c, left
-	c     *net.UDPConn
-	left  int
-	rx    chan []byte
-	done  chan struct{}
-	once  sync.Once
-	prev  []byte
-	pool  sync.Pool
+	n      int
+	peer   *net.UDPAddr
+	laddr  *net.UDPAddr
+	mu     sync.Mutex // guards c, left
+	c      *net.UDPConn
+	left   int
+	rx     chan hopRxItem
+	retire chan hopRetire
+	done   chan struct{}
+	once   sync.Once
+	prev   *[4096]byte
+	pool   sync.Pool
 }
 
 const hopGrace = 500 * time.Millisecond // > the path RTT (~40-100 ms): replies to the old port still land
@@ -64,70 +75,167 @@ func (u *UDPClient) SetHop(n int) error {
 	if a, ok := u.c.LocalAddr().(*net.UDPAddr); ok && a.IP != nil && !a.IP.IsUnspecified() {
 		la = &net.UDPAddr{IP: a.IP} // keep a -src-ip binding, never the port
 	}
-	h := &udpHop{n: n, peer: ra, laddr: la, rx: make(chan []byte, 256), done: make(chan struct{})}
-	h.pool.New = func() any { return make([]byte, 4096) } // > udpProfile MTU plus DNS framing
+	h := &udpHop{
+		n: n, peer: ra, laddr: la,
+		rx:     make(chan hopRxItem, 256),
+		retire: make(chan hopRetire, 128),
+		done:   make(chan struct{}),
+	}
+	h.pool.New = func() any { return new([4096]byte) } // > udpProfile MTU plus DNS framing; pointer avoids interface boxing
 	// sendmmsg/recvmmsg are per socket; a hop socket lives for a few packets
 	u.bx = nil
 	h.c = u.c // left 0: the first Send moves to a fresh plain socket (u.c may carry WAT_GSO's UDP_GRO) and retires this one
 	u.hop = h
+	go h.reapLoop()
 	return nil
 }
 
 func (h *udpHop) quota() int { return h.n + rand.IntN(h.n/2+1) }
 
+// reapLoop closes retired hop sockets after hopGrace using a single timer instead of spawning a
+// time.AfterFunc goroutine every 12 packets (4.6.6).
+func (h *udpHop) reapLoop() {
+	var pending []hopRetire
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+		for _, r := range pending {
+			_ = r.c.Close()
+		}
+		for {
+			select {
+			case r := <-h.retire:
+				_ = r.c.Close()
+			default:
+				return
+			}
+		}
+	}()
+	arm := func() {
+		if len(pending) == 0 {
+			timerC = nil
+			return
+		}
+		d := time.Until(pending[0].at)
+		if d < 0 {
+			d = 0
+		}
+		if timer == nil {
+			timer = time.NewTimer(d)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(d)
+		}
+		timerC = timer.C
+	}
+	for {
+		select {
+		case <-h.done:
+			return
+		case r := <-h.retire:
+			pending = append(pending, r)
+			if len(pending) == 1 {
+				arm()
+			}
+		case <-timerC:
+			now := time.Now()
+			cut := 0
+			for cut < len(pending) && !pending[cut].at.After(now) {
+				_ = pending[cut].c.Close()
+				pending[cut].c = nil
+				cut++
+			}
+			if cut > 0 {
+				n := copy(pending, pending[cut:])
+				clear(pending[n:])
+				pending = pending[:n]
+			}
+			arm()
+		}
+	}
+}
+
 // read feeds one socket's datagrams to rx until the socket closes.
 func (h *udpHop) read(c *net.UDPConn) {
 	for {
-		b := h.pool.Get().([]byte)
-		n, err := c.Read(b)
+		bp := h.pool.Get().(*[4096]byte)
+		n, err := c.Read(bp[:])
 		if err != nil {
-			h.pool.Put(b)
+			h.pool.Put(bp)
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
 			continue // ICMP port unreachable and similar: keep reading
 		}
 		select {
-		case h.rx <- b[:n]:
+		case h.rx <- hopRxItem{buf: bp, n: n}:
 		case <-h.done:
+			h.pool.Put(bp)
 			return
 		}
 	}
 }
 
-// conn returns the socket for the next packet, rotating to a fresh one when the current one used its quota.
-func (h *udpHop) conn() (*net.UDPConn, error) {
+// take returns the socket for up to want packets, rotating to a fresh one when the current one used its quota.
+func (h *udpHop) take(want int) (*net.UDPConn, int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.left <= 0 {
 		c, err := net.DialUDP("udp", h.laddr, h.peer)
 		if err != nil {
-			return h.c, err // fd exhaustion and the like: keep sending on the old socket rather than drop
+			return h.c, 1, err // fd exhaustion and the like: keep sending on the old socket rather than drop
 		}
 		old := h.c
 		h.c, h.left = c, h.quota()
 		go h.read(c)
-		time.AfterFunc(hopGrace, func() { old.Close() })
+		select {
+		case h.retire <- hopRetire{c: old, at: time.Now().Add(hopGrace)}:
+		default:
+			_ = old.Close()
+		}
 	}
-	h.left--
-	return h.c, nil
+	take := min(want, h.left)
+	h.left -= take
+	return h.c, take, nil
 }
 
 func (h *udpHop) write(p []byte) error {
-	c, _ := h.conn()
+	c, _, _ := h.take(1)
 	_, err := c.Write(p)
 	return err
 }
 
+func (h *udpHop) writeBatch(ps [][]byte) error {
+	var first error
+	for len(ps) > 0 {
+		c, n, _ := h.take(len(ps))
+		for i := 0; i < n; i++ {
+			if _, err := c.Write(ps[i]); err != nil && first == nil {
+				first = err
+			}
+		}
+		ps = ps[n:]
+	}
+	return first
+}
+
 func (h *udpHop) recv() ([]byte, error) {
 	if h.prev != nil {
-		h.pool.Put(h.prev[:cap(h.prev)])
+		h.pool.Put(h.prev)
 		h.prev = nil
 	}
 	select {
-	case b := <-h.rx:
-		h.prev = b
-		return b, nil
+	case item := <-h.rx:
+		h.prev = item.buf
+		return item.buf[:item.n], nil
 	case <-h.done:
 		return nil, net.ErrClosed
 	}
@@ -221,14 +329,11 @@ func (u *UDPClient) SendBatch(ps [][]byte, lanes []int) error {
 	if u.bx != nil {
 		return u.bx.send(ps, nil)
 	}
+	if u.hop != nil {
+		return u.hop.writeBatch(ps)
+	}
 	var first error
 	for _, p := range ps {
-		if u.hop != nil {
-			if err := u.hop.write(p); err != nil && first == nil {
-				first = err
-			}
-			continue
-		}
 		if _, err := u.c.Write(p); err != nil && first == nil {
 			first = err
 		}

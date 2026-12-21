@@ -5,6 +5,7 @@ package wat
 import (
 	"net"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -59,7 +60,10 @@ func tcpRTOState(tc *net.TCPConn) (unacked uint32, retransmits uint8, ok bool) {
 		return 0, 0, false
 	}
 	rc.Control(func(fd uintptr) {
-		if info, err := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO); err == nil && info != nil {
+		var info unix.TCPInfo
+		l := uint32(unsafe.Sizeof(info))
+		if _, _, errno := unix.Syscall6(unix.SYS_GETSOCKOPT, fd, uintptr(unix.IPPROTO_TCP), uintptr(unix.TCP_INFO),
+			uintptr(unsafe.Pointer(&info)), uintptr(unsafe.Pointer(&l)), 0); errno == 0 {
 			unacked, retransmits, ok = info.Unacked, info.Retransmits, true
 		}
 	})

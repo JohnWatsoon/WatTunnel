@@ -542,6 +542,22 @@ func main() {
 	}
 	if *conns <= 0 {
 		*conns = hp.DefaultPoolConns
+		nPool := 0
+		for _, b := range bases {
+			if poolCarriers[b] {
+				nPool++
+			}
+		}
+		if nPool > 1 {
+			// Split the host's auto connection budget across bonded pool carriers instead of multiplying
+			// DefaultPoolConns by nPool (e.g. 24 x 3 = 72 conns on a 2-CPU box, or 24 x 7 = 168 dial loops
+			// on auto-reverse Kharej; field profile 4.6.6). Explicit -conns always overrides.
+			floor := 8
+			if hp.Tier == wat.TierLean {
+				floor = 4
+			}
+			*conns = min(hp.DefaultPoolConns, max(floor, hp.DefaultPoolConns/nPool))
+		}
 	}
 	if *nSess <= 0 {
 		// only the carriers the -sessions clone loop below supports; ptcp and spray got 2+ here and exited (4.0.6)
