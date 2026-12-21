@@ -94,6 +94,7 @@ func cpuUse() (cpu, wat, memMB float64, procs int) {
 		memMB += rss * float64(os.Getpagesize()) / (1 << 20)
 		procs++
 	}
+	cpu = -1
 	cpuPrev.Lock()
 	defer cpuPrev.Unlock()
 	if dt := total - cpuPrev.total; cpuPrev.total > 0 && dt > 0 {
@@ -166,9 +167,16 @@ func init() {
 	wat.ScepterHostInfo = func() map[string]any {
 		var h panel.Host
 		hostRes(&h)
-		// ip (4.0.1): an Iran tunnel with no peer address (reverse, auto-linked) learns which server this is from it
-		return map[string]any{"load1": h.Load1, "cpus": h.CPUs, "mem_pct": h.MemPct, "disk_pct": h.DiskPct, "uptime_s": h.Uptime,
-			"ip": mgr.OwnPublicIP(), "tunnel": engineTunnel}
+		cpu, watCPU, watMem, watProcs := cpuUse()
+		// ip (4.0.1): an Iran tunnel with no peer address (reverse, auto-linked) learns which server this is from it.
+		// cpu_pct (4.6.7): real /proc/stat CPU utilization so the exit server gauge does not misread Linux loadavg as 100% CPU.
+		info := map[string]any{"load1": h.Load1, "cpus": h.CPUs, "mem_pct": h.MemPct, "disk_pct": h.DiskPct, "uptime_s": h.Uptime,
+			"ip": mgr.OwnPublicIP(), "tunnel": engineTunnel, "wat_mem_mb": watMem, "wat_procs": watProcs}
+		if cpu >= 0 {
+			info["cpu_pct"] = cpu
+			info["wat_cpu_pct"] = watCPU
+		}
+		return info
 	}
 }
 
@@ -549,7 +557,14 @@ func askKharej(k *panel.Kharej, via string) error {
 	k.Caps, _ = r.Params["caps"].(string)
 	if m, ok := r.Params["host"].(map[string]any); ok {
 		f := func(k string) float64 { v, _ := m[k].(float64); return v }
-		k.Res = &panel.Host{Load1: f("load1"), CPUs: int(f("cpus")), MemPct: f("mem_pct"), DiskPct: f("disk_pct"), Uptime: int64(f("uptime_s"))}
+		cpuPct := -1.0
+		if v, ok := m["cpu_pct"].(float64); ok {
+			cpuPct = v
+		}
+		k.Res = &panel.Host{
+			Load1: f("load1"), CPUs: int(f("cpus")), MemPct: f("mem_pct"), DiskPct: f("disk_pct"), Uptime: int64(f("uptime_s")),
+			CPUPct: cpuPct, WatCPUPct: f("wat_cpu_pct"), WatMemMB: f("wat_mem_mb"), WatProcs: int(f("wat_procs")),
+		}
 		if ip, _ := m["ip"].(string); ip != "" && mgr.PairHost(via) == "" {
 			learnMu.Lock()
 			learned[via] = ip

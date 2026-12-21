@@ -911,13 +911,13 @@ const TIERS=['tunnel','create','manage','full'];
 function renderKharejPage(still){
   const v=$('#vKharej');if(!S.ov)return;
   const kh=S.ov.kharej;const latest=S.ov.latest;const geo=S.ov.geo||{};
-  const sig=JSON.stringify([S.ov.host.role,latest,kh.map(k=>[k.host,k.online,k.version,k.caps,k.error,k.via,k.link,!!k.seen,!!k.res,k.res?k.res.cpus:0,k.tunnels,geo[k.host]])]);
+  const sig=JSON.stringify([S.ov.host.role,latest,kh.map(k=>[k.host,k.online,k.version,k.caps,k.error,k.via,k.link,!!k.seen,!!k.res,k.res?k.res.cpus:0,k.res&&k.res.cpu_pct>=0?1:0,k.tunnels,geo[k.host]])]);
   if(still&&v.dataset.sig===sig){
     v.querySelectorAll('.ksrv').forEach(c=>{const k=kh.find(x=>x.host===c.dataset.host);if(!k)return;
       const up=c.querySelector('[data-k=kup]');if(up&&k.res&&k.res.uptime_s)up.textContent='up '+P.fmtDur(k.res.uptime_s);
       const sn=c.querySelector('[data-k=kseen]');if(sn&&k.seen)sn.textContent='seen '+when(k.seen);
-      if(k.online&&k.res){const r=k.res;
-        setArc(c.querySelector('[data-k=aload]'),r.cpus?Math.min(100,r.load1/r.cpus*100):0,r.load1.toFixed(2),85);
+      if(k.online&&k.res){const r=k.res,ca=cpuArcSpec(r);
+        setArc(c.querySelector('[data-k=aload]'),ca.pct,ca.text,85,ca.label,ca.title);
         setArc(c.querySelector('[data-k=amem]'),r.mem_pct,r.mem_pct.toFixed(0)+'%',90);
         setArc(c.querySelector('[data-k=adisk]'),r.disk_pct,r.disk_pct.toFixed(0)+'%',90)}});
     liveKharej();return;
@@ -939,9 +939,9 @@ function renderKharejPage(still){
     const link=el('div','k-link');const a1=el('div','kl-end');a1.append(el('span','kl-dot me'),el('span',null,S.ov.host.name||'this server'));
     const mid=el('div','kl-mid');const line=el('i','t-line wide'+(k.online?' on':''));line.appendChild(el('b'));const st=el('div','kl-st');st.dataset.k='kst';mid.append(line,st);
     const a2=el('div','kl-end r');a2.append(el('span',null,k.host),el('span','kl-dot '+(k.online?'ok':'bad')));link.append(a1,mid,a2);c.appendChild(link);
-    // load, memory and disk of that server (Kharej 3.6.1+ sends them with its hello)
-    if(k.online&&k.res){const r=k.res,ar=el('div','arcs sm');
-      const aL=arc('load · '+r.cpus+(r.cpus===1?' core':' cores'),r.cpus?Math.min(100,r.load1/r.cpus*100):0,r.load1.toFixed(2),85);aL.dataset.k='aload';
+    // cpu (or load on older exit servers), memory and disk (Kharej 3.6.1+ hello, 4.6.7+ adds real cpu_pct)
+    if(k.online&&k.res){const r=k.res,ar=el('div','arcs sm'),ca=cpuArcSpec(r);
+      const aL=arc(ca.label,ca.pct,ca.text,85,ca.title);aL.dataset.k='aload';
       const aM=arc('memory',r.mem_pct,r.mem_pct.toFixed(0)+'%',90);aM.dataset.k='amem';
       const aD=arc('disk',r.disk_pct,r.disk_pct.toFixed(0)+'%',90);aD.dataset.k='adisk';
       ar.append(aL,aM,aD);c.appendChild(ar)}
@@ -1346,22 +1346,34 @@ async function loadTraffic(){
 }
 
 /* ================= SYSTEM ================= */
-function arc(label,pct,text,warn){
-  const w=el('div','arc');const N=28;const svg=svgEl('svg',{viewBox:'0 0 120 70','aria-hidden':'true'});
+function cpuArcSpec(r){
+  const cores=r.cpus?(r.cpus===1?'1 core':r.cpus+' cores'):'? cores';
+  if(r.cpu_pct!=null&&r.cpu_pct>=0){
+    const pct=Math.min(100,Math.max(0,r.cpu_pct));
+    let tip='load '+r.load1.toFixed(2)+' on '+cores;
+    if(r.wat_procs)tip+=' · tunnels '+r.wat_cpu_pct.toFixed(1)+'% ('+r.wat_mem_mb.toFixed(0)+' MB)';
+    return{label:'cpu · '+cores,pct,text:pct.toFixed(0)+'%',title:tip};
+  }
+  return{label:'load · '+cores,pct:r.cpus?Math.min(100,r.load1/r.cpus*100):0,text:r.load1.toFixed(2),title:'1 min load average on '+cores};
+}
+function arc(label,pct,text,warn,title){
+  const w=el('div','arc');if(title)w.title=title;const N=28;const svg=svgEl('svg',{viewBox:'0 0 120 70','aria-hidden':'true'});
   for(let i=0;i<N;i++){const a=Math.PI*(1-i/(N-1));const on=i/(N-1)<=pct/100+1e-9;const col=!on?'var(--line)':i/(N-1)>=warn/100?'var(--orange)':'var(--fg)';
     svg.appendChild(svgEl('line',{x1:60+52*Math.cos(a),y1:62-52*Math.sin(a),x2:60+43*Math.cos(a),y2:62-43*Math.sin(a),stroke:col,'stroke-width':2.6,'stroke-linecap':'round'}))}
   const t=el('div','arc-t');t.append(el('div','mid n',text),el('div','lab',label));w.append(svg,t);return w}
-function setArc(w,pct,text,warn){
+function setArc(w,pct,text,warn,label,title){
   if(!w)return;const ls=w.querySelectorAll('svg line');const N=ls.length;
   ls.forEach((l,i)=>{const on=i/(N-1)<=pct/100+1e-9;l.setAttribute('stroke',!on?'var(--line)':i/(N-1)>=warn/100?'var(--orange)':'var(--fg)')});
-  const m=w.querySelector('.mid');if(m)m.textContent=text}
+  const m=w.querySelector('.mid');if(m)m.textContent=text;
+  if(label){const lb=w.querySelector('.lab');if(lb)lb.textContent=label}
+  if(title!=null)w.title=title}
 async function loadSystem(still){
   const v=$('#vSystem');if(!v.childElementCount)loading(v,'radar');
   const [b,al,jb,au,ov]=await Promise.all([api('backups'),api('alerts'),api('jobs'),api('audit'),api('overview')]);if(S.view!=='system')return;
   if(ov.ok)S.ov=ov.j;const h=S.ov.host;const latest=S.ov.latest;const stc=$('#stCard');v.classList.toggle('still',!!still);v.textContent='';const g=el('div','grid sysg');
   // vitals
-  const vc=card('s2','This server',h.uptime_s?'up '+P.fmtDur(h.uptime_s):'');const arcs=el('div','arcs');
-  arcs.append(arc('load · '+h.cpus+' cores',h.cpus?Math.min(100,h.load1/h.cpus*100):0,h.load1.toFixed(2),85),arc('memory',h.mem_pct,h.mem_pct.toFixed(0)+'%',90),arc('disk',h.disk_pct,h.disk_pct.toFixed(0)+'%',90));
+  const vc=card('s2','This server',h.uptime_s?'up '+P.fmtDur(h.uptime_s):'');const arcs=el('div','arcs'),ca=cpuArcSpec(h);
+  arcs.append(arc(ca.label,ca.pct,ca.text,85,ca.title),arc('memory',h.mem_pct,h.mem_pct.toFixed(0)+'%',90),arc('disk',h.disk_pct,h.disk_pct.toFixed(0)+'%',90));
   vc.appendChild(arcs);const kv=el('div','kvrow');[['clock',h.clock_synced?'synced':'not synced'],['address',h.ip||'–'],['two-factor',S.ov.twofa?'on':'off']].forEach(([k,x])=>{const d=el('div');d.append(el('span','lab',k),el('span','n'+((x==='not synced'||x==='off')?' warnc':''),x));kv.appendChild(d)});vc.appendChild(kv);g.appendChild(vc);
   // versions
   const vr=card('s2','Versions',latest?'latest release '+latest:'release check pending');const vl=el('div','vlist');
