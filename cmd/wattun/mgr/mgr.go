@@ -306,6 +306,8 @@ func runCommand(cmd string, args []string) int {
 			return 0
 		}
 		return dispatch("heal")
+	case "daemon":
+		return daemonCmd(args[1:])
 	case "auto-test":
 		if !NeedTunnel(posNI(args, 0)) {
 			return 1

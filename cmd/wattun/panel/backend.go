@@ -93,6 +93,11 @@ type Host struct {
 	WatMemMB  float64 `json:"wat_mem_mb"`
 	WatProcs  int     `json:"wat_procs"`
 	Role      string  `json:"role"` // this server's side: kharej, iran, mixed, "" (not set, no tunnels)
+	// EngineMode (4.7.0): "single" (single-daemon supervisor), "per-unit" (one service per tunnel), or "" (older exit server).
+	EngineMode    string `json:"engine_mode,omitempty"`
+	DaemonStale   bool   `json:"daemon_stale,omitempty"`
+	DaemonRunning int    `json:"daemon_running,omitempty"`
+	DaemonTunnels int    `json:"daemon_tunnels,omitempty"`
 }
 
 // Path is one leg of a bonded tunnel.

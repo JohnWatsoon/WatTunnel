@@ -5,6 +5,7 @@ package main
 // same scepter commands the cockpit uses; the pairing's caps decide what answers.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,19 +18,21 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/mgr"
 	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/panel"
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
-func runPanel(file string) error {
+func runPanel(ctx context.Context, file string) error {
 	if err := mgr.InitPaths(); err != nil {
 		return err
 	}
 	mgr.WireSystem() // the real public-IP, port and firewall helpers (only the manager's Run wired them before)
-	return panel.Run(file, mgrBackend{})
+	return panel.RunContext(ctx, file, mgrBackend{})
 }
 
 type mgrBackend struct{}
@@ -40,6 +43,14 @@ func (mgrBackend) Host() panel.Host {
 	hostRes(&h)
 	h.ClockNTP = clockSynced()
 	h.CPUPct, h.WatCPUPct, h.WatMemMB, h.WatProcs = cpuUse()
+	if di := mgr.DaemonStatusInfo(); di.Active {
+		h.EngineMode = "single"
+		h.DaemonStale = di.Stale
+		h.DaemonRunning = di.Running
+		h.DaemonTunnels = di.Tunnels
+	} else {
+		h.EngineMode = "per-unit"
+	}
 	return h
 }
 
@@ -80,7 +91,11 @@ func cpuUse() (cpu, wat, memMB float64, procs int) {
 		}
 		s := string(st)
 		o, c := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
-		if o < 0 || c < o || s[o+1:c] != "wattun" {
+		if o < 0 || c < o {
+			continue
+		}
+		comm := s[o+1 : c]
+		if comm != "wattun" && comm != "wattund" {
 			continue
 		}
 		f := strings.Fields(s[c+1:]) // f[0] is the state; utime, stime are fields 14, 15 of the line
@@ -144,39 +159,38 @@ func hostRes(h *panel.Host) {
 	h.DiskPct = diskUsedPct("/")
 }
 
-// engineTunnel is the tunnel this engine process runs (its -config name; a companion -e-SHAPE or a -r half is
-// reported as its parent), sent in the hello so Iran learns its twin's name on Kharej (4.0.11).
-var engineTunnel string
+// engineTunnel is the tunnel this engine process runs in standalone mode (a companion -e-SHAPE or -r half is
+// reported as its parent), sent in scepter.hello so Iran learns its twin's name on Kharej (4.0.11).
+// Stored atomically; in single-daemon mode each tunnel installs its own ScepterState.SetHostInfo closure (4.7.0).
+var engineTunnel atomic.Value
 
-func tunnelOfConfig(path string) string {
-	n := strings.TrimSuffix(filepath.Base(path), ".yml")
-	if i := strings.Index(n, "-e-"); i > 0 {
-		return n[:i]
+func setEngineTunnel(name string) { engineTunnel.Store(name) }
+
+func tunnelOfConfig(path string) string { return sysutil.TunnelOfConfig(path) }
+
+func buildScepterHostInfo(tun string) map[string]any {
+	var h panel.Host
+	hostRes(&h)
+	cpu, watCPU, watMem, watProcs := cpuUse()
+	// ip (4.0.1): an Iran tunnel with no peer address (reverse, auto-linked) learns which server this is from it.
+	// cpu_pct (4.6.7): real /proc/stat CPU utilization so the exit server gauge does not misread Linux loadavg as 100% CPU.
+	// daemon (4.7.0): whether this server is running single-daemon mode (wattund.service).
+	info := map[string]any{"load1": h.Load1, "cpus": h.CPUs, "mem_pct": h.MemPct, "disk_pct": h.DiskPct, "uptime_s": h.Uptime,
+		"ip": mgr.OwnPublicIP(), "tunnel": tun, "wat_mem_mb": watMem, "wat_procs": watProcs, "daemon": activeSupervisor() != nil}
+	if cpu >= 0 {
+		info["cpu_pct"] = cpu
+		info["wat_cpu_pct"] = watCPU
 	}
-	if p, ok := strings.CutSuffix(n, "-r"); ok {
-		if _, err := os.Stat(filepath.Join(filepath.Dir(path), p+".yml")); err == nil {
-			return p
-		}
-	}
-	return n
+	return info
 }
 
 // Kharej's answer to scepter.hello carries these, so the Iran panel can draw its gauges (3.6.1; an older Kharej
 // leaves them out and the card shows none)
 func init() {
+	engineTunnel.Store("")
 	wat.ScepterHostInfo = func() map[string]any {
-		var h panel.Host
-		hostRes(&h)
-		cpu, watCPU, watMem, watProcs := cpuUse()
-		// ip (4.0.1): an Iran tunnel with no peer address (reverse, auto-linked) learns which server this is from it.
-		// cpu_pct (4.6.7): real /proc/stat CPU utilization so the exit server gauge does not misread Linux loadavg as 100% CPU.
-		info := map[string]any{"load1": h.Load1, "cpus": h.CPUs, "mem_pct": h.MemPct, "disk_pct": h.DiskPct, "uptime_s": h.Uptime,
-			"ip": mgr.OwnPublicIP(), "tunnel": engineTunnel, "wat_mem_mb": watMem, "wat_procs": watProcs}
-		if cpu >= 0 {
-			info["cpu_pct"] = cpu
-			info["wat_cpu_pct"] = watCPU
-		}
-		return info
+		tun, _ := engineTunnel.Load().(string)
+		return buildScepterHostInfo(tun)
 	}
 }
 
@@ -561,9 +575,18 @@ func askKharej(k *panel.Kharej, via string) error {
 		if v, ok := m["cpu_pct"].(float64); ok {
 			cpuPct = v
 		}
+		engMode := ""
+		if d, ok := m["daemon"].(bool); ok {
+			if d {
+				engMode = "single"
+			} else {
+				engMode = "per-unit"
+			}
+		}
 		k.Res = &panel.Host{
 			Load1: f("load1"), CPUs: int(f("cpus")), MemPct: f("mem_pct"), DiskPct: f("disk_pct"), Uptime: int64(f("uptime_s")),
 			CPUPct: cpuPct, WatCPUPct: f("wat_cpu_pct"), WatMemMB: f("wat_mem_mb"), WatProcs: int(f("wat_procs")),
+			EngineMode: engMode,
 		}
 		if ip, _ := m["ip"].(string); ip != "" && mgr.PairHost(via) == "" {
 			learnMu.Lock()

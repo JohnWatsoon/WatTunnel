@@ -2,7 +2,7 @@
 # Reproducible WatTunnel build: static linux/amd64 and linux/arm64 binaries in dist/ with a .sha256 next to each.
 # `windows` builds wattun-windows-amd64.exe (no ICMP) on request only: releases are Linux-only since 4.5.1.
 # Also builds the wprobe path prober as wattun-wprobe-linux-{amd64,arm64} (and -windows-amd64.exe with `windows`).
-# install.sh and wattun-manager ship in dist/ too, so the signed SHA256SUMS covers the scripts that run as root.
+# install.sh ships in dist/ too, so the signed SHA256SUMS covers the installer that runs as root.
 # Usage: build.sh [amd64|arm64|windows ...]   (default: amd64 arm64)
 # Go: `go` on PATH (or $GO).
 # Prints one line per binary and "BUILD_OK <version>" at the end, or "BUILD_FAIL <step>".
@@ -59,10 +59,8 @@ for a in $ARCHES; do
   printf '%s  %s\n' "$sum" "${out##*/}" > "$out.sha256"
   echo "wprobe $VER $os/$arch $sum"
 done
-# The manager and the installer are release assets too: install.sh only installs a manager whose hash is in the signed
-# list, and wattun-manager verifies the installer the same way, so keep both in dist/ before the checksums are made.
-# The manager copy is unconditional: a release without it would install an installer that refuses to finish.
-cp wattun-manager dist/wattun-manager
+# The installer is a release asset too: wattun update fetches install.sh from the release and verifies it
+# against the signed SHA256SUMS, so keep it in dist/ before the checksums are made.
 cp install.sh dist/install.sh
 # The release's signed checksum list: install.sh verifies the RSA signature against the public key baked into it,
 # so a download that went through WAT_PROXY (or any tampered copy) cannot pair a swapped binary with its own

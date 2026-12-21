@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"math"
@@ -331,8 +332,19 @@ func (w *cfgWatcher) start(initial *fileConfig) {
 }
 
 func (w *cfgWatcher) run() {
-	for range time.Tick(w.interval) {
-		w.check()
+	w.runCtx(context.Background())
+}
+
+func (w *cfgWatcher) runCtx(ctx context.Context) {
+	tk := time.NewTicker(w.interval)
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+			w.check()
+		}
 	}
 }
 

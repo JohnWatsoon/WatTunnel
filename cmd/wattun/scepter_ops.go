@@ -51,6 +51,7 @@ import (
 	"time"
 
 	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/mgr"
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
@@ -167,7 +168,20 @@ func newFileScepterOps(conf, self string, known func(string) bool, logf func(str
 	o := &fileScepterOps{
 		conf: conf, self: self, maxTunnels: scepterMaxTunnels, known: known, fwOpen: mgr.FWOpenQuiet, logf: logf,
 		unit: func(name, action string) error {
-			u := "wattun@" + name
+			if sup := activeSupervisor(); sup != nil {
+				switch action {
+				case "start":
+					return sup.Enable(name, true)
+				case "stop":
+					return sup.Stop(name)
+				case "restart":
+					return sup.Restart(name)
+				case "disable":
+					return sup.Disable(name, false)
+				}
+				return fmt.Errorf("scepter ops: unknown unit action %q", action)
+			}
+			u := unitPrefix() + "@" + name
 			switch action {
 			case "start": // enable --now: covers a disabled unit too, idempotent when already up
 				return runSystemctl("enable", "--now", u)
@@ -181,7 +195,11 @@ func newFileScepterOps(conf, self string, known func(string) bool, logf func(str
 			return fmt.Errorf("scepter ops: unknown unit action %q", action)
 		},
 		active: func(name string) bool {
-			return exec.Command("systemctl", "is-active", "--quiet", "wattun@"+name).Run() == nil
+			if sup := activeSupervisor(); sup != nil {
+				st, ok := sup.Tunnels()[name]
+				return ok && st.State == "active"
+			}
+			return exec.Command("systemctl", "is-active", "--quiet", unitPrefix()+"@"+name).Run() == nil
 		},
 	}
 	o.sweepOrphanProbes()  // an engine restart forgets its timers: probes from the previous life must not linger
@@ -213,7 +231,7 @@ func (o *fileScepterOps) writeAtomic(path, content string) error {
 	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
 		return err
 	}
-	unlock, err := mgr.WriteLock() // plan D3: the console and the web panel write these files too
+	unlock, err := sysutil.WriteLock("") // plan D3: the console and the web panel write these files too
 	if err != nil {
 		os.Remove(tmp)
 		return err
@@ -809,9 +827,7 @@ func (o *fileScepterOps) checkBindCollisions(name string, binds map[int]string) 
 // parseConfig with a nil known-set: these files were accepted by their own units at start.
 func (o *fileScepterOps) portUsers(exclude string) map[int]string {
 	out := map[int]string{}
-	if m := int(metricsPort.Load()); m > 0 {
-		out[m] = "this unit's metrics"
-	}
+	addActiveMetricsPorts(out)
 	files, _ := filepath.Glob(filepath.Join(o.conf, "*.yml"))
 	for _, f := range files {
 		n := strings.TrimSuffix(filepath.Base(f), ".yml")
@@ -2804,15 +2820,17 @@ vgY6Qw/EWglth/K24PEC8AiuJYIRRkn/Kq+SBIRu8qVrAgMBAAE=
 // scepterUpdateJob is the staged job's parameter file (conf/.update/job.json): everything -update-job needs
 // to run without asking the (possibly dying) engine anything. Paths are absolute; watch/stable are seconds.
 type scepterUpdateJob struct {
-	Bin     string   `json:"bin"`      // the running binary (the swap target; wattun.prev sits next to it)
-	New     string   `json:"new"`      // the staged, verified release binary
-	Status  string   `json:"status"`   // the .update.status mailbox path
-	From    string   `json:"from"`     // engine version at accept time
-	To      string   `json:"to"`       // the staged binary's reported version
-	Run     string   `json:"run"`      // the update.run command id (evidence in the status file)
-	Units   []string `json:"units"`    // the units that were active pre-update (all restarted, self included)
-	WatchS  int      `json:"watch_s"`  // liveness watch window
-	StableS int      `json:"stable_s"` // stable-active requirement inside the window
+	Bin        string   `json:"bin"`                   // the running binary (the swap target; wattun.prev sits next to it)
+	New        string   `json:"new"`                   // the staged, verified release binary
+	Status     string   `json:"status"`                // the .update.status mailbox path
+	From       string   `json:"from"`                  // engine version at accept time
+	To         string   `json:"to"`                    // the staged binary's reported version
+	Run        string   `json:"run"`                   // the update.run command id (evidence in the status file)
+	Units      []string `json:"units"`                 // the units that were active pre-update (all restarted, self included)
+	Daemon     bool     `json:"daemon,omitempty"`      // 4.7.0: single-daemon mode (restart DaemonUnit instead of wattun@*)
+	DaemonUnit string   `json:"daemon_unit,omitempty"` // systemd unit for daemon mode (default wattund.service)
+	WatchS     int      `json:"watch_s"`               // liveness watch window
+	StableS    int      `json:"stable_s"`              // stable-active requirement inside the window
 }
 
 // writeUpdateStatus records one mailbox transition (atomic tmp+rename, 0600 — the manager-file discipline).
@@ -2850,7 +2868,7 @@ func readUpdateStatus(conf string) (*wat.ScepterUpdateStatus, error) {
 func (o *fileScepterOps) UpdateStatus() (map[string]any, int) {
 	p := map[string]any{
 		"ver": wat.Version, "goos": runtime.GOOS, "arch": runtime.GOARCH,
-		"systemd": systemdAvailable(), "conf": o.conf,
+		"systemd": systemdAvailable(), "conf": o.conf, "daemon": activeSupervisor() != nil,
 	}
 	if bin, err := o.selfBinPath(); err == nil {
 		p["bin"] = bin
@@ -3072,15 +3090,21 @@ func (o *fileScepterOps) updateWorker(run, bin, toN string) {
 	}
 	// the units to restart are the ones that were ACTIVE pre-update (self included — that is the point);
 	// inactive units are simply started by their owner when needed, on whatever binary is then installed.
+	isDaemon := activeSupervisor() != nil
+	daemonUnit := unitPrefix() + "d.service"
 	var units []string
-	for _, f := range mustGlobYMLs(o.conf) {
-		name := strings.TrimSuffix(filepath.Base(f), ".yml")
-		if o.active(name) {
-			units = append(units, name)
+	if isDaemon {
+		units = []string{daemonUnit}
+	} else {
+		for _, f := range mustGlobYMLs(o.conf) {
+			name := strings.TrimSuffix(filepath.Base(f), ".yml")
+			if o.active(name) {
+				units = append(units, name)
+			}
 		}
 	}
 	job := scepterUpdateJob{Bin: bin, New: newBin, Status: filepath.Join(o.conf, wat.ScepterUpdateStatusFile),
-		From: wat.Version, To: got, Run: run, Units: units,
+		From: wat.Version, To: got, Run: run, Units: units, Daemon: isDaemon, DaemonUnit: daemonUnit,
 		WatchS: int(scepterUpdateWatch / time.Second), StableS: int(scepterUpdateStable / time.Second)}
 	jb, err := json.Marshal(job)
 	if err == nil {
@@ -3307,12 +3331,24 @@ func runUpdateJobMain(stage string) int {
 		log.Printf("update job: bad job file: %v", err)
 		return 1
 	}
+	unitName := func(u string) string {
+		if job.Daemon {
+			if u != "" {
+				return u
+			}
+			if job.DaemonUnit != "" {
+				return job.DaemonUnit
+			}
+			return unitPrefix() + "d.service"
+		}
+		return unitPrefix() + "@" + u
+	}
 	e := scepterUpdateEnv{
 		Job:     job,
 		Prev:    job.Bin + ".prev",
-		restart: func(u string) error { return runSystemctl("restart", "wattun@"+u) },
+		restart: func(u string) error { return runSystemctl("restart", unitName(u)) },
 		isActive: func(u string) bool {
-			return exec.Command("systemctl", "is-active", "--quiet", "wattun@"+u).Run() == nil
+			return exec.Command("systemctl", "is-active", "--quiet", unitName(u)).Run() == nil
 		},
 		logf: log.Printf,
 		nowf: time.Now,
@@ -3442,6 +3478,42 @@ func atomicWriteFile(path string, b []byte, mode os.FileMode) error {
 }
 
 // ---- phase D: ops reads (doctor.fetch / backup.export / audit.tail) ----
+
+// DaemonMode (daemon.mode, CapFull, 4.7.0) switches this server between single-daemon (wattund.service)
+// and per-unit (wattun@*.service) modes via a transient systemd-run job so the Scepter reply flushes cleanly
+// before units swap and the switch runs outside ProtectSystem=strict with automatic rollback on failure.
+func (o *fileScepterOps) DaemonMode(mode string) (map[string]any, int) {
+	if runtime.GOOS != "linux" {
+		return map[string]any{"why": "daemon.mode needs a linux host with systemd"}, wat.CodeBadRequest
+	}
+	if !systemdAvailable() {
+		return map[string]any{"why": "systemd (systemd-run) not available"}, wat.CodeBadRequest
+	}
+	wantDaemon := mode == "single"
+	curDaemon := activeSupervisor() != nil
+	if wantDaemon == curDaemon {
+		return map[string]any{"mode": mode, "already": true}, wat.CodeOK
+	}
+	bin, err := o.selfBinPath()
+	if err != nil {
+		return map[string]any{"detail": err.Error()}, wat.CodeInternal
+	}
+	sub := "disable"
+	if wantDaemon {
+		sub = "enable"
+	}
+	go func() {
+		time.Sleep(o.updGraceOr(scepterUpdateGrace))
+		unit := fmt.Sprintf("wattun-dmode-%d", o.now().Unix())
+		args := []string{"--collect", "--unit=" + unit, "--description=wattun daemon mode switch",
+			"--setenv=WAT_CONF=" + o.conf, "--setenv=WAT_BIN=" + bin,
+			bin, "daemon", sub}
+		if out, err := exec.Command("systemd-run", args...).CombinedOutput(); err != nil {
+			o.logf("scepter ops: daemon.mode %s failed: %v: %s", mode, err, strings.TrimSpace(string(out)))
+		}
+	}()
+	return map[string]any{"mode": mode, "accepted": true, "grace_s": int(scepterUpdateGrace / time.Second)}, wat.CodeOK
+}
 
 // Doctor is the ops-side doctor.fetch fragment, merged into the state document (the state owns the core:
 // ver, pair, tunnels, recent). latchNow is the live monitor (nil = pairing without -latch-port), exactly

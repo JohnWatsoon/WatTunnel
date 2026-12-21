@@ -41,6 +41,7 @@ const (
 // govState is the per-session governor state inside cc (guarded by the session's cc lock discipline: all
 // fields are touched only from cc.sample / cc.tick, which run under the session lock).
 type govState struct {
+	mode       int           // 0 = process global governorOn, >0 = forced on, <0 = forced off (4.7.0)
 	base       time.Duration // stable baseline RTT
 	stableAt   time.Time     // window start
 	winMin     time.Duration // this window's minimum RTT sample
@@ -58,9 +59,16 @@ type govRate struct {
 	r  float64
 }
 
+func (g *govState) enabled() bool {
+	if g.mode != 0 {
+		return g.mode > 0
+	}
+	return governorOn.Load()
+}
+
 // govSample is called from cc.sample (every RTT sample, session lock held).
 func (g *govState) govSample(rtt time.Duration, rate float64, now time.Time) {
-	if !governorOn.Load() || rtt <= 0 {
+	if !g.enabled() || rtt <= 0 {
 		return
 	}
 	if g.winMin == 0 || rtt < g.winMin {

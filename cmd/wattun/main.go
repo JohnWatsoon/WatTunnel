@@ -36,6 +36,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
@@ -98,161 +99,215 @@ var httpCarrier = nameSet([]string{"ws", "wss", "h2", "h2c", "grpc"})
 // that only answers). The raw set is exactly rawIPCarrier.
 var carrierNoListen = rawIPCarrier
 
+type tunnelExitError struct {
+	code int
+	msg  string
+}
+
+func (e tunnelExitError) Error() string { return e.msg }
+
 func main() {
 	runManager()
+	for _, a := range os.Args[1:] {
+		if a == "-version" || a == "--version" {
+			fmt.Println("wattun " + wat.Version)
+			return
+		}
+		if a == "-daemon" || a == "--daemon" {
+			if err := runDaemon(os.Args[1:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := runTunnel(ctx, os.Args[1:], tunnelRunOpts{}); err != nil {
+		var te tunnelExitError
+		if errors.As(err, &te) {
+			if te.msg != "" {
+				fmt.Fprintln(os.Stderr, te.msg)
+			}
+			os.Exit(te.code)
+		}
+		log.Fatal(err)
+	}
+}
+
+func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
+	logf := opts.logf
+	if logf == nil {
+		logf = log.Printf
+	}
+	fs := flag.NewFlagSet("wattun", flag.ContinueOnError)
 	// GOGC 200 (2.4.0-2.4.5) saved little CPU but let a busy CDN tunnel's heap reach ~1.75x its live size: Iran sat at
 	// 1 GB Sys for ~400 MB live, with GC at under 0.1 % CPU (field 2026-10-12). The Go default (100) is used again;
 	// GOGC / GOMEMLIMIT still override it.
-	mode := flag.String("mode", "", "client|server")
-	key := flag.String("key", "", "pre-shared key")
-	keyFile := flag.String("key-file", "", "read the key from a file")
-	peer := flag.String("peer", "", "client: server IP; the pool carriers (tcp|tls|ws|wss|h2|h2c|grpc) take host:port and may list several, comma separated, which the pool connections spread over (client only, 2.2.0); the F19 shaped carriers take the same host:port form, with a bare host using the carrier's conventional port")
-	maps := flag.String("map", "", "client: listenPort:serverPort[,...]")
-	udpMaps := flag.String("udp", "", "client: UDP forwarding, PORT or listenPort:serverPort[@bind][,...] (both ends need wattun >= 1.2.0)")
-	udpIdle := flag.Duration("udp-idle", 180*time.Second, "UDP flows with no traffic for this long are closed (180s covers WireGuard's 120s rekey window without keepalive)")
-	bind := flag.String("bind", "0.0.0.0", "client: listen address")
-	offset := flag.Int("port-offset", 0, "client: add this to every listen port (second slot)")
-	lanes := flag.Int("lanes", 4, "client: ICMP identifiers to stripe over")
-	keepSlow := flag.String("keep-slow", "", "pool carriers: on = never close a pool connection for delivering below its share, off = always run that check, empty = the default (on for reverse and direct tcp|tls, off for ws|wss|h2|h2c|grpc through a CDN); on suits a direct HTTP carrier on a route that cuts flows, where the check can retire the connection that was about to recover (3.0.0)")
-	batch := flag.String("batch", "", "icmp|udp: recvmmsg/sendmmsg batching, on|off (empty = the carrier default: on for icmp, off for udp); the same switch as WAT_BATCH, which this flag overrides (3.0.0)")
-	maxMB := flag.Float64("max-mbps", 0, "pace ceiling, MB/s per direction, per session (0 = the carrier default: 16 for a lone icmp carrier, 1250 (10 Gbit, i.e. no practical cap) otherwise; in a bond only the icmp path is held to 16 (3.2.0, before: the whole bond); 2.4.18, before: 200; 2.3.0, before: 16 for all)")
-	slackMs := flag.Int("slack-ms", 8, "tolerated RTT growth before slowing down, ms")
-	metrics := flag.String("metrics", "", "serve JSON stats on this address (e.g. 127.0.0.1:19700)")
-	allowLo := flag.Int("allow-min", 1, "server: lowest target port a client may ask for")
-	allowHi := flag.Int("allow-max", 65535, "server: highest target port")
-	allowList := flag.String("allow-ports", "", "server: comma list of target ports clients may reach (overrides allow-min/max)")
-	allowFile := flag.String("allow-file", "", "server: file with the allowed target ports (comma/space/newline separated), re-read when it changes; overrides -allow-ports")
-	allowClients := flag.String("allow-clients", "", "server: comma/space separated IPv4/IPv6 addresses or CIDR prefixes that may open a session; every other source is dropped before admission (empty = every source). Direct carriers only: behind a CDN the source is the proxy, and -reverse is not filtered (3.3.0)")
-	allowClientsFile := flag.String("allow-clients-file", "", "server: file with the -allow-clients list (comma/space/newline separated), read at startup; replaces -allow-clients (3.3.0)")
-	debug := flag.Bool("debug", false, "log every stream open/close")
-	version := flag.Bool("version", false, "print the version and exit")
-	fecMode := flag.String("fec", "off", "off|auto: adaptive XOR parity after bursts of small packets, sent only while the measured loss is above -fec-on-loss (cuts tail latency on lossy links; both ends need 1.7.0 and -fec auto; loss gate since 3.3.0)")
-	fecOnLoss := flag.Float64("fec-on-loss", 2, "fec auto: start sending parity once the sender's measured loss is above this percent (0.01 = 1 %, at most 50; must be above -fec-off-loss; 3.3.0)")
-	fecOffLoss := flag.Float64("fec-off-loss", 0.5, "fec auto: stop sending parity once the measured loss falls below this percent (0 = once open it never closes; below -fec-on-loss; 3.3.0)")
-	repair := flag.Bool("repair", false, "sliding-window coded repair: a repair symbol every few data packets so the receiver rebuilds lost packets locally instead of waiting for the sender's loss timer and a retransmit round trip (cuts the loss-tail latency of a lossy downlink; both ends need 3.4.3 with -repair; off by default)")
-	fastRtx := flag.Bool("fast-rtx", false, "fast retransmit: a packet that 3 consecutive peer ACKs have skipped (a larger packet number acked while it is not) is resent at once instead of waiting out the loss timer (experimental loss-tail latency tool, 3.4.3; sender-local, an older peer needs nothing; inactive on reliable/direct carriers; off by default)")
-	burstCap := flag.Int("burst-cap", 0, "pacer: cap the token bucket in KB (0 = the dynamic default, rate*50ms + 64 KB). The bucket ceiling is how much a late pump tick can dump onto the link in one wakeup - the queueing an interactive echo meets behind a bulk sender (measured ~94 KB per late tick, 3.4.3); a cap below one packet is raised to one packet, so steady bulk keeps its rate. Sender-local, an older peer needs nothing; off by default")
-	rateTune := flag.Bool("rate-tune", false, "pacer: retune the delay AIMD for throughput - the rate cut becomes gentler (x0.97 instead of x0.93) and fires only while the tick-avg RTT is still growing, so a standing queue at a stable size stops triggering cuts and bulk settles near link rate instead of sawing (measured 19-44 cuts per 16-32 MB, 5.3-7.3 of a ~9.4-9.7 MB/s ceiling, 3.4.3). The trade is a standing queue (higher srtt). Still delay-based only - loss never cuts. Sender-local, an older peer needs nothing; off by default")
-	shapeData := flag.Float64("shape-data", 0, "pad packets that carry stream data to randomized realistic sizes, spending at most this percent of the stream bytes sent (0 = off, at most 25; 3.3.0)")
-	noiseMode := flag.String("noise", "off", "idle traffic, off|low|med|custom: while the session has no user data for ~2 keepalives, send non-ack-eliciting filler packets at the matching byte budget (low 128 B/s, med 1024 B/s; custom uses -noise-bps; 3.3.0)")
-	noiseBps := flag.Int("noise-bps", 0, "noise, with -noise custom: filler byte budget in bytes/second (64..1000000; 3.3.0)")
-	noiseWindow := flag.String("noise-window", "", `noise: local-clock window "HH:MM-HH:MM" (e.g. 02:00-06:00) during which filler may be sent; empty = all day (3.3.0)`)
-	hedge := flag.Bool("hedge", false, "send small young packets twice (extra packets, helps lossy tails)")
-	lossCeil := flag.Bool("loss-ceiling", false, "pacer: also cut the rate when loss jumps far above its learned baseline (opt-in; default: delay only)")
-	governor := flag.Bool("governor", false, "pacer, ICMP paths: learn the path's volume ceiling from the reroute signature (a sudden base-RTT jump after sustained bulk) and hold the rate under it (opt-in; replaces hand-tuned max-mbps on routes where ICMP above ~30 MB/s total triggers a reroute inside Iran; 2.9.0)")
-	tlsSmallCH := flag.Bool("tls-small-ch", false, "client, tls|wss|h2|grpc: keep the ClientHello small (skip the post-quantum hybrid key share; ~250 B instead of ~1.5 KB). Some DPIs drop large hellos outright (measured 2026-10-22 on a live Iranian path)")
-	hdrMask := flag.Bool("hdr-mask", true, "mask the session id and packet number at the start of every packet, so no byte of a packet is constant or counts up (3.0.0; false sends the plain header)")
-	legacyMaskFlip := flag.Bool("legacy-mask-flip", false, "client: restore the pre-3.0 masked/plain guessing - flip the header form after 3 s of silence (and again on a mid-session reset) so an old peer that only speaks plain can be joined. 3.3.8: default OFF; the automatic flip was a cleartext downgrade (a filter only had to drop packets for ~3 s at flow start), so joining a peer older than 3.0.0 is an explicit opt-in now")
-	tcpMimic := flag.Bool("tcp-mimic", true, "tcp carrier: open every connection with a TLS ClientHello-shaped hello (SNI -fake-sni, default www.cloudflare.com) that carries the authentication, and mask the 2-byte frame lengths, so the stream starts like TLS and has no plain structure (3.0.0; both ends; an older peer is detected and answered with the plain 8-byte pool id after a few seconds; false sends the plain id)")
-	udpDNS := flag.Bool("udp-dns", false, "udp carrier: start every datagram with a DNS message header and question, so a filter that lets only DNS-looking UDP through (measured: UDP to port 53 passes, everything else is cut after 3 datagrams) passes the tunnel; use with port 53 on the server. Both ends must set it; an older peer cannot read it (3.0.0)")
-	udpHop := flag.Int("udp-hop", 0, "udp carrier, client only (Wraith, 3.3.9): send from a new UDP source port every N to 1.5N packets (0 = off; 12 suits a path that cuts each flow after ~30 packets). Any udp server connects (it follows the newest source port); a 3.3.9 server also detects the hopping and paces the downlink for it")
-	ptcpHop := flag.Int("ptcp-hop", 12, "ptcp carrier, client only (Phantom, 3.4.3): open a new fake-TCP flow (fresh source port, SYN, ClientHello) every N to 1.5N packets (the 2026-11-14 field run measured a ~30-packet cut per 5-tuple; 12 keeps a margin)")
-	sprayHop := flag.Int("spray-hop", 16, "spray carrier, client only (3.4.3): rotate the UDP 5-tuple (fresh source AND destination port) every N to 1.5N packets; 16 keeps every tuple under the ~30-packet cut measured in the field (2026-11-20: no tuple over 20 packets at 98.7% delivery)")
-	udpDNSEdns := flag.Bool("udp-dns-edns", false, "udp carrier with udp-dns: make the frames structurally complete DNS (3.3.8; both ends) - queries add an EDNS0 OPT record (ARCOUNT=1, size 1232) and the server replies as real answers that echo the query's id and question and carry the tunnel packet as TXT RDATA, instead of ANCOUNT=0 ciphertext after the question. A legacy query still gets the legacy reply, so the server can enable this while clients upgrade; a legacy server cannot parse the OPT")
-	probeGuard := flag.Bool("probe-guard", false, "ws|wss|h2|h2c|grpc carriers: the server answers a tunnel request only when it carries the key-derived X-Request-Id token, so an active prober gets the decoy/nginx pages instead of a real 101/200 (3.3.8; both ends; default off keeps older peers interoperable)")
-	shape := flag.Bool("shape", true, "randomize idle traffic: pad small packets (acks, keepalives, key exchange) to random sizes and jitter the keepalive interval around -ping-every (3.0.0; wire-compatible with older peers)")
-	pingEvery := flag.Int("ping-every", 2, "idle keepalive interval, seconds (raise on paths whose filter rate-limits steady periodic packets into a penalty box: live 2026-10-22 saw 30 echo req/min collapse to 95% loss until a ~5 min cooldown; both ends use their own value)")
-	dnsUpstream := flag.String("dns-relay-upstream", "8.8.8.8:53", "The exit server recursive resolver used by the internal DNS relay (port 53, -ech ladder); empty = 8.8.8.8:53")
-	icmpType := flag.String("icmp-type", "echo", "icmp carrier: echo|timestamp - the ICMP request type the client sends (the server answers with the matching reply: 8/0, 13/14); both ends must use the same. info|mask are accepted, but the Linux kernel does not answer them")
-	carrier := flag.String("carrier", "icmp", "icmp|udp|tcp|tls|ws|wss|h2|h2c|grpc|gre|ipip|sit|6to4|xfrm-ipsec|etherip|l2tpv3|fou-gre|gue-ipip|vxlan|geneve|dnscrypt-udp|ntp-direct|openvpn-dco|srtp-direct (gre/ipip: IP protocol 47/4 on a raw socket, root and Linux, -peer is a bare IP like icmp, 3.2.0 on both ends; sit/6to4/xfrm-ipsec/etherip/l2tpv3: F19 raw-tier shaped carriers, IP protocol 41/41/50/97/115 on a raw socket, root and Linux, bare-IP -peer, 3.3.0 on both ends; fou-gre/gue-ipip/vxlan/geneve/dnscrypt-udp/ntp-direct/openvpn-dco/srtp-direct: F19 UDP-shaped carriers, the udp carrier with a fixed per-protocol header and conventional port (5555/6080/4789/6081/443/123/1194/5004, an explicit port wins), client dials -peer host:port, server listens on -listen, 3.3.0 on both ends; F19 shapes are wattun-internal: both ends must use the same name, they do not talk to the real protocol; all but icmp/gre/ipip and the F19 raw shapes: client dials -peer host:port, server listens on -listen; h2 through Cloudflare: not supported, use grpc or wss); join several with '+' (icmp+udp+tcp) to bond them into ONE session that survives any one being blocked; then -peer / -listen are the defaults and -peer-NAME / -listen-NAME (e.g. -peer-udp, -listen-tcp, also keys in the config file) override them per carrier; fortress = alias the manager writes for blackout mode (icmp+tcp+tls+wss+udp on ports 80/443/8443/53)")
-	udpListen := flag.String("listen", ":4443", "server, udp carrier: address to listen on (the F19 UDP-shaped carriers listen on their conventional port when this is not set)")
-	conns := flag.Int("conns", 0, "client, tcp/tls carrier: connections in the pool (0 = auto-tuned from host hardware: 8 on lean VPS, 16 on 2-CPU/2GB+, 24-32 on 4+ cores)")
-	poolRotate := flag.String("pool-rotate", "0", "client, pool carriers (tcp|tls|ws|wss|h2|grpc): recycle each healthy pool connection after this long, so no flow shows a months-stable lifetime; accepts 30m, 4h or seconds; jittered +/-40% per connection so the redials never line up; 0 = off (2.8.0; a -reverse server dials too, so it honours it since 3.0.2)")
-	poolRotateBytes := flag.String("pool-rotate-bytes", "0", "client, pool carriers, with -pool-rotate or alone: also recycle each healthy pool connection after this many bytes handed to its socket (500MB, 4GB, 300k; 1MB = 1e6); jittered +/-25% like the time axis; whichever limit hits first recycles (2.8.1; a -reverse server honours it since 3.0.2)")
-	tcpCC := flag.String("tcp-cc", wat.PoolTCPCC, "tcp|tls|ws|wss|h2|h2c|grpc: TCP congestion control set on every pool socket, Linux (bbr ignores random loss, the kernel default cubic halves the window on it; 'system' keeps the kernel default; 2.4.18, before: system)")
-	nSess := flag.Int("sessions", 0, "client: independent sessions to the server (0 = auto-tuned from host CPU, 1-16), each with its own -conns pool, pacer and session id; new TCP streams go to the least loaded live one, UDP flows stick to one, /speedtest uses all; udp|tcp|tls|ws|wss|h2|h2c|grpc only (not icmp, bonded carriers or -reverse); each counts against the server's -max-sessions limit (client only, 2.3.0; server unchanged)")
-	maxSess := flag.Int("max-sessions", 128, "server: sessions admitted at once, 1-4096; every client -sessions slot counts one, and a handover runs two clients (3.3.5, before: fixed 32)")
-	maxConns := flag.Int("max-conns", maxPublicConns, "public TCP listeners: connections held at once in total, 1-1000000; one source IP holds at most 1024 or this, whichever is lower (3.3.5, before: fixed 4096)")
-	tlsCert := flag.String("tls-cert", "", "server, tls carrier: certificate file (empty = self-signed in memory)")
-	tlsKey := flag.String("tls-key", "", "server, tls carrier: private key file")
-	sni := flag.String("sni", "", "client, tls carrier: server name sent in the ClientHello")
-	tlsPin := flag.String("tls-pin", "", "client, tls carrier: hex sha256 of the server certificate to require")
-	mtu := flag.Int("mtu", 0, "datagram size cap incl. header/tag, 256-1400 (tcp|tls|ws|wss|h2|h2c|grpc: up to 16384) (0 = the carrier default: 640 icmp, 1400 udp, 4096 tcp-based)")
-	memBudget := flag.Int("mem-budget", 0, "MB of stream buffers (send data and grown receive windows) the whole process may hold before every stream shrinks to small buffers (0 = an eighth of the RAM, divided by the number of *.yml configs in the -config directory since 3.3.6, at least 64 MB) (3.2.0: one fast client took a server to 2 GB)")
-	winMax := flag.Int("win-max", 0, "both ends: cap the per-stream receive window in MB, clamped to 4-64 (0 = auto-tuned from host RAM: 4 on lean VPS, 16 on 2-4GB, 32-64 on high-perf VPS) (3.0.3). Windows are receiver-driven, so this bounds what the PEER's sender buffers per stream. Set it explicitly to override auto-tuning")
-	path := flag.String("path", "/wat", "client/server, ws|wss|h2|h2c|grpc carrier: URL path (grpc: service name, requests go to <path>/Tun)")
-	decoy := flag.String("decoy", "", "listening side, ws|wss|h2|h2c|grpc carrier: reverse-proxy every request that is not a tunnel request to this http(s) URL instead of the built-in nginx pages (3.3.6; empty = off)")
-	tlsFP := flag.String("fp", "go", "client (also a -reverse server), tls|wss|h2|grpc carriers: TLS ClientHello fingerprint go|chrome|firefox|safari|edge|random; go is the standard library's (client only, 2.2.0; server unchanged)")
-	echMode := flag.String("ech", "off", "client, tls|wss|h2|grpc carriers: Encrypted Client Hello: off|auto|ladder|<base64 ECHConfigList>; auto reads the HTTPS DNS record of the SNI/host name over DNS-over-HTTPS (1.1.1.1, 1.0.0.1, 8.8.8.8, 9.9.9.9 raced in parallel; the last good config is kept if they all fail); ladder = auto plus a second rung for hijacked networks (2.9.0): when every direct DoH server fails, the query goes through the tunnel's built-in DNS relay (server target port 53, the speed-test pattern), so a wss+ECH tunnel bootstraps on an ICMP-only route; both ends need 2.9.0 (old server: the relay port is just a failed local dial, the ladder falls back to no ECH)")
-	echCache := flag.String("ech-cache", "", "client, with -ech auto: file keeping the last good ECH config across restarts, used at once on start while DoH refreshes in the background (2.2.3; empty = off)")
-	tlsFrag := flag.Int("tls-frag", 0, "client, tls|wss|h2|grpc carriers: split the TLS ClientHello into N-byte TCP segments, 0 = off, -1 = mid-SNI split (client only, 2.2.0; server unchanged)")
-	fakeSNI := flag.String("fake-sni", "", "dialer (client, or server when -reverse), tcp|tls|wss|h2|grpc carriers: track every outgoing TCP handshake on the wire and inject a fake TLS ClientHello carrying this allowlisted SNI right after it, so the DPI classifies the flow as TLS to an allowed site; the peer never sees the fake (raw socket, Linux, like the ICMP carrier; 2.6.0; server when -reverse 2.10.12)")
-	fakeMode := flag.String("fake-mode", "seq", "client, with -fake-sni: seq = wrong sequence number, the server drops the fake as an old duplicate (default); ttl = small TTL, the fake dies at the censor's hop (needs -fake-ttl N or 0 = calibrate it from the server's replies); sum = valid window, bad TCP checksum, the server's kernel drops the fake (fails behind NATs that validate checksums); seqsum = both markers per connection, ~1 ms apart (experimental, 2.8.0); rst = in-window RST with a damaged TCP checksum: stateful middleboxes clear the flow, the server kernel drops the packet before reading the flags (2.9.0); split = the fake hello cut across -fake-split segments so no single packet carries the SNI (2.10.5); hlen0 = F&F-style empty TLS record (length 0) that makes a stateful parser latch and stop reading the flow (2.10.5); fakeip = a checksum-valid SYN + hello to -fake-ip (a whitelisted CDN edge) so destination-IP allowlists classify the flow as CDN traffic (2.10.5); synrst = in-window SYN|RST with a damaged checksum, clears flow tables harder than rst (2.10.5); paws = in-window fake hello with a valid checksum and a TCP timestamp 2^30 behind the real one: the server kernel drops it (RFC 7323 PAWS) while DPIs that verify checksums and windows accept it; needs timestamps on the connection, otherwise it sends the seq marker (3.0.2); all = seq + sum + hlen0 markers ~1 ms apart (2.10.5); ff = the Irancell F&F record plan for the fake hello (a zero-length record + 104-byte record + 1-byte records, cut across -fake-split (default 11) segments), the shape the owner's channel reports working at full speed (2.10.6); auto = run a one-time startup probe (2.9.0): two throwaway markers next to a throwaway connection tell which marker class the filter tolerates, and the mode is picked from that (logs the verdict; also in /stats as filter_profile)")
-	fakeIP := flag.String("fake-ip", "", "client, -fake-mode fakeip: IPv4 or IPv6 address the fake SYN+hello is addressed to, so a destination-IP allowlist files the flow as CDN traffic; must match -peer's family, else the default for that family is used instead (empty = 104.16.0.1 for an IPv4 peer, 2606:4700::6810:1 for an IPv6 one, both Cloudflare edges; IPv6 support since 2.10.9)")
-	fakeSplit := flag.Int("fake-split", 0, "client, -fake-mode split: how many TCP segments the fake ClientHello is cut into (0 = 3, or 2..16)")
-	fakeTTL := flag.Int("fake-ttl", 0, "client, with -fake-sni -fake-mode ttl: hop count of the fake packet, 1 more than the distance to the censor's DPI box, 1 less than the distance to the server; 0 = calibrate from the server's replies (unused by the seq, sum and seqsum modes)")
-	host := flag.String("host", "", "client, ws|wss|h2|h2c|grpc carrier: Host header / authority (default: -peer)")
-	plain := flag.Bool("plain", false, "grpc carrier: cleartext h2c instead of TLS (behind a proxy that terminates TLS)")
-	reverse := flag.Bool("reverse", false, "tcp|tls|ws|wss|h2|h2c|grpc carriers: the client listens on -listen and the server dials -peer; icmp carrier: the server sends the requests to -peer (the client's IP) and the client answers with replies (both ends need wattun >= 2.0.0 and -reverse); udp carrier: the client binds -listen and never sends first, the server punches datagrams to -peer (the client's address) and the client answers to the source of the latest one (3.0.0, both ends)")
-	srcIP := flag.String("src-ip", "", "client: outbound source IP address for carriers (or per-carrier -src-ip-NAME)")
-	dnsListen := flag.String("dns-listen", "", "client: local address to listen for DNS queries (e.g. 127.0.0.1:53 or 127.0.0.1:5353) and forward them via the tunnel's DNS relay (2.9.0)")
-	pathProbeMax := flag.Duration("path-probe-max", 0, "client, bonded carriers: maximum probe backoff for dead paths (default 30s; blackout mode: 6s)")
-	bondMode := flag.String("bond-mode", "balanced", "client/server, bonded carriers: balanced|active-backup|replicate|adaptive (default: balanced). adaptive (4.1.2): one active leg, a better leg takes over after -bond-switch-after and at most once per -bond-cooldown, a dead leg fails over at once; each end picks its own sending leg, an older peer reads it as balanced")
-	bondSwitchAfter := flag.Duration("bond-switch-after", 5*time.Minute, "bonded carriers, -bond-mode adaptive: how long a leg must score at least 20% better than the active leg, without a break, before it takes over")
-	bondCooldown := flag.Duration("bond-cooldown", 30*time.Minute, "bonded carriers, -bond-mode adaptive: least time between two quality switches (a failover of a dead leg ignores it)")
-	mtuAdapt := flag.Bool("mtu-adapt", false, "bonded carriers, both ends independently: sender-side adaptive payload clamp for paths whose large packets are dropped while small ones pass (the measured ICMP-clamp signature: after 8 consecutive losses of >512 B packets a path's datagrams are capped at 640 B for 30 s, then retried at full size and re-clamped if the pattern persists); no wire signal, single-ended, safe with mixed versions; default off (3.3.9)")
+	mode := fs.String("mode", "", "client|server")
+	key := fs.String("key", "", "pre-shared key")
+	keyFile := fs.String("key-file", "", "read the key from a file")
+	peer := fs.String("peer", "", "client: server IP; the pool carriers (tcp|tls|ws|wss|h2|h2c|grpc) take host:port and may list several, comma separated, which the pool connections spread over (client only, 2.2.0); the F19 shaped carriers take the same host:port form, with a bare host using the carrier's conventional port")
+	maps := fs.String("map", "", "client: listenPort:serverPort[,...]")
+	udpMaps := fs.String("udp", "", "client: UDP forwarding, PORT or listenPort:serverPort[@bind][,...] (both ends need wattun >= 1.2.0)")
+	udpIdle := fs.Duration("udp-idle", 180*time.Second, "UDP flows with no traffic for this long are closed (180s covers WireGuard's 120s rekey window without keepalive)")
+	bind := fs.String("bind", "0.0.0.0", "client: listen address")
+	offset := fs.Int("port-offset", 0, "client: add this to every listen port (second slot)")
+	lanes := fs.Int("lanes", 4, "client: ICMP identifiers to stripe over")
+	keepSlow := fs.String("keep-slow", "", "pool carriers: on = never close a pool connection for delivering below its share, off = always run that check, empty = the default (on for reverse and direct tcp|tls, off for ws|wss|h2|h2c|grpc through a CDN); on suits a direct HTTP carrier on a route that cuts flows, where the check can retire the connection that was about to recover (3.0.0)")
+	batch := fs.String("batch", "", "icmp|udp: recvmmsg/sendmmsg batching, on|off (empty = the carrier default: on for icmp, off for udp); the same switch as WAT_BATCH, which this flag overrides (3.0.0)")
+	maxMB := fs.Float64("max-mbps", 0, "pace ceiling, MB/s per direction, per session (0 = the carrier default: 16 for a lone icmp carrier, 1250 (10 Gbit, i.e. no practical cap) otherwise; in a bond only the icmp path is held to 16 (3.2.0, before: the whole bond); 2.4.18, before: 200; 2.3.0, before: 16 for all)")
+	slackMs := fs.Int("slack-ms", 8, "tolerated RTT growth before slowing down, ms")
+	metrics := fs.String("metrics", "", "serve JSON stats on this address (e.g. 127.0.0.1:19700)")
+	enablePprof := fs.Bool("pprof", false, "expose /debug/pprof/ on the loopback -metrics server (diagnostic use only)")
+	allowLo := fs.Int("allow-min", 1, "server: lowest target port a client may ask for")
+	allowHi := fs.Int("allow-max", 65535, "server: highest target port")
+	allowList := fs.String("allow-ports", "", "server: comma list of target ports clients may reach (overrides allow-min/max)")
+	allowFile := fs.String("allow-file", "", "server: file with the allowed target ports (comma/space/newline separated), re-read when it changes; overrides -allow-ports")
+	allowClients := fs.String("allow-clients", "", "server: comma/space separated IPv4/IPv6 addresses or CIDR prefixes that may open a session; every other source is dropped before admission (empty = every source). Direct carriers only: behind a CDN the source is the proxy, and -reverse is not filtered (3.3.0)")
+	allowClientsFile := fs.String("allow-clients-file", "", "server: file with the -allow-clients list (comma/space/newline separated), read at startup; replaces -allow-clients (3.3.0)")
+	debug := fs.Bool("debug", false, "log every stream open/close")
+	version := fs.Bool("version", false, "print the version and exit")
+	fecMode := fs.String("fec", "off", "off|auto: adaptive XOR parity after bursts of small packets, sent only while the measured loss is above -fec-on-loss (cuts tail latency on lossy links; both ends need 1.7.0 and -fec auto; loss gate since 3.3.0)")
+	fecOnLoss := fs.Float64("fec-on-loss", 2, "fec auto: start sending parity once the sender's measured loss is above this percent (0.01 = 1 %, at most 50; must be above -fec-off-loss; 3.3.0)")
+	fecOffLoss := fs.Float64("fec-off-loss", 0.5, "fec auto: stop sending parity once the measured loss falls below this percent (0 = once open it never closes; below -fec-on-loss; 3.3.0)")
+	repair := fs.Bool("repair", false, "sliding-window coded repair: a repair symbol every few data packets so the receiver rebuilds lost packets locally instead of waiting for the sender's loss timer and a retransmit round trip (cuts the loss-tail latency of a lossy downlink; both ends need 3.4.3 with -repair; off by default)")
+	fastRtx := fs.Bool("fast-rtx", false, "fast retransmit: a packet that 3 consecutive peer ACKs have skipped (a larger packet number acked while it is not) is resent at once instead of waiting out the loss timer (experimental loss-tail latency tool, 3.4.3; sender-local, an older peer needs nothing; inactive on reliable/direct carriers; off by default)")
+	burstCap := fs.Int("burst-cap", 0, "pacer: cap the token bucket in KB (0 = the dynamic default, rate*50ms + 64 KB). The bucket ceiling is how much a late pump tick can dump onto the link in one wakeup - the queueing an interactive echo meets behind a bulk sender (measured ~94 KB per late tick, 3.4.3); a cap below one packet is raised to one packet, so steady bulk keeps its rate. Sender-local, an older peer needs nothing; off by default")
+	rateTune := fs.Bool("rate-tune", false, "pacer: retune the delay AIMD for throughput - the rate cut becomes gentler (x0.97 instead of x0.93) and fires only while the tick-avg RTT is still growing, so a standing queue at a stable size stops triggering cuts and bulk settles near link rate instead of sawing (measured 19-44 cuts per 16-32 MB, 5.3-7.3 of a ~9.4-9.7 MB/s ceiling, 3.4.3). The trade is a standing queue (higher srtt). Still delay-based only - loss never cuts. Sender-local, an older peer needs nothing; off by default")
+	shapeData := fs.Float64("shape-data", 0, "pad packets that carry stream data to randomized realistic sizes, spending at most this percent of the stream bytes sent (0 = off, at most 25; 3.3.0)")
+	noiseMode := fs.String("noise", "off", "idle traffic, off|low|med|custom: while the session has no user data for ~2 keepalives, send non-ack-eliciting filler packets at the matching byte budget (low 128 B/s, med 1024 B/s; custom uses -noise-bps; 3.3.0)")
+	noiseBps := fs.Int("noise-bps", 0, "noise, with -noise custom: filler byte budget in bytes/second (64..1000000; 3.3.0)")
+	noiseWindow := fs.String("noise-window", "", `noise: local-clock window "HH:MM-HH:MM" (e.g. 02:00-06:00) during which filler may be sent; empty = all day (3.3.0)`)
+	hedge := fs.Bool("hedge", false, "send small young packets twice (extra packets, helps lossy tails)")
+	lossCeil := fs.Bool("loss-ceiling", false, "pacer: also cut the rate when loss jumps far above its learned baseline (opt-in; default: delay only)")
+	governor := fs.Bool("governor", false, "pacer, ICMP paths: learn the path's volume ceiling from the reroute signature (a sudden base-RTT jump after sustained bulk) and hold the rate under it (opt-in; replaces hand-tuned max-mbps on routes where ICMP above ~30 MB/s total triggers a reroute inside Iran; 2.9.0)")
+	tlsSmallCH := fs.Bool("tls-small-ch", false, "client, tls|wss|h2|grpc: keep the ClientHello small (skip the post-quantum hybrid key share; ~250 B instead of ~1.5 KB). Some DPIs drop large hellos outright (measured 2026-10-22 on a live Iranian path)")
+	hdrMask := fs.Bool("hdr-mask", true, "mask the session id and packet number at the start of every packet, so no byte of a packet is constant or counts up (3.0.0; false sends the plain header)")
+	legacyMaskFlip := fs.Bool("legacy-mask-flip", false, "client: restore the pre-3.0 masked/plain guessing - flip the header form after 3 s of silence (and again on a mid-session reset) so an old peer that only speaks plain can be joined. 3.3.8: default OFF; the automatic flip was a cleartext downgrade (a filter only had to drop packets for ~3 s at flow start), so joining a peer older than 3.0.0 is an explicit opt-in now")
+	tcpMimic := fs.Bool("tcp-mimic", true, "tcp carrier: open every connection with a TLS ClientHello-shaped hello (SNI -fake-sni, default www.cloudflare.com) that carries the authentication, and mask the 2-byte frame lengths, so the stream starts like TLS and has no plain structure (3.0.0; both ends; an older peer is detected and answered with the plain 8-byte pool id after a few seconds; false sends the plain id)")
+	udpDNS := fs.Bool("udp-dns", false, "udp carrier: start every datagram with a DNS message header and question, so a filter that lets only DNS-looking UDP through (measured: UDP to port 53 passes, everything else is cut after 3 datagrams) passes the tunnel; use with port 53 on the server. Both ends must set it; an older peer cannot read it (3.0.0)")
+	udpHop := fs.Int("udp-hop", 0, "udp carrier, client only (Wraith, 3.3.9): send from a new UDP source port every N to 1.5N packets (0 = off; 12 suits a path that cuts each flow after ~30 packets). Any udp server connects (it follows the newest source port); a 3.3.9 server also detects the hopping and paces the downlink for it")
+	ptcpHop := fs.Int("ptcp-hop", 12, "ptcp carrier, client only (Phantom, 3.4.3): open a new fake-TCP flow (fresh source port, SYN, ClientHello) every N to 1.5N packets (the 2026-11-14 field run measured a ~30-packet cut per 5-tuple; 12 keeps a margin)")
+	sprayHop := fs.Int("spray-hop", 16, "spray carrier, client only (3.4.3): rotate the UDP 5-tuple (fresh source AND destination port) every N to 1.5N packets; 16 keeps every tuple under the ~30-packet cut measured in the field (2026-11-20: no tuple over 20 packets at 98.7% delivery)")
+	udpDNSEdns := fs.Bool("udp-dns-edns", false, "udp carrier with udp-dns: make the frames structurally complete DNS (3.3.8; both ends) - queries add an EDNS0 OPT record (ARCOUNT=1, size 1232) and the server replies as real answers that echo the query's id and question and carry the tunnel packet as TXT RDATA, instead of ANCOUNT=0 ciphertext after the question. A legacy query still gets the legacy reply, so the server can enable this while clients upgrade; a legacy server cannot parse the OPT")
+	probeGuard := fs.Bool("probe-guard", false, "ws|wss|h2|h2c|grpc carriers: the server answers a tunnel request only when it carries the key-derived X-Request-Id token, so an active prober gets the decoy/nginx pages instead of a real 101/200 (3.3.8; both ends; default off keeps older peers interoperable)")
+	shape := fs.Bool("shape", true, "randomize idle traffic: pad small packets (acks, keepalives, key exchange) to random sizes and jitter the keepalive interval around -ping-every (3.0.0; wire-compatible with older peers)")
+	pingEvery := fs.Int("ping-every", 2, "idle keepalive interval, seconds (raise on paths whose filter rate-limits steady periodic packets into a penalty box: live 2026-10-22 saw 30 echo req/min collapse to 95% loss until a ~5 min cooldown; both ends use their own value)")
+	dnsUpstream := fs.String("dns-relay-upstream", "8.8.8.8:53", "The exit server recursive resolver used by the internal DNS relay (port 53, -ech ladder); empty = 8.8.8.8:53")
+	icmpType := fs.String("icmp-type", "echo", "icmp carrier: echo|timestamp - the ICMP request type the client sends (the server answers with the matching reply: 8/0, 13/14); both ends must use the same. info|mask are accepted, but the Linux kernel does not answer them")
+	carrier := fs.String("carrier", "icmp", "icmp|udp|tcp|tls|ws|wss|h2|h2c|grpc|gre|ipip|sit|6to4|xfrm-ipsec|etherip|l2tpv3|fou-gre|gue-ipip|vxlan|geneve|dnscrypt-udp|ntp-direct|openvpn-dco|srtp-direct (gre/ipip: IP protocol 47/4 on a raw socket, root and Linux, -peer is a bare IP like icmp, 3.2.0 on both ends; sit/6to4/xfrm-ipsec/etherip/l2tpv3: F19 raw-tier shaped carriers, IP protocol 41/41/50/97/115 on a raw socket, root and Linux, bare-IP -peer, 3.3.0 on both ends; fou-gre/gue-ipip/vxlan/geneve/dnscrypt-udp/ntp-direct/openvpn-dco/srtp-direct: F19 UDP-shaped carriers, the udp carrier with a fixed per-protocol header and conventional port (5555/6080/4789/6081/443/123/1194/5004, an explicit port wins), client dials -peer host:port, server listens on -listen, 3.3.0 on both ends; F19 shapes are wattun-internal: both ends must use the same name, they do not talk to the real protocol; all but icmp/gre/ipip and the F19 raw shapes: client dials -peer host:port, server listens on -listen; h2 through Cloudflare: not supported, use grpc or wss); join several with '+' (icmp+udp+tcp) to bond them into ONE session that survives any one being blocked; then -peer / -listen are the defaults and -peer-NAME / -listen-NAME (e.g. -peer-udp, -listen-tcp, also keys in the config file) override them per carrier; fortress = alias the manager writes for blackout mode (icmp+tcp+tls+wss+udp on ports 80/443/8443/53)")
+	udpListen := fs.String("listen", ":4443", "server, udp carrier: address to listen on (the F19 UDP-shaped carriers listen on their conventional port when this is not set)")
+	conns := fs.Int("conns", 0, "client, tcp/tls carrier: connections in the pool (0 = auto-tuned from host hardware: 8 on lean VPS, 16 on 2-CPU/2GB+, 24-32 on 4+ cores)")
+	poolRotate := fs.String("pool-rotate", "0", "client, pool carriers (tcp|tls|ws|wss|h2|grpc): recycle each healthy pool connection after this long, so no flow shows a months-stable lifetime; accepts 30m, 4h or seconds; jittered +/-40% per connection so the redials never line up; 0 = off (2.8.0; a -reverse server dials too, so it honours it since 3.0.2)")
+	poolRotateBytes := fs.String("pool-rotate-bytes", "0", "client, pool carriers, with -pool-rotate or alone: also recycle each healthy pool connection after this many bytes handed to its socket (500MB, 4GB, 300k; 1MB = 1e6); jittered +/-25% like the time axis; whichever limit hits first recycles (2.8.1; a -reverse server honours it since 3.0.2)")
+	tcpCC := fs.String("tcp-cc", wat.PoolTCPCC, "tcp|tls|ws|wss|h2|h2c|grpc: TCP congestion control set on every pool socket, Linux (bbr ignores random loss, the kernel default cubic halves the window on it; 'system' keeps the kernel default; 2.4.18, before: system)")
+	nSess := fs.Int("sessions", 0, "client: independent sessions to the server (0 = auto-tuned from host CPU, 1-16), each with its own -conns pool, pacer and session id; new TCP streams go to the least loaded live one, UDP flows stick to one, /speedtest uses all; udp|tcp|tls|ws|wss|h2|h2c|grpc only (not icmp, bonded carriers or -reverse); each counts against the server's -max-sessions limit (client only, 2.3.0; server unchanged)")
+	maxSess := fs.Int("max-sessions", 128, "server: sessions admitted at once, 1-4096; every client -sessions slot counts one, and a handover runs two clients (3.3.5, before: fixed 32)")
+	maxConns := fs.Int("max-conns", maxPublicConns, "public TCP listeners: connections held at once in total, 1-1000000; one source IP holds at most 1024 or this, whichever is lower (3.3.5, before: fixed 4096)")
+	tlsCert := fs.String("tls-cert", "", "server, tls carrier: certificate file (empty = self-signed in memory)")
+	tlsKey := fs.String("tls-key", "", "server, tls carrier: private key file")
+	sni := fs.String("sni", "", "client, tls carrier: server name sent in the ClientHello")
+	tlsPin := fs.String("tls-pin", "", "client, tls carrier: hex sha256 of the server certificate to require")
+	mtu := fs.Int("mtu", 0, "datagram size cap incl. header/tag, 256-1400 (tcp|tls|ws|wss|h2|h2c|grpc: up to 16384) (0 = the carrier default: 640 icmp, 1400 udp, 4096 tcp-based)")
+	memBudget := fs.Int("mem-budget", 0, "MB of stream buffers (send data and grown receive windows) the whole process may hold before every stream shrinks to small buffers (0 = an eighth of the RAM, divided by the number of *.yml configs in the -config directory since 3.3.6, at least 64 MB) (3.2.0: one fast client took a server to 2 GB)")
+	winMax := fs.Int("win-max", 0, "both ends: cap the per-stream receive window in MB, clamped to 4-64 (0 = auto-tuned from host RAM: 4 on lean VPS, 16 on 2-4GB, 32-64 on high-perf VPS) (3.0.3). Windows are receiver-driven, so this bounds what the PEER's sender buffers per stream. Set it explicitly to override auto-tuning")
+	path := fs.String("path", "/wat", "client/server, ws|wss|h2|h2c|grpc carrier: URL path (grpc: service name, requests go to <path>/Tun)")
+	decoy := fs.String("decoy", "", "listening side, ws|wss|h2|h2c|grpc carrier: reverse-proxy every request that is not a tunnel request to this http(s) URL instead of the built-in nginx pages (3.3.6; empty = off)")
+	tlsFP := fs.String("fp", "go", "client (also a -reverse server), tls|wss|h2|grpc carriers: TLS ClientHello fingerprint go|chrome|firefox|safari|edge|random; go is the standard library's (client only, 2.2.0; server unchanged)")
+	echMode := fs.String("ech", "off", "client, tls|wss|h2|grpc carriers: Encrypted Client Hello: off|auto|ladder|<base64 ECHConfigList>; auto reads the HTTPS DNS record of the SNI/host name over DNS-over-HTTPS (1.1.1.1, 1.0.0.1, 8.8.8.8, 9.9.9.9 raced in parallel; the last good config is kept if they all fail); ladder = auto plus a second rung for hijacked networks (2.9.0): when every direct DoH server fails, the query goes through the tunnel's built-in DNS relay (server target port 53, the speed-test pattern), so a wss+ECH tunnel bootstraps on an ICMP-only route; both ends need 2.9.0 (old server: the relay port is just a failed local dial, the ladder falls back to no ECH)")
+	echCache := fs.String("ech-cache", "", "client, with -ech auto: file keeping the last good ECH config across restarts, used at once on start while DoH refreshes in the background (2.2.3; empty = off)")
+	tlsFrag := fs.Int("tls-frag", 0, "client, tls|wss|h2|grpc carriers: split the TLS ClientHello into N-byte TCP segments, 0 = off, -1 = mid-SNI split (client only, 2.2.0; server unchanged)")
+	fakeSNI := fs.String("fake-sni", "", "dialer (client, or server when -reverse), tcp|tls|wss|h2|grpc carriers: track every outgoing TCP handshake on the wire and inject a fake TLS ClientHello carrying this allowlisted SNI right after it, so the DPI classifies the flow as TLS to an allowed site; the peer never sees the fake (raw socket, Linux, like the ICMP carrier; 2.6.0; server when -reverse 2.10.12)")
+	fakeMode := fs.String("fake-mode", "seq", "client, with -fake-sni: seq = wrong sequence number, the server drops the fake as an old duplicate (default); ttl = small TTL, the fake dies at the censor's hop (needs -fake-ttl N or 0 = calibrate it from the server's replies); sum = valid window, bad TCP checksum, the server's kernel drops the fake (fails behind NATs that validate checksums); seqsum = both markers per connection, ~1 ms apart (experimental, 2.8.0); rst = in-window RST with a damaged TCP checksum: stateful middleboxes clear the flow, the server kernel drops the packet before reading the flags (2.9.0); split = the fake hello cut across -fake-split segments so no single packet carries the SNI (2.10.5); hlen0 = F&F-style empty TLS record (length 0) that makes a stateful parser latch and stop reading the flow (2.10.5); fakeip = a checksum-valid SYN + hello to -fake-ip (a whitelisted CDN edge) so destination-IP allowlists classify the flow as CDN traffic (2.10.5); synrst = in-window SYN|RST with a damaged checksum, clears flow tables harder than rst (2.10.5); paws = in-window fake hello with a valid checksum and a TCP timestamp 2^30 behind the real one: the server kernel drops it (RFC 7323 PAWS) while DPIs that verify checksums and windows accept it; needs timestamps on the connection, otherwise it sends the seq marker (3.0.2); all = seq + sum + hlen0 markers ~1 ms apart (2.10.5); ff = the Irancell F&F record plan for the fake hello (a zero-length record + 104-byte record + 1-byte records, cut across -fake-split (default 11) segments), the shape the owner's channel reports working at full speed (2.10.6); auto = run a one-time startup probe (2.9.0): two throwaway markers next to a throwaway connection tell which marker class the filter tolerates, and the mode is picked from that (logs the verdict; also in /stats as filter_profile)")
+	fakeIP := fs.String("fake-ip", "", "client, -fake-mode fakeip: IPv4 or IPv6 address the fake SYN+hello is addressed to, so a destination-IP allowlist files the flow as CDN traffic; must match -peer's family, else the default for that family is used instead (empty = 104.16.0.1 for an IPv4 peer, 2606:4700::6810:1 for an IPv6 one, both Cloudflare edges; IPv6 support since 2.10.9)")
+	fakeSplit := fs.Int("fake-split", 0, "client, -fake-mode split: how many TCP segments the fake ClientHello is cut into (0 = 3, or 2..16)")
+	fakeTTL := fs.Int("fake-ttl", 0, "client, with -fake-sni -fake-mode ttl: hop count of the fake packet, 1 more than the distance to the censor's DPI box, 1 less than the distance to the server; 0 = calibrate from the server's replies (unused by the seq, sum and seqsum modes)")
+	host := fs.String("host", "", "client, ws|wss|h2|h2c|grpc carrier: Host header / authority (default: -peer)")
+	plain := fs.Bool("plain", false, "grpc carrier: cleartext h2c instead of TLS (behind a proxy that terminates TLS)")
+	reverse := fs.Bool("reverse", false, "tcp|tls|ws|wss|h2|h2c|grpc carriers: the client listens on -listen and the server dials -peer; icmp carrier: the server sends the requests to -peer (the client's IP) and the client answers with replies (both ends need wattun >= 2.0.0 and -reverse); udp carrier: the client binds -listen and never sends first, the server punches datagrams to -peer (the client's address) and the client answers to the source of the latest one (3.0.0, both ends)")
+	srcIP := fs.String("src-ip", "", "client: outbound source IP address for carriers (or per-carrier -src-ip-NAME)")
+	dnsListen := fs.String("dns-listen", "", "client: local address to listen for DNS queries (e.g. 127.0.0.1:53 or 127.0.0.1:5353) and forward them via the tunnel's DNS relay (2.9.0)")
+	pathProbeMax := fs.Duration("path-probe-max", 0, "client, bonded carriers: maximum probe backoff for dead paths (default 30s; blackout mode: 6s)")
+	bondMode := fs.String("bond-mode", "balanced", "client/server, bonded carriers: balanced|active-backup|replicate|adaptive (default: balanced). adaptive (4.1.2): one active leg, a better leg takes over after -bond-switch-after and at most once per -bond-cooldown, a dead leg fails over at once; each end picks its own sending leg, an older peer reads it as balanced")
+	bondSwitchAfter := fs.Duration("bond-switch-after", 5*time.Minute, "bonded carriers, -bond-mode adaptive: how long a leg must score at least 20% better than the active leg, without a break, before it takes over")
+	bondCooldown := fs.Duration("bond-cooldown", 30*time.Minute, "bonded carriers, -bond-mode adaptive: least time between two quality switches (a failover of a dead leg ignores it)")
+	mtuAdapt := fs.Bool("mtu-adapt", false, "bonded carriers, both ends independently: sender-side adaptive payload clamp for paths whose large packets are dropped while small ones pass (the measured ICMP-clamp signature: after 8 consecutive losses of >512 B packets a path's datagrams are capped at 640 B for 30 s, then retried at full size and re-clamped if the pattern persists); no wire signal, single-ended, safe with mixed versions; default off (3.3.9)")
 	peerBy, listenBy, srcIPBy := map[string]*string{}, map[string]*string{}, map[string]*string{}
 	for _, c := range carrierNames {
-		peerBy[c] = flag.String("peer-"+c, "", "client, bonded carriers: server address of the "+c+" carrier (default: -peer)")
-		srcIPBy[c] = flag.String("src-ip-"+c, "", "client, bonded carriers: source IP address of the "+c+" carrier (default: -src-ip)")
+		peerBy[c] = fs.String("peer-"+c, "", "client, bonded carriers: server address of the "+c+" carrier (default: -peer)")
+		srcIPBy[c] = fs.String("src-ip-"+c, "", "client, bonded carriers: source IP address of the "+c+" carrier (default: -src-ip)")
 		if !carrierNoListen[c] {
-			listenBy[c] = flag.String("listen-"+c, "", "server (or -reverse client), bonded carriers: listen address of the "+c+" carrier (default: -listen)")
+			listenBy[c] = fs.String("listen-"+c, "", "server (or -reverse client), bonded carriers: listen address of the "+c+" carrier (default: -listen)")
 		}
 	}
-	stateDir := flag.String("state-dir", "", "directory for the quota-usage and lifetime-totals state files (<config>.quota.json, <config>.totals.json); created 0700 when missing, an existing wider mode is tightened; needs -config. Empty = next to the config, the 2.5.0-3.2.x location (3.3.0). Point it at tmpfs (e.g. /run/wattun) to spare the disk: tmpfs loses the counters on reboot")
-	stateSave := flag.Int("state-save", 30, "seconds between state-file saves (quota usage and lifetime totals); 0 = only on shutdown, at most 2592000 (30 days; 3.3.0)")
-	cfgPath := flag.String("config", "", "YAML-subset config file: keys are flag names, plus a ports: list (hot-reloaded); command-line flags win")
+	stateDir := fs.String("state-dir", "", "directory for the quota-usage and lifetime-totals state files (<config>.quota.json, <config>.totals.json); created 0700 when missing, an existing wider mode is tightened; needs -config. Empty = next to the config, the 2.5.0-3.2.x location (3.3.0). Point it at tmpfs (e.g. /run/wattun) to spare the disk: tmpfs loses the counters on reboot")
+	stateSave := fs.Int("state-save", 30, "seconds between state-file saves (quota usage and lifetime totals); 0 = only on shutdown, at most 2592000 (30 days; 3.3.0)")
+	cfgPath := fs.String("config", "", "YAML-subset config file: keys are flag names, plus a ports: list (hot-reloaded); command-line flags win")
 	// Scepter (3.5.0, phase A): -pair stores a pairing credential on Kharej, -pair-to attaches one on Iran.
 	// Both are opt-in; without them nothing changes (no pairing file, no reserved-stream traffic).
-	pair := flag.String("pair", "", "accept a watp1: pairing line (version|UUID|key|capability, printed by install.sh next to the first token), store it as this host's Scepter pairing and exit — both roles (server and client) attach the stored credential at start; the file is .pairing in the config dir (/etc/wattun/.pairing on Linux), mode 0600; the management channel serves after the next restart (both ends need 3.5.0)")
-	pairTo := flag.String("pair-to", "", "client, standalone: attach this watp1: pairing line to the tunnel — stores the credential (.pairing next to the config, mode 0600), marks the tunnel config `pairing: true` (only when the key is not already there) and exits; the next tunnel start opens the reserved management stream (sid 0) toward the paired server and the cockpit channel runs alongside normal forwarding (3.5.0)")
-	pairingKey := flag.String("pairing", "", "config-file key: `pairing: true` opens the management stream with the pairing stored by -pair-to; the value may also be a full watp1: line (3.5.0)")
-	latchPort := flag.Int("latch-port", 0, "server, Scepter (3.5.0): port of the scepter latch — a shaped wss listener (key-derived path) that arms while every unit of the pairing is inactive, so the cockpit can revive the pair; the first contact must prove the pairing key and the listener stands down on it. 0 = off (the default; the latch never exists without a pairing). Client, 3.5.0 (owner directive 2026-11-22): the latch is at peerhost:N — while the tunnel is down the client contacts it automatically (one attempt per 30 s) to revive the cockpit channel; -latch-dial stays the manual one-shot drill")
-	latchDial := flag.String("latch-dial", "", "client, standalone: contact the scepter latch on the exit server at host:port with the pairing from -pair-to (or the stored pairing file), prove the key, run the pairing hello and one ping, then exit — the cockpit revival primitive and the drill tool (3.5.0)")
-	scepterDenyPorts := flag.String("scepter-deny-ports", "", "server (3.5.0, Handoff 4): extra local ports, comma-separated, that a remote tunnel.create/edit may never forward to (sshd, every tunnel's metrics and latch port and the probe range are always refused); the exit server-local, the cockpit cannot set it")
-	scepterCall := flag.String("scepter-call", "", "client, standalone one-shot (3.5.0 phase B): run ONE Scepter command on the paired exit server through this tunnel's reserved stream (same -config/-pair-to context as the run itself), print every response line as JSONL on stdout (chunk pieces included) and exit; exit 0 once answered — the machine code rides the JSON — exit 1 on a transport failure. This is what the Go manager shells out to (its scepterDial seam)")
-	scepterArgs := flag.String("scepter-args", "", "with -scepter-call: the command's args as a JSON object (e.g. '{\"name\":\"t1\",\"carrier\":\"udp\",\"ports\":\"20030\"}'); a top-level \"id\" is lifted as the command id, so a retried call reuses it and the server journal answers at-most-once (3.5.0)")
-	updateJob := flag.String("update-job", "", "internal, standalone (3.5.0 phase D): run one Scepter update job from a staged dir (job.json) — backup the running binary to wattun.prev, install the staged one, restart the recorded units, watch them stay up and roll back to wattun.prev when the new engine does not; the scepter update.run launches this through systemd-run so the watchdog outlives the engine restart it performs. Not a human entry point")
+	pair := fs.String("pair", "", "accept a watp1: pairing line (version|UUID|key|capability, printed by install.sh next to the first token), store it as this host's Scepter pairing and exit — both roles (server and client) attach the stored credential at start; the file is .pairing in the config dir (/etc/wattun/.pairing on Linux), mode 0600; the management channel serves after the next restart (both ends need 3.5.0)")
+	pairTo := fs.String("pair-to", "", "client, standalone: attach this watp1: pairing line to the tunnel — stores the credential (.pairing next to the config, mode 0600), marks the tunnel config `pairing: true` (only when the key is not already there) and exits; the next tunnel start opens the reserved management stream (sid 0) toward the paired server and the cockpit channel runs alongside normal forwarding (3.5.0)")
+	pairingKey := fs.String("pairing", "", "config-file key: `pairing: true` opens the management stream with the pairing stored by -pair-to; the value may also be a full watp1: line (3.5.0)")
+	latchPort := fs.Int("latch-port", 0, "server, Scepter (3.5.0): port of the scepter latch — a shaped wss listener (key-derived path) that arms while every unit of the pairing is inactive, so the cockpit can revive the pair; the first contact must prove the pairing key and the listener stands down on it. 0 = off (the default; the latch never exists without a pairing). Client, 3.5.0 (owner directive 2026-11-22): the latch is at peerhost:N — while the tunnel is down the client contacts it automatically (one attempt per 30 s) to revive the cockpit channel; -latch-dial stays the manual one-shot drill")
+	latchDial := fs.String("latch-dial", "", "client, standalone: contact the scepter latch on the exit server at host:port with the pairing from -pair-to (or the stored pairing file), prove the key, run the pairing hello and one ping, then exit — the cockpit revival primitive and the drill tool (3.5.0)")
+	scepterDenyPorts := fs.String("scepter-deny-ports", "", "server (3.5.0, Handoff 4): extra local ports, comma-separated, that a remote tunnel.create/edit may never forward to (sshd, every tunnel's metrics and latch port and the probe range are always refused); the exit server-local, the cockpit cannot set it")
+	scepterCall := fs.String("scepter-call", "", "client, standalone one-shot (3.5.0 phase B): run ONE Scepter command on the paired exit server through this tunnel's reserved stream (same -config/-pair-to context as the run itself), print every response line as JSONL on stdout (chunk pieces included) and exit; exit 0 once answered — the machine code rides the JSON — exit 1 on a transport failure. This is what the Go manager shells out to (its scepterDial seam)")
+	scepterArgs := fs.String("scepter-args", "", "with -scepter-call: the command's args as a JSON object (e.g. '{\"name\":\"t1\",\"carrier\":\"udp\",\"ports\":\"20030\"}'); a top-level \"id\" is lifted as the command id, so a retried call reuses it and the server journal answers at-most-once (3.5.0)")
+	updateJob := fs.String("update-job", "", "internal, standalone (3.5.0 phase D): run one Scepter update job from a staged dir (job.json) — backup the running binary to wattun.prev, install the staged one, restart the recorded units, watch them stay up and roll back to wattun.prev when the new engine does not; the scepter update.run launches this through systemd-run so the watchdog outlives the engine restart it performs. Not a human entry point")
 	var hdrs []string
-	flag.Func("header", "client, ws|wss|h2|h2c|grpc carrier: extra request header 'Name: value' (repeatable)", func(v string) error {
+	fs.Func("header", "client, ws|wss|h2|h2c|grpc carrier: extra request header 'Name: value' (repeatable)", func(v string) error {
 		if !strings.Contains(v, ":") {
 			return fmt.Errorf("want 'Name: value'")
 		}
 		hdrs = append(hdrs, v)
 		return nil
 	})
-	panelFile := flag.String("panel", "", "run the web panel from this config (written by `wattun panel on`); a separate process from any tunnel (3.6.0)")
-	flag.Parse()
+	panelFile := fs.String("panel", "", "run the web panel from this config (written by `wattun panel on`); a separate process from any tunnel (3.6.0)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 	if *version {
 		fmt.Println("wattun " + wat.Version)
-		return
+		return nil
 	}
 	if *panelFile != "" {
-		log.Fatal(runPanel(*panelFile))
+		return runPanel(ctx, *panelFile)
 	}
 	var fileCfg *fileConfig
 	explicit := map[string]bool{}
-	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
-	known := func(k string) bool { return k != "config" && k != "version" && flag.Lookup(k) != nil }
+	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	known := func(k string) bool { return k != "config" && k != "version" && fs.Lookup(k) != nil }
 	if *cfgPath != "" {
-		engineTunnel = tunnelOfConfig(*cfgPath)
+		if !opts.daemonMode {
+			setEngineTunnel(sysutil.TunnelOfConfig(*cfgPath))
+		}
 		b, err := os.ReadFile(*cfgPath)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		if fileCfg, err = parseConfig(string(b), known); err != nil {
-			log.Fatalf("config %s: %v", *cfgPath, err)
+			return fmt.Errorf("config %s: %v", *cfgPath, err)
 		}
 		for _, e := range fileCfg.KVs {
 			if explicit[e.Key] {
 				continue
 			}
-			if err := flag.Set(e.Key, e.Val); err != nil {
-				log.Fatalf("config %s: %s: %v", *cfgPath, e.Key, err)
+			if err := fs.Set(e.Key, e.Val); err != nil {
+				return fmt.Errorf("config %s: %s: %v", *cfgPath, e.Key, err)
 			}
 		}
 	}
-	debugOn = *debug
+	localDebug := *debug
+	if !opts.daemonMode {
+		debugOn = localDebug
+	}
+	dbgLog := func(f string, a ...any) {
+		if localDebug {
+			logf(f, a...)
+		}
+	}
+	_ = dbgLog
 	// F19 (3.3.0): which keys the config file set, so a shaped carrier can tell its -listen default (:4443, the udp
 	// carrier's) from an operator's explicit choice.
 	cfgKeys := map[string]bool{}
@@ -264,78 +319,103 @@ func main() {
 	switch *keepSlow {
 	case "", "on", "true", "off", "false":
 	default:
-		log.Fatalf("-keep-slow must be on or off, got %q", *keepSlow)
+		return fmt.Errorf("-keep-slow must be on or off, got %q", *keepSlow)
 	}
-	switch *batch { // read by the carriers through WAT_BATCH when they are built below (3.0.0)
+	batchMode := 0
+	switch *batch { // per-session Config.Batch override; zero global env mutation in daemon mode (4.7.0)
 	case "":
 	case "on", "true", "1":
-		os.Setenv("WAT_BATCH", "1")
+		batchMode = 1
+		if !opts.daemonMode {
+			os.Setenv("WAT_BATCH", "1")
+		}
 	case "off", "false", "0":
-		os.Setenv("WAT_BATCH", "0")
+		batchMode = -1
+		if !opts.daemonMode {
+			os.Setenv("WAT_BATCH", "0")
+		}
 	default:
-		log.Fatalf("-batch must be on or off, got %q", *batch)
+		return fmt.Errorf("-batch must be on or off, got %q", *batch)
 	}
-	if wat.PoolTCPCC = *tcpCC; *tcpCC == "system" || *tcpCC == "" {
-		wat.PoolTCPCC = ""
+	if !opts.daemonMode || explicit["tcp-cc"] || cfgKeys["tcp-cc"] {
+		wat.SetPoolTCPCC(*tcpCC)
 	}
-	wat.SetLossCeiling(*lossCeil)
-	wat.SetGovernor(*governor)
+	lossCeilMode := 0
+	if *lossCeil {
+		lossCeilMode = 1
+	} else if explicit["loss-ceiling"] || cfgKeys["loss-ceiling"] {
+		lossCeilMode = -1
+	}
+	governorMode := 0
+	if *governor {
+		governorMode = 1
+	} else if explicit["governor"] || cfgKeys["governor"] {
+		governorMode = -1
+	}
+	if !opts.daemonMode {
+		wat.SetLossCeiling(*lossCeil)
+		wat.SetGovernor(*governor)
+	}
+	localDNSUpstream := ""
 	if *dnsUpstream != "" {
-		dnsRelayUpstream = withDefaultPort(*dnsUpstream, 53)
+		localDNSUpstream = withDefaultPort(*dnsUpstream, 53)
+		if !opts.daemonMode {
+			dnsRelayUpstream = localDNSUpstream
+		}
 	}
 	if *allowList != "" {
 		if _, _, err := parseAllowList(*allowList); err != nil {
-			log.Fatalf("-allow-ports: %v", err)
+			return fmt.Errorf("-allow-ports: %v", err)
 		}
 	}
 	if _, _, ok := wat.ICMPTypes(*icmpType); !ok {
-		log.Fatalf("-icmp-type must be echo, timestamp, info or mask, got %q", *icmpType)
+		return fmt.Errorf("-icmp-type must be echo, timestamp, info or mask, got %q", *icmpType)
 	}
 	if *fecMode != "off" && *fecMode != "auto" {
-		log.Fatalf("-fec must be off or auto, got %q", *fecMode)
+		return fmt.Errorf("-fec must be off or auto, got %q", *fecMode)
 	}
 	if *udpIdle < time.Second { // a shorter idle makes the janitor reap flows mid-burst and UDP silently dies (audit 2026-10-22)
-		log.Fatalf("-udp-idle must be at least 1s, got %v", *udpIdle)
+		return fmt.Errorf("-udp-idle must be at least 1s, got %v", *udpIdle)
 	}
 	// F8 (3.3.0): the state files stay named after the config; -state-dir only moves them, -state-save sets the
 	// periodic write interval (0 = shutdown only).
 	stateEvery, err := stateSaveInterval(*stateSave)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	quotaPath, totalsPath := statePaths(*cfgPath, *stateDir)
 	if *stateDir != "" {
 		if *cfgPath == "" {
-			log.Fatal("-state-dir needs -config: the state files are named after the config file")
+			return errors.New("-state-dir needs -config: the state files are named after the config file")
 		}
 		if err := prepareStateDir(*stateDir); err != nil {
-			log.Fatalf("-state-dir: %v", err)
+			return fmt.Errorf("-state-dir: %v", err)
 		}
 		log.Printf("state files in %s", *stateDir)
 	}
 	fecOn, fecOff, err := fecGatePct(*fecOnLoss, *fecOffLoss)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	// -pair (3.5.0): store the credential and exit — a setup action, like -version, not a run mode. The stored
 	// file is picked up by every later start (server and client alike, see the attach block below).
 	if *pair != "" {
 		if *pairTo != "" || *pairingKey != "" {
-			log.Fatal("-pair is a standalone setup action: it cannot be combined with -pair-to / pairing:")
+			return errors.New("-pair is a standalone setup action: it cannot be combined with -pair-to / pairing:")
 		}
 		p, perr := wat.ParsePairingLine(*pair)
 		if perr != nil {
-			log.Fatalf("-pair: %v", perr)
+			return fmt.Errorf("-pair: %v", perr)
 		}
 		ppath := pairingFilePath(*cfgPath)
 		if werr := writePairingFile(ppath, p); werr != nil {
-			log.Fatalf("-pair: %v", werr)
+			return fmt.Errorf("-pair: %v", werr)
 		}
-		log.Printf("pairing %s stored in %s (capability %s); the management channel serves after the next restart", p.UUIDString(), ppath, wat.CapName(p.Caps))
-		return
+		logf("pairing %s stored in %s (capability %s); the management channel serves after the next restart", p.UUIDString(), ppath, wat.CapName(p.Caps))
+		return nil
 	}
 	if *updateJob != "" { // the systemd-run update job body (3.5.0 phase D): runs unsandboxed by design —
-		os.Exit(runUpdateJobMain(*updateJob)) // it must swap /usr/local/bin/wattun, which the engine unit cannot
+		return tunnelExitError{code: runUpdateJobMain(*updateJob)} // it must swap /usr/local/bin/wattun, which the engine unit cannot
 	}
 	// -latch-dial (3.5.0): standalone cockpit contact, like -pair a setup/drill action, not a run mode.
 	if *latchDial != "" {
@@ -343,15 +423,15 @@ func main() {
 		var perr error
 		if *pairTo != "" {
 			if pairing, perr = wat.ParsePairingLine(*pairTo); perr != nil {
-				log.Fatalf("-pair-to: %v", perr)
+				return fmt.Errorf("-pair-to: %v", perr)
 			}
 		} else if pairing, perr = readPairingFile(pairingFilePath(*cfgPath)); perr != nil {
-			log.Fatalf("-latch-dial: no pairing (store one with -pair-to first): %v", perr)
+			return fmt.Errorf("-latch-dial: no pairing (store one with -pair-to first): %v", perr)
 		}
 		if err := contactLatch(*latchDial, pairing); err != nil {
-			log.Fatalf("-latch-dial %s: %v", *latchDial, err)
+			return fmt.Errorf("-latch-dial %s: %v", *latchDial, err)
 		}
-		return
+		return nil
 	}
 	// -pair-to (F2, 2026-11-22): the standalone attach action, like -pair — validate, store the credential,
 	// mark the tunnel yml `pairing: true`, EXIT. It used to store the file and then fall through into the run
@@ -360,25 +440,25 @@ func main() {
 	// purpose: that drill takes -pair-to as its pairing-line source.
 	if *pairTo != "" && *latchDial == "" {
 		if *cfgPath == "" {
-			log.Fatal("-pair-to needs -config: it attaches the pairing to a tunnel config")
+			return errors.New("-pair-to needs -config: it attaches the pairing to a tunnel config")
 		}
 		if *scepterCall != "" {
-			log.Fatal("-pair-to is a standalone attach action: it cannot be combined with -scepter-call (attach first, then call)")
+			return errors.New("-pair-to is a standalone attach action: it cannot be combined with -scepter-call (attach first, then call)")
 		}
-		if err := attachPairing(*cfgPath, *pairTo, log.Printf); err != nil {
-			log.Fatalf("-pair-to: %v", err)
+		if err := attachPairing(*cfgPath, *pairTo, logf); err != nil {
+			return fmt.Errorf("-pair-to: %v", err)
 		}
-		return
+		return nil
 	}
 	// -scepter-call (3.5.0 phase B): a client-side one-shot like -latch-dial; validated here, run after the
 	// tunnel is built below (it dials the live session's reserved stream).
 	if *scepterCall != "" {
 		if *mode != "client" {
-			log.Fatal("-scepter-call is a client action: it dials the paired exit server through this tunnel")
+			return errors.New("-scepter-call is a client action: it dials the paired exit server through this tunnel")
 		}
 		args, id, err := parseScepterCallArgs(*scepterArgs)
 		if err != nil {
-			log.Fatalf("-scepter-args: %v", err)
+			return fmt.Errorf("-scepter-args: %v", err)
 		}
 		// Handoff 4 R1: a running unit answers over its control socket, through the session it already has.
 		// Only when no unit listens does this fall back to its own one-shot tunnel below — never on a reverse
@@ -386,16 +466,14 @@ func main() {
 		if *cfgPath != "" {
 			err := scepterCallSock(scepterSockPath(*cfgPath), *scepterCall, args, id, os.Stdout)
 			if err == nil {
-				os.Exit(0)
+				return nil
 			}
 			if !errors.Is(err, errNoSock) {
-				fmt.Fprintln(os.Stderr, "scepter-call:", err)
-				os.Exit(1)
+				return tunnelExitError{code: 1, msg: "scepter-call: " + err.Error()}
 			}
 		}
 		if *reverse {
-			fmt.Fprintln(os.Stderr, "scepter-call: the tunnel unit is not running (a reverse tunnel reaches the exit server only through its running unit)")
-			os.Exit(1)
+			return tunnelExitError{code: 1, msg: "scepter-call: the tunnel unit is not running (a reverse tunnel reaches the exit server only through its running unit)"}
 		}
 	}
 
@@ -403,7 +481,7 @@ func main() {
 	if *keyFile != "" {
 		b, err := os.ReadFile(*keyFile)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		k = []byte(strings.TrimSpace(string(b)))
 	}
@@ -413,14 +491,13 @@ func main() {
 	// credential at the attach switch below, on both roles. A plain PSK passes through untouched.
 	k, tokPair, terr := parseTokenKey(k)
 	if terr != nil {
-		log.Fatal(terr)
+		return terr
 	}
 	if *cfgPath != "" { // only a configured unit: a throw-away probe (auto-test, matrix) must never claim Kharej's pairing
 		tokPair = legacyPair(tokPair, k)
 	}
 	if len(k) == 0 || (*mode != "client" && *mode != "server") {
-		fmt.Fprintln(os.Stderr, "usage: wattun -mode client|server -key SECRET [-peer IP -map l:s,...]")
-		os.Exit(2)
+		return tunnelExitError{code: 2, msg: "usage: wattun -mode client|server -key SECRET [-peer IP -map l:s,...]"}
 	}
 	server := *mode == "server"
 	// -probe-guard (3.3.8): one derived key shared by the client (stamps X-Request-Id) and the server (demands it).
@@ -458,8 +535,7 @@ func main() {
 	for i, n := range names {
 		base, _ := wat.LegDirection(n)
 		if !validCarrier[base] || seen[base] {
-			fmt.Fprintln(os.Stderr, "unknown -carrier (icmp|udp|tcp|tls|ws|wss|h2|h2c|grpc|gre|ipip|ptcp|spray|sit|6to4|xfrm-ipsec|etherip|l2tpv3|fou-gre|gue-ipip|vxlan|geneve|dnscrypt-udp|ntp-direct|openvpn-dco|srtp-direct, joined with + to bond; each at most once; a bond leg may carry an :up/:down suffix)")
-			os.Exit(2)
+			return tunnelExitError{code: 2, msg: "unknown -carrier (icmp|udp|tcp|tls|ws|wss|h2|h2c|grpc|gre|ipip|ptcp|spray|sit|6to4|xfrm-ipsec|etherip|l2tpv3|fou-gre|gue-ipip|vxlan|geneve|dnscrypt-udp|ntp-direct|openvpn-dco|srtp-direct, joined with + to bond; each at most once; a bond leg may carry an :up/:down suffix)"}
 		}
 		seen[base] = true
 		bases[i] = base
@@ -468,21 +544,19 @@ func main() {
 		anyRev = anyRev || r
 	}
 	if reason := wat.ValidateBondLegs(names); reason != "" {
-		fmt.Fprintf(os.Stderr, "-carrier %q: %s\n", *carrier, reason)
-		os.Exit(2)
+		return tunnelExitError{code: 2, msg: fmt.Sprintf("-carrier %q: %s", *carrier, reason)}
 	}
 	// D7 (3.3.0): shaped carriers are single-carrier. A bond sizes each packet for the path it takes, and each shaped
 	// carrier derives its own header (the UDP tier also its own conventional port), so a shaped leg in a bond was
 	// untested and could silently use mismatched ports; refuse it here (the manager refuses it too).
 	if bad := shapedBondCarrier(bases); bad != "" {
-		fmt.Fprintf(os.Stderr, "-carrier %q: %s is a shaped carrier and works as a single carrier only in 3.3.0; bond udp|tcp|tls|ws|wss|h2|h2c|grpc or use it alone\n", *carrier, bad)
-		os.Exit(2)
+		return tunnelExitError{code: 2, msg: fmt.Sprintf("-carrier %q: %s is a shaped carrier and works as a single carrier only in 3.3.0; bond udp|tcp|tls|ws|wss|h2|h2c|grpc or use it alone", *carrier, bad)}
 	}
 	if *winMax < 0 || *winMax > 64 {
-		log.Fatalf("-win-max must be 0 (auto) or 4..64 MB, got %d", *winMax)
+		return fmt.Errorf("-win-max must be 0 (auto) or 4..64 MB, got %d", *winMax)
 	}
 	if *pingEvery < 0 || *pingEvery > 60 { // Alive and the server IdleTimeout are 3x this value
-		log.Fatalf("-ping-every must be 0..60 seconds, got %d", *pingEvery)
+		return fmt.Errorf("-ping-every must be 0..60 seconds, got %d", *pingEvery)
 	}
 	if *metrics != "" {
 		fixed, changed := loopbackMetricsAddr(*metrics)
@@ -493,7 +567,7 @@ func main() {
 	}
 	if *decoy != "" {
 		if u, err := url.Parse(*decoy); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			log.Fatalf("-decoy must be an http:// or https:// URL with a host, got %q", *decoy)
+			return fmt.Errorf("-decoy must be an http:// or https:// URL with a host, got %q", *decoy)
 		} else if loopbackHost(u.Hostname()) {
 			// the proxy rewrites Host to the decoy's, so a loopback service sees a local request from anyone who
 			// reaches the tunnel port: the metrics server (stats, pprof, /quota/reset) must never be the decoy
@@ -506,7 +580,7 @@ func main() {
 				}
 			}
 			if _, mp, _ := net.SplitHostPort(*metrics); mp != "" && mp == dp {
-				log.Fatalf("-decoy %s is this tunnel's own metrics address; point it at a public web server", *decoy)
+				return fmt.Errorf("-decoy %s is this tunnel's own metrics address; point it at a public web server", *decoy)
 			}
 			log.Printf("warning: -decoy %s is a loopback service: everyone who reaches the tunnel port can reach it; never point it at a wattun metrics port", *decoy)
 		}
@@ -522,7 +596,7 @@ func main() {
 	hp := wat.HostProfile()
 	nTun := tunnelCount(*cfgPath)
 	memLim, memBud := memDefaults(hp.TotalRAMMB, nTun)
-	if hp.TotalRAMMB > 0 && hp.TotalRAMMB <= 2560 && nTun > 1 {
+	if hp.TotalRAMMB > 0 && hp.TotalRAMMB <= 2560 && nTun > 4 {
 		ram := int64(hp.TotalRAMMB) << 20
 		memLim = max(ram/3/int64(nTun), 48<<20)
 		memBud = max(ram/8/int64(nTun), 16<<20)
@@ -531,14 +605,16 @@ func main() {
 	if bud <= 0 && hp.TotalRAMMB > 0 {
 		bud = memBud
 	}
-	wat.SetMemBudget(bud)
-	if os.Getenv("GOGC") == "" { // with pooled hot paths, GOGC=60 trims steady-state RSS ~25% at negligible CPU cost (4.6.5)
-		rdebug.SetGCPercent(60)
+	if !opts.daemonMode {
+		wat.SetMemBudget(bud)
+		if os.Getenv("GOMEMLIMIT") == "" && hp.TotalRAMMB > 0 { // the GC works harder near a third of the RAM instead of letting garbage double the heap (1024 streams: 1.8 GB peak at RAM/2)
+			rdebug.SetMemoryLimit(memLim)
+		}
+		if os.Getenv("GOGC") == "" { // with pooled hot paths, GOGC=60 trims steady-state RSS ~25% at negligible CPU cost (4.6.5)
+			rdebug.SetGCPercent(60)
+		}
 	}
-	if os.Getenv("GOMEMLIMIT") == "" && hp.TotalRAMMB > 0 { // the GC works harder near a third of the RAM instead of letting garbage double the heap (1024 streams: 1.8 GB peak at RAM/2)
-		rdebug.SetMemoryLimit(memLim)
-	}
-	if nTun > 1 && hp.TotalRAMMB > 0 && (*memBudget <= 0 || os.Getenv("GOMEMLIMIT") == "") {
+	if !opts.daemonMode && nTun > 1 && hp.TotalRAMMB > 0 && (*memBudget <= 0 || os.Getenv("GOMEMLIMIT") == "") {
 		log.Printf("%d tunnel configs in %s: memory defaults split %d ways (limit %d MB, mem-budget %d MB unless set)", nTun, filepath.Dir(*cfgPath), nTun, memLim>>20, memBud>>20)
 	}
 	if *conns <= 0 {
@@ -569,34 +645,30 @@ func main() {
 		}
 	}
 	if *reverse && !anyPool && !seen["icmp"] && !seen["udp"] {
-		fmt.Fprintf(os.Stderr, "-reverse needs icmp, udp or a connection-pool carrier (tcp|tls|ws|wss|h2|h2c|grpc), not %q\n", *carrier)
-		os.Exit(2)
+		return tunnelExitError{code: 2, msg: fmt.Sprintf("-reverse needs icmp, udp or a connection-pool carrier (tcp|tls|ws|wss|h2|h2c|grpc), not %q", *carrier)}
 	}
 	if *nSess != 1 && !server {
 		switch {
 		case *nSess < 1 || *nSess > maxSessions:
-			fmt.Fprintf(os.Stderr, "-sessions must be 1..%d, got %d\n", maxSessions, *nSess)
-			os.Exit(2)
+			return tunnelExitError{code: 2, msg: fmt.Sprintf("-sessions must be 1..%d, got %d", maxSessions, *nSess)}
 		case len(names) > 1 || rawIPCarrier[names[0]] || shapedUDPCarrier[names[0]]:
-			fmt.Fprintf(os.Stderr, "-sessions > 1 works with one udp|tcp|tls|ws|wss|h2|h2c|grpc carrier, not %q\n", *carrier)
-			os.Exit(2)
+			return tunnelExitError{code: 2, msg: fmt.Sprintf("-sessions > 1 works with one udp|tcp|tls|ws|wss|h2|h2c|grpc carrier, not %q", *carrier)}
 		case anyRev:
-			fmt.Fprintln(os.Stderr, "-sessions > 1 does not work with -reverse or a -rev carrier (the server dials one pool)")
-			os.Exit(2)
+			return tunnelExitError{code: 2, msg: "-sessions > 1 does not work with -reverse or a -rev carrier (the server dials one pool)"}
 		}
 	}
 	if *maxSess < 1 || *maxSess > 4096 {
-		fmt.Fprintf(os.Stderr, "-max-sessions must be 1..4096, got %d\n", *maxSess)
-		os.Exit(2)
+		return tunnelExitError{code: 2, msg: fmt.Sprintf("-max-sessions must be 1..4096, got %d", *maxSess)}
 	}
 	if *maxConns < 1 || *maxConns > 1000000 {
-		fmt.Fprintf(os.Stderr, "-max-conns must be 1..1000000, got %d\n", *maxConns)
-		os.Exit(2)
+		return tunnelExitError{code: 2, msg: fmt.Sprintf("-max-conns must be 1..1000000, got %d", *maxConns)}
 	}
-	publicConns.max, publicConns.maxPer = *maxConns, min(max(maxPublicPerIP, *maxConns/4), *maxConns) // set before any listener starts
-	if anyRev && *fakeSNI != "" && (*fakeMode == "sum" || *fakeMode == "seqsum") {                    // 3.0.0; -rev legs 4.1.2
-		fmt.Fprintf(os.Stderr, "-fake-mode %s does not work with -reverse: checksum markers need a middlebox that drops the damaged segment; on an open reverse path the peer can take it and the tunnel dies. Use rst or synrst.\n", *fakeMode)
-		os.Exit(2)
+	lim := newConnLimiter(*maxConns, min(max(maxPublicPerIP, *maxConns/4), *maxConns))
+	if !opts.daemonMode {
+		publicConns = lim
+	}
+	if anyRev && *fakeSNI != "" && (*fakeMode == "sum" || *fakeMode == "seqsum") { // 3.0.0; -rev legs 4.1.2
+		return tunnelExitError{code: 2, msg: fmt.Sprintf("-fake-mode %s does not work with -reverse: checksum markers need a middlebox that drops the damaged segment; on an open reverse path the peer can take it and the tunnel dies. Use rst or synrst.", *fakeMode)}
 	}
 	// W10 (3.3.0): server-side client allowlist. The check runs before a session is admitted, on the source address the
 	// carrier reports, so it only makes sense where that is the client's own IP. M4: it restricts holders of the
@@ -607,23 +679,23 @@ func main() {
 	var allowClientPrefixes []netip.Prefix
 	if *allowClients != "" || *allowClientsFile != "" {
 		if !server {
-			log.Fatal("-allow-clients is a server option: it filters which clients may open a session")
+			return errors.New("-allow-clients is a server option: it filters which clients may open a session")
 		}
 		// M4 (3.3.0): the unit runs with ProtectHome=yes, so a list under /root or /home would pass manager validation
 		// and then fail at startup; require the file under /etc/wattun (the unit's readable tree).
 		if *allowClientsFile != "" && !allowClientsFileUnderEtc(*allowClientsFile) {
-			log.Fatalf("-allow-clients-file must be under /etc/wattun (the service unit runs with ProtectHome=yes, so a list under /root or /home is not readable); got %q", *allowClientsFile)
+			return fmt.Errorf("-allow-clients-file must be under /etc/wattun (the service unit runs with ProtectHome=yes, so a list under /root or /home is not readable); got %q", *allowClientsFile)
 		}
 		ps, err := clientAllowList(*allowClients, *allowClientsFile)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		if anyRev {
 			log.Printf("warning: -allow-clients is ignored with -reverse or a -rev carrier: the server dials the client, so a session's source address is not the client's")
 		} else if cdn := allowClientsCDN(bases, *sni); cdn != "" {
 			// M11 (3.3.0): with a CDN/proxy carrier the source the server sees is the edge's address, so a list would
 			// reject every real client. That is a guaranteed lock-out, not a warning: refuse it at startup.
-			log.Fatalf("-allow-clients cannot be used with %s: the server sees the CDN/proxy address, not the client's, so every real client would be rejected; filter at the proxy or use a direct carrier", cdn)
+			return fmt.Errorf("-allow-clients cannot be used with %s: the server sees the CDN/proxy address, not the client's, so every real client would be rejected; filter at the proxy or use a direct carrier", cdn)
 		} else {
 			allowClientPrefixes = ps
 			log.Printf("clients allowed from %d prefix(es) (-allow-clients restricts holders of the PSK/token to these source IPs)", len(ps))
@@ -633,15 +705,15 @@ func main() {
 	// added to the packet path unless the parsed value is non-zero.
 	shapeFrac, err := shapeDataPct(*shapeData)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	noiseBpsVal, err := noiseBudget(*noiseMode, *noiseBps)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	noiseFrom, noiseTo, err := parseNoiseWindow(*noiseWindow)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	if noiseBpsVal == 0 && *noiseWindow != "" {
 		log.Printf("warning: -noise-window is ignored without -noise")
@@ -662,7 +734,7 @@ func main() {
 	// -fake-sni implies -tls-small-ch (2.10.11: large post-quantum hellos were dropped on a live path), unless the
 	// operator set -tls-small-ch explicitly, so -tls-small-ch=false now turns the full hello back on (3.0.0).
 	smallCHSet := false
-	flag.Visit(func(f *flag.Flag) { smallCHSet = smallCHSet || f.Name == "tls-small-ch" })
+	fs.Visit(func(f *flag.Flag) { smallCHSet = smallCHSet || f.Name == "tls-small-ch" })
 	smallCH := *tlsSmallCH || *fakeSNI != "" && !smallCHSet
 	defaultMaxMB := 1250.0 // 10 Gbit: no practical cap (2.4.18, before: 200)
 	if len(names) == 1 && seen["icmp"] {
@@ -676,21 +748,21 @@ func main() {
 	var tunRef atomic.Pointer[tunnel]
 	ladderHook := func(query []byte) ([]byte, error) { return dialDNSRelay(tunRef.Load(), query) }
 	if _, err := wat.NormFingerprint(*tlsFP); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	if _, _, err := wat.ParseECHFlag(*echMode); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	if *tlsFrag < -1 || *tlsFrag > 1<<14 {
-		log.Fatalf("-tls-frag must be -1..16384 (-1 = mid-SNI split), got %d", *tlsFrag)
+		return fmt.Errorf("-tls-frag must be -1..16384 (-1 = mid-SNI split), got %d", *tlsFrag)
 	}
 	rotateD, err := time.ParseDuration(*poolRotate)
 	if err != nil || rotateD < 0 {
-		log.Fatalf("-pool-rotate must be a duration (30m, 4h, 90s) or 0, got %q", *poolRotate)
+		return fmt.Errorf("-pool-rotate must be a duration (30m, 4h, 90s) or 0, got %q", *poolRotate)
 	}
 	rotateB, err := parseSize(*poolRotateBytes)
 	if err != nil {
-		log.Fatalf("-pool-rotate-bytes must be a byte count (500MB, 4G) or 0, got %q", *poolRotateBytes)
+		return fmt.Errorf("-pool-rotate-bytes must be a byte count (500MB, 4G) or 0, got %q", *poolRotateBytes)
 	}
 	// getDesync returns or lazily creates the fake-SNI layer for a peer.
 	var desyncMu sync.Mutex
@@ -730,7 +802,7 @@ func main() {
 	}
 	var tlsPools []*wat.TCPPoolClient // dialing pool clients, for the tls_fp / ech stats
 	// build opens one carrier; the single-carrier case is exactly the old code path.
-	build := func(leg string) (pio wat.PacketIO, raw wat.RawIO) {
+	build := func(leg string) (pio wat.PacketIO, raw wat.RawIO, buildErr error) {
 		peer, listen := pick(peerBy, *peer, leg), pick(listenBy, *udpListen, leg)
 		src := pick(srcIPBy, *srcIP, leg)
 		carrier, rev := revLeg(leg) // a -rev leg is its pool carrier with the dial direction swapped (4.1.2)
@@ -739,11 +811,11 @@ func main() {
 		if src != "" {
 			srcNetIP = net.ParseIP(src)
 			if srcNetIP == nil {
-				log.Fatalf("%s carrier: invalid -src-ip %q", carrier, src)
+				return nil, nil, fmt.Errorf("%s carrier: invalid -src-ip %q", carrier, src)
 			}
 		}
 		if (rawIPCarrier[carrier] || carrier == "udp" || shapedUDPCarrier[carrier]) && strings.Contains(peer, ",") {
-			log.Fatalf("%s carrier: -peer takes exactly one address, got %q (several comma separated addresses work with tcp|tls|ws|wss|h2|h2c|grpc)", carrier, peer)
+			return nil, nil, fmt.Errorf("%s carrier: -peer takes exactly one address, got %q (several comma separated addresses work with tcp|tls|ws|wss|h2|h2c|grpc)", carrier, peer)
 		}
 		lis := server != (rev && poolCarriers[carrier]) // which side listens: the server, or the client when -reverse
 		var ps *wat.TCPPoolServer
@@ -763,16 +835,16 @@ func main() {
 				ic.Knock(*lanes, 5*time.Second)
 			}
 			if err != nil {
-				log.Fatalf("icmp socket: %v", err)
+				return nil, nil, fmt.Errorf("icmp socket: %v", err)
 			}
 			pio, raw = ic, ic
 		case "gre", "ipip":
 			if rev {
-				log.Fatalf("%s carrier: -reverse is not supported (use icmp, udp or a pool carrier)", carrier)
+				return nil, nil, fmt.Errorf("%s carrier: -reverse is not supported (use icmp, udp or a pool carrier)", carrier)
 			}
 			r, err := wat.NewRawIPIO(carrier == "gre", server, peer, src, k)
 			if err != nil {
-				log.Fatalf("%s socket: %v", carrier, err)
+				return nil, nil, fmt.Errorf("%s socket: %v", carrier, err)
 			}
 			pio, raw = r, r
 		case "ptcp":
@@ -781,7 +853,7 @@ func main() {
 			// field run (2026-11-14) showed Kharej->Iran cuts nothing, so the reverse direction gains nothing
 			// over a plain tcp carrier. Not field-measured as a carrier yet; only the probe shape is.
 			if rev {
-				log.Fatalf("ptcp carrier: -reverse is not supported (the exit server->the entry server direction is unfiltered; use tcp there)")
+				return nil, nil, errors.New("ptcp carrier: -reverse is not supported (the exit server->the entry server direction is unfiltered; use tcp there)")
 			}
 			if server {
 				lport := listen // ":443" like every other carrier's -listen, or a bare "443"
@@ -790,20 +862,20 @@ func main() {
 				}
 				lp, err := net.LookupPort("tcp", lport)
 				if err != nil || lp < 1 {
-					log.Fatalf("ptcp carrier: -listen %q is not a TCP port", listen)
+					return nil, nil, fmt.Errorf("ptcp carrier: -listen %q is not a TCP port", listen)
 				}
 				r, err := wat.NewPTCPServer(lp)
 				if err != nil {
-					log.Fatalf("ptcp socket: %v", err)
+					return nil, nil, fmt.Errorf("ptcp socket: %v", err)
 				}
 				raw = r
 			} else {
 				if peer == "" {
-					log.Fatalf("ptcp carrier: -peer is empty (want the server's IP[:port], default port 443)")
+					return nil, nil, errors.New("ptcp carrier: -peer is empty (want the server's IP[:port], default port 443)")
 				}
 				r, err := wat.NewPTCPClient(peer, src, *fakeSNI, *ptcpHop)
 				if err != nil {
-					log.Fatalf("ptcp socket: %v", err)
+					return nil, nil, fmt.Errorf("ptcp socket: %v", err)
 				}
 				pio = r
 			}
@@ -816,21 +888,21 @@ func main() {
 			// range. Not reverse: the downlink's rotation rides the client's hops. Not field-measured as a
 			// carrier yet; only the rotation is.
 			if rev {
-				log.Fatalf("spray carrier: -reverse is not supported (the downlink's rotation rides the client's hops; the field run measured no cut on the exit server->the entry server, use udp there)")
+				return nil, nil, errors.New("spray carrier: -reverse is not supported (the downlink's rotation rides the client's hops; the field run measured no cut on the exit server->the entry server, use udp there)")
 			}
 			if server {
 				r, err := wat.NewSprayServer(listen)
 				if err != nil {
-					log.Fatalf("spray carrier: -listen %q: %v", listen, err)
+					return nil, nil, fmt.Errorf("spray carrier: -listen %q: %v", listen, err)
 				}
 				raw = r
 			} else {
 				if peer == "" {
-					log.Fatalf("spray carrier: -peer is empty (want the server's host[:port or lo-hi], default port 41000 spanning 41000-41999)")
+					return nil, nil, errors.New("spray carrier: -peer is empty (want the server's host[:port or lo-hi], default port 41000 spanning 41000-41999)")
 				}
 				r, err := wat.NewSprayClient(peer, src, *sprayHop)
 				if err != nil {
-					log.Fatalf("spray socket: %v", err)
+					return nil, nil, fmt.Errorf("spray socket: %v", err)
 				}
 				pio = r
 			}
@@ -839,14 +911,14 @@ func main() {
 			// F19 phase 1 (3.3.0): raw-tier shaped carriers. wattun-internal wire shapes between two 3.3.0 peers
 			// (both ends need the same carrier name), not real 6in4/IPsec/EtherIP/L2TPv3; raw sockets are Linux+root.
 			if rev {
-				log.Fatalf("%s carrier: -reverse is not supported (use icmp, udp or a pool carrier)", carrier)
+				return nil, nil, fmt.Errorf("%s carrier: -reverse is not supported (use icmp, udp or a pool carrier)", carrier)
 			}
 			if !server && peer == "" {
-				log.Fatalf("%s carrier: -peer is empty (want the server's bare IP)", carrier)
+				return nil, nil, fmt.Errorf("%s carrier: -peer is empty (want the server's bare IP)", carrier)
 			}
 			r, err := wat.NewShapedRaw(carrier, server, peer, src, k)
 			if err != nil {
-				log.Fatalf("%s socket: %v", carrier, err)
+				return nil, nil, fmt.Errorf("%s socket: %v", carrier, err)
 			}
 			pio, raw = r, r
 			log.Printf("%s carrier: wattun-internal F19 shape between two 3.3.0 wattun peers, not real %s", carrier, carrierRealName[carrier])
@@ -863,7 +935,7 @@ func main() {
 				pio, err = wat.NewUDPClient(peer)
 			}
 			if err != nil {
-				log.Fatalf("udp socket: %v", err)
+				return nil, nil, fmt.Errorf("udp socket: %v", err)
 			}
 			if uc, ok := pio.(*wat.UDPClient); ok {
 				uc.SetHop(*udpHop)
@@ -883,11 +955,11 @@ func main() {
 			// protocol's conventional port by default. wattun-internal shapes between two 3.3.0 peers (same name), not
 			// real VXLAN/Geneve/GUE/FOu/DNSCrypt/NTP/OpenVPN/SRTP.
 			if rev {
-				log.Fatalf("%s carrier: -reverse is not supported (use udp or icmp for reverse)", carrier)
+				return nil, nil, fmt.Errorf("%s carrier: -reverse is not supported (use udp or icmp for reverse)", carrier)
 			}
 			shapePort := wat.UDPShapePort(carrier)
 			if !server && peer == "" {
-				log.Fatalf("%s carrier: -peer is empty (want host[:port])", carrier)
+				return nil, nil, fmt.Errorf("%s carrier: -peer is empty (want host[:port])", carrier)
 			}
 			if peer != "" {
 				peer = withDefaultPort(peer, shapePort)
@@ -907,7 +979,7 @@ func main() {
 				pio, err = wat.NewShapedUDPClient(carrier, peer, k)
 			}
 			if err != nil {
-				log.Fatalf("%s socket: %v", carrier, err)
+				return nil, nil, fmt.Errorf("%s socket: %v", carrier, err)
 			}
 			log.Printf("%s carrier: wattun-internal F19 shape between two 3.3.0 wattun peers, not real %s", carrier, carrierRealName[carrier])
 		case "tcp":
@@ -920,7 +992,7 @@ func main() {
 				}
 				d, derr := getDesync(peer, carrier)
 				if derr != nil {
-					log.Fatalf("fake-sni: %v", derr)
+					return nil, nil, fmt.Errorf("fake-sni: %v", derr)
 				}
 				if d != nil {
 					opt.DialHook = func(ctx context.Context, slot int, inner func(context.Context, int) (net.Conn, error)) (net.Conn, error) {
@@ -934,7 +1006,7 @@ func main() {
 				pc, err = wat.NewTCPPoolClientOptions(peer, *conns, opt)
 			}
 			if err != nil {
-				log.Fatalf("tcp carrier: %v", err)
+				return nil, nil, fmt.Errorf("tcp carrier: %v", err)
 			}
 		case "tls":
 			if lis {
@@ -943,12 +1015,12 @@ func main() {
 				var pin []byte
 				if *tlsPin != "" {
 					if pin, err = hex.DecodeString(strings.ReplaceAll(*tlsPin, ":", "")); err != nil || len(pin) != 32 {
-						log.Fatalf("-tls-pin must be 64 hex chars (sha256)")
+						return nil, nil, errors.New("-tls-pin must be 64 hex chars (sha256)")
 					}
 				}
 				d, derr := getDesync(peer, carrier)
 				if derr != nil {
-					log.Fatalf("fake-sni: %v", derr)
+					return nil, nil, fmt.Errorf("fake-sni: %v", derr)
 				}
 				tlsOpts := wat.TLSClientOptions{ServerName: *sni, PinSHA256: pin, NoPQ: smallCH,
 					Fingerprint: *tlsFP, ECH: *echMode, ECHCache: *echCache, Frag: *tlsFrag, Logf: log.Printf,
@@ -962,7 +1034,7 @@ func main() {
 				pc, err = wat.NewTLSPoolClient(peer, *conns, tlsOpts)
 			}
 			if err != nil {
-				log.Fatalf("tls carrier: %v", err)
+				return nil, nil, fmt.Errorf("tls carrier: %v", err)
 			}
 		case "ws", "wss", "h2", "h2c", "grpc":
 			secure := carrier == "wss" || carrier == "h2" || carrier == "grpc" && !*plain
@@ -988,7 +1060,7 @@ func main() {
 				}
 				d, derr := getDesync(peer, carrier)
 				if derr != nil {
-					log.Fatalf("fake-sni: %v", derr)
+					return nil, nil, fmt.Errorf("fake-sni: %v", derr)
 				}
 				if d != nil {
 					co.DialHook = d.Wrap
@@ -996,7 +1068,7 @@ func main() {
 				}
 				if *tlsPin != "" {
 					if co.TLS.PinSHA256, err = hex.DecodeString(strings.ReplaceAll(*tlsPin, ":", "")); err != nil || len(co.TLS.PinSHA256) != 32 {
-						log.Fatalf("-tls-pin must be 64 hex chars (sha256)")
+						return nil, nil, errors.New("-tls-pin must be 64 hex chars (sha256)")
 					}
 				}
 				for _, h := range hdrs {
@@ -1013,7 +1085,7 @@ func main() {
 				}
 			}
 			if err != nil {
-				log.Fatalf("%s carrier: %v", carrier, err)
+				return nil, nil, fmt.Errorf("%s carrier: %v", carrier, err)
 			}
 		}
 		if pc != nil {
@@ -1057,7 +1129,7 @@ func main() {
 			// 4.6.3: cap reverse dial backoff at 8 s (was 30 s, which plus TLS/H2/gRPC handshake missed
 			// Iran's 32 s reverse-test probe / 25 s waitLink windows on existing *-r companions).
 			pc.SetMaxBackoff(8 * time.Second) // the client may be listening on another carrier only
-			pc.SetDialLog(carrier+" reverse dial", log.Printf)
+			pc.SetDialLog(carrier+" reverse dial", logf)
 			raw = wat.NewReverseDialRaw(pc)
 		}
 		return
@@ -1072,13 +1144,20 @@ func main() {
 	tm.SwitchAfter, tm.Cooldown = *bondSwitchAfter, *bondCooldown
 	tm.MtuAdapt = *mtuAdapt // Hornet-MTU (3.3.9): each end clamps its own send paths; off keeps every path as before
 	if len(names) == 1 {
-		pio, raw = build(bases[0])
+		var berr error
+		pio, raw, berr = build(bases[0])
+		if berr != nil {
+			return berr
+		}
 	} else { // bonded: one session over all of them
 		var kids []wat.PacketIO
 		var raws []wat.RawIO
 		var lanesPer []int
 		for _, n := range bases { // bases: build() switches on the carrier name; the suffixed names slice is the leg label
-			p, r := build(n)
+			p, r, berr := build(n)
+			if berr != nil {
+				return berr
+			}
 			kids, raws = append(kids, p), append(raws, r)
 			lanesPer = append(lanesPer, 1)
 			if n == "icmp" {
@@ -1089,7 +1168,7 @@ func main() {
 		if server {
 			raw = wat.NewMultiRaw(names, raws)
 		} else if pio, err = wat.NewBondIO(kids, wat.BondOptions{Names: names, Lanes: lanesPer, Timings: tm, Mode: *bondMode}); err != nil {
-			log.Fatal(err)
+			return err
 		}
 	}
 	// M1/M15 (3.3.0): an explicit -mtu may not exceed the carrier's own payload ceiling (a shaped carrier adds its header
@@ -1112,13 +1191,16 @@ func main() {
 		Server: server, Key: k, Paths: *lanes, MaxBps: *maxMB * 1e6, Slack: time.Duration(*slackMs) * time.Millisecond,
 		PingEvery: time.Duration(*pingEvery) * time.Second, NoMask: !*hdrMask, NoShape: !*shape,
 		LegacyMaskFlip: *legacyMaskFlip,
-		Logf:           log.Printf, Hedge: *hedge, FEC: *fecMode == "auto", FECOnLoss: fecOn, FECOffLoss: fecOff, Repair: *repair, FastRtx: *fastRtx,
+		Logf:           logf, Hedge: *hedge, FEC: *fecMode == "auto", FECOnLoss: fecOn, FECOffLoss: fecOff, Repair: *repair, FastRtx: *fastRtx,
 		BurstCap: float64(*burstCap) * 1024, RateTune: *rateTune,
 		MaxPayload: maxPayload, Bond: tm, AllowClients: allowClientPrefixes,
 		ShapeData: shapeFrac, NoiseBps: noiseBpsVal, NoiseFrom: noiseFrom, NoiseTo: noiseTo,
 		WinMax: uint64(*winMax) << 20,
 		// no CDN can sit in a reverse pool (Kharej dials Iran's IP) or in front of raw tcp/tls: TCP paces (2.4.18)
-		Direct: allReliableDirect(bases, *reverse),
+		Direct:      allReliableDirect(bases, *reverse),
+		Batch:       batchMode,
+		LossCeiling: lossCeilMode,
+		Governor:    governorMode,
 	}
 	// Scepter attach (3.5.0): the client opens the reserved management stream with the config key `pairing:`
 	// (a full watp1: line as the value, `true` for the stored file, or an explicit `false` opting out —
@@ -1130,9 +1212,9 @@ func main() {
 	// requirement — a config-key watp1: line is static by definition (revoking it means restarting the unit
 	// without the key), and a token-derived one polls the store in override mode.
 	pairPath := pairingFilePath(*cfgPath)
-	pairing, pairingOrigin, perr := scepterAttach(*pairingKey, pairPath, tokPair, log.Printf)
+	pairing, pairingOrigin, perr := scepterAttach(*pairingKey, pairPath, tokPair, logf)
 	if perr != nil {
-		log.Fatalf("pairing: %v", perr) // an explicitly provided invalid watp1: value stays fatal
+		return fmt.Errorf("pairing: %v", perr) // an explicitly provided invalid watp1: value stays fatal
 	}
 	pairingFromFile := pairingOrigin == scepterFromFile
 	cfg.Pairing = pairing
@@ -1149,9 +1231,12 @@ func main() {
 	}
 	// Scepter's tunnel.logs reads the process log (pairing.go logRing); installed only when paired, so the
 	// default run keeps its exact today log path.
-	unitLogs := &logRing{}
-	if cfg.Pairing != nil {
-		log.SetOutput(io.MultiWriter(os.Stderr, unitLogs))
+	unitLogs := opts.logRing
+	if unitLogs == nil {
+		unitLogs = &logRing{}
+		if !opts.daemonMode && cfg.Pairing != nil {
+			log.SetOutput(io.MultiWriter(os.Stderr, unitLogs))
+		}
 	}
 	var tun *tunnel
 	var srv *wat.Server
@@ -1191,7 +1276,7 @@ func main() {
 				err = fmt.Errorf("-sessions > 1 is not supported on this carrier")
 			}
 			if err != nil {
-				log.Fatalf("session %d: %v", k+1, err)
+				return fmt.Errorf("session %d: %v", k+1, err)
 			}
 			pios = append(pios, p)
 		}
@@ -1199,7 +1284,7 @@ func main() {
 		for _, p := range pios {
 			s, err := wat.NewSession(cfg, p)
 			if err != nil {
-				log.Fatal(err)
+				return err
 			}
 			list = append(list, s)
 		}
@@ -1212,26 +1297,29 @@ func main() {
 			tokBoot, _ = wat.ParsePairingTokenField(tokPair.field10, []byte(tokPair.key))
 		}
 		if *scepterCall != "" { // one-shot cockpit command (3.5.0 phase B): dial, run, print, exit
-			os.Exit(runScepterCall(tun, *scepterCall, *scepterArgs, claimsPath(*cfgPath), tokBoot))
+			return tunnelExitError{code: runScepterCall(tun, *scepterCall, *scepterArgs, claimsPath(*cfgPath), tokBoot)}
 		}
 		if cfg.Pairing != nil {
-			hub := startScepterClient(tun, *cfgPath, tokBoot)
+			hub, scepterSock := startScepterClientCtx(ctx, tun, *cfgPath, tokBoot, logf)
+			if scepterSock != nil {
+				defer scepterSock.Close()
+			}
 			// The latch's client side (owner directive 2026-11-22): `latch-port: N` on a client run means
 			// "the peer's latch is at peerhost:N" — while the tunnel is down, contact it automatically
 			// (proof + hello + ping, one attempt per latchRetryEvery) and keep the revived channel warm;
 			// -latch-dial stays the manual one-shot. Without a peer address there is nothing to dial.
 			if *latchPort > 0 && *reverse {
-				log.Printf("scepter latch: latch-port %d ignored on a reverse tunnel (the exit server's own re-dial revives it)", *latchPort)
+				logf("scepter latch: latch-port %d ignored on a reverse tunnel (the exit server's own re-dial revives it)", *latchPort)
 			} else if *latchPort > 0 {
 				host := latchPeerHost(pick(peerBy, *peer, bases[0]))
 				if host == "" {
 					log.Printf("scepter latch: latch-port %d set but the tunnel has no peer address; automatic revival off", *latchPort)
 				} else {
-					startLatchRevive(&latchRevive{
+					startLatchReviveCtx(ctx, &latchRevive{
 						alive: tun.alive, pair: cfg.Pairing,
 						claims: func() []*wat.PairingConfig { return clientExtraProofs(claimsPath(*cfgPath), tokBoot) },
 						addr:   net.JoinHostPort(host, strconv.Itoa(*latchPort)),
-						logf:   log.Printf,
+						logf:   logf,
 						inband: func() { go hub.callRaw("scepter.ping", nil, "", io.Discard) },
 					})
 				}
@@ -1241,9 +1329,9 @@ func main() {
 			if h, _, err := net.SplitHostPort(*dnsListen); err == nil && !loopbackHost(h) {
 				log.Printf("dns-listen %s is not a loopback address: anyone who can reach it can resolve names through the tunnel (an open resolver); bind it to 127.0.0.1 unless that is intended", *dnsListen)
 			}
-			dnsCloser, err := startDNSListener(*dnsListen, func() *tunnel { return tunRef.Load() }, log.Printf)
+			dnsCloser, err := startDNSListener(*dnsListen, func() *tunnel { return tunRef.Load() }, logf)
 			if err != nil {
-				log.Fatalf("dns-listen %s: %v", *dnsListen, err)
+				return fmt.Errorf("dns-listen %s: %v", *dnsListen, err)
 			}
 			defer dnsCloser.Close()
 		}
@@ -1282,38 +1370,58 @@ func main() {
 		}
 		return tun.list[0].CarrierStats() // bonded carriers run one session
 	}
-	// /stats/history's ring (P4) feeds -metrics (/stats/history) and Scepter's `history` command (3.5.0);
-	// skip the 5 s background sampler when neither is enabled (e.g. unpaired helper units).
+	// /stats/history's ring (P4) also feeds Scepter's `history` command (3.5.0); only sample every 5 s when a
+	// loopback metrics endpoint or an armed Scepter server management channel can read it.
+	localScepterNow := &scepterNow
+	localLatchNow := &latchNow
+	if opts.daemonMode {
+		localScepterNow = &atomic.Pointer[wat.ScepterState]{}
+		localLatchNow = &atomic.Pointer[latchMonitor]{}
+	}
+	reg := newRegistry()
+	if !opts.daemonMode {
+		portReg = reg
+	}
 	hist := newStatsHistory()
 	if *metrics != "" || (server && cfg.Pairing != nil) {
 		go func() {
-			for range time.Tick(5 * time.Second) {
-				st := stats()
-				s := historySample{T: time.Now().Unix(), RateBps: st.RateBps,
-					SrttMs: float64(st.SRTT) / 1e6, Streams: st.Streams, Alive: alive(),
-					BytesIn: uint64(st.BytesIn), BytesOut: uint64(st.BytesOut), PktsOut: uint64(st.PktsOut), Retrans: uint64(st.Retrans)}
-				if st.LossPct > 0 { // 0 = not measured yet (cc's last judged interval); omit the key then
-					lp := st.LossPct
-					s.LossPct = &lp
+			tk := time.NewTicker(5 * time.Second)
+			defer tk.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tk.C:
+					st := stats()
+					s := historySample{T: time.Now().Unix(), RateBps: st.RateBps,
+						SrttMs: float64(st.SRTT) / 1e6, Streams: st.Streams, Alive: alive(),
+						BytesIn: uint64(st.BytesIn), BytesOut: uint64(st.BytesOut), PktsOut: uint64(st.PktsOut), Retrans: uint64(st.Retrans)}
+					if st.LossPct > 0 { // 0 = not measured yet (cc's last judged interval); omit the key then
+						lp := st.LossPct
+						s.LossPct = &lp
+					}
+					hist.add(s)
 				}
-				hist.add(s)
 			}
 		}()
 	}
-	side = "c"
+	localSide := "c"
 	if server {
-		side = "s"
+		localSide = "s"
+	}
+	if !opts.daemonMode {
+		side = localSide
 	}
 	if quotaPath != "" { // F8: -state-dir/-state-save only move and time these files; their names stay <config>.*
-		portReg.loadQuota(quotaPath)
-		portReg.loadTotals(totalsPath, func() (uint64, uint64) { st := stats(); return st.BytesIn, st.BytesOut })
+		reg.loadQuota(quotaPath)
+		reg.loadTotals(totalsPath, func() (uint64, uint64) { st := stats(); return st.BytesIn, st.BytesOut })
 	}
 	if fileCfg != nil {
-		portReg.applyLimits(fileCfg.Limits)
-		portReg.rollPeriods(time.Now())
+		reg.applyLimits(fileCfg.Limits)
+		reg.rollPeriods(time.Now())
 	}
-	go portReg.run(stateEvery)
-	log.Printf("wattun %s up (ident base %d, lanes %d, max %.0f MB/s; host: %d CPU, %d MB RAM, %s tier, conns %d, sessions %d)",
+	go reg.runCtx(ctx, stateEvery)
+	logf("wattun %s up (ident base %d, lanes %d, max %.0f MB/s; host: %d CPU, %d MB RAM, %s tier, conns %d, sessions %d)",
 		*mode, wat.IdentBase(k), *lanes, *maxMB, hp.NumCPU, hp.TotalRAMMB, hp.Tier, *conns, *nSess)
 	if tun != nil && len(tun.list) > 1 {
 		log.Printf("%d sessions (new streams go to the least loaded live one)", len(tun.list))
@@ -1329,33 +1437,41 @@ func main() {
 		var mln net.Listener
 		mln, err := net.Listen("tcp", *metrics)
 		if err != nil {
-			log.Printf("metrics %s: %v", *metrics, err)
+			logf("metrics %s: %v", *metrics, err)
 		} else if ta, ok := mln.Addr().(*net.TCPAddr); ok && ta.Port > 0 {
-			metricsPort.Store(int32(ta.Port))
+			mp := ta.Port
+			registerMetricsPort(mp)
+			defer unregisterMetricsPort(mp)
 		}
-		go func() {
-			if mln == nil {
-				return
-			}
-			ln := mln
+		if mln != nil {
 			mux := http.NewServeMux()
-			mux.HandleFunc("/debug/pprof/", guard(pprof.Index))
-			mux.HandleFunc("/debug/pprof/profile", guard(pprof.Profile))
+			mSrv := &http.Server{Handler: mux}
+			defer mSrv.Close()
+			defer mln.Close()
+			go func() {
+				if err := mSrv.Serve(mln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+					logf("metrics server: %v", err)
+				}
+			}()
+			if *enablePprof {
+				mux.HandleFunc("/debug/pprof/", guard(pprof.Index))
+				mux.HandleFunc("/debug/pprof/profile", guard(pprof.Profile))
+			}
 			// /stats/history (P4, 2026-11-21): 5 s samples of the same totals /stats computes, 60-entry ring
 			mux.HandleFunc("/stats/history", guard(hist.serveHTTP))
 			// /scepter (3.5.0): the doctor's ONLY view of the management plane (plan D2/A.3) — pairing UUID,
 			// caps, latch state, last commands. Loopback like /stats (guard) and never forwarded to (isMetricsPort),
 			// and deliberately NOT part of /stats so no dashboard or listing picks it up.
-			mux.HandleFunc("/scepter", guard(scepterServeHTTP()))
+			mux.HandleFunc("/scepter", guard(scepterServeHTTPFor(localScepterNow, localLatchNow)))
 			mux.HandleFunc("/ports", guard(func(w http.ResponseWriter, r *http.Request) {
-				json.NewEncoder(w).Encode(portReg.snapshot(side))
+				json.NewEncoder(w).Encode(reg.snapshot(localSide))
 			}))
 			mux.HandleFunc("/quota/reset", func(w http.ResponseWriter, r *http.Request) {
 				if crossSiteRequest(r) {
 					http.Error(w, "cross-site request refused", http.StatusForbidden)
 					return
 				}
-				quotaResetHandler(w, r) // keeps its own loopback + POST checks
+				quotaResetHandlerFor(reg)(w, r) // keeps its own loopback + POST checks
 			})
 			mux.HandleFunc("/carrier/toggle", func(w http.ResponseWriter, r *http.Request) {
 				if crossSiteRequest(r) {
@@ -1410,7 +1526,7 @@ func main() {
 			}
 			mux.HandleFunc("/stats", guard(func(w http.ResponseWriter, r *http.Request) {
 				st := stats()
-				inTot, outTot := portReg.sessionTotals(st.BytesIn, st.BytesOut)
+				inTot, outTot := reg.sessionTotals(st.BytesIn, st.BytesOut)
 				out := map[string]any{
 					"bytes_in_total": inTot, "bytes_out_total": outTot,
 					"pkts_out": st.PktsOut, "pkts_in": st.PktsIn, "bytes_out": st.BytesOut, "bytes_in": st.BytesIn,
@@ -1460,7 +1576,7 @@ func main() {
 					FloorBps: st.FloorBps, Cwnd: st.Cwnd, LossTimeMs: st.LossTime.Milliseconds(),
 					PTOMs: st.PTO.Milliseconds(), LossTimerX: st.RelLossMul, WinBlocked: st.WinBlocked,
 				}
-				out["ports"] = portReg.snapshot(side)
+				out["ports"] = reg.snapshot(localSide)
 				var edges []wat.EdgeStat
 				for _, p := range tlsPools { // dialing pools: per-address health, and the client-side TLS state
 					edges = append(edges, p.Edges()...)
@@ -1492,19 +1608,25 @@ func main() {
 				}
 				json.NewEncoder(w).Encode(out)
 			}))
-			log.Println(http.Serve(ln, mux))
-		}()
+		}
 	}
 	go func() {
 		var last, prev wat.Stats // last: at the last printed line (its deltas); prev: at the previous tick
 		var lw linkWatch
 		var scvTicks int
 		var lastGCCycles uint64
-		for range time.Tick(10 * time.Second) {
+		tk := time.NewTicker(10 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+			}
 			st := stats()
 			if !server {
 				if note := lw.tick(10*time.Second, st.PktsIn, st.PktsOut-prev.PktsOut, alive()); note != "" {
-					log.Print(note)
+					logf("%s", note)
 				}
 			}
 			var nSess int
@@ -1517,17 +1639,19 @@ func main() {
 			quiet := quietStats(st, prev, nSess)
 			recentBytes := (st.BytesIn - prev.BytesIn) + (st.BytesOut - prev.BytesOut)
 			prev = st
-			scvTicks++
-			if scvTicks >= 6 { // every 60 s: return idle/post-burst heap spans to the OS (4.6.7)
-				scvTicks = 0
-				if recentBytes < 40<<20 { // skip while sustaining >= 4 MB/s bulk traffic
-					lastGCCycles = maybeScavengeMem(quiet, lastGCCycles)
+			if !opts.daemonMode {
+				scvTicks++
+				if scvTicks >= 6 { // every 60 s: return idle/post-burst heap spans to the OS (4.6.7)
+					scvTicks = 0
+					if recentBytes < 40<<20 { // skip while sustaining >= 4 MB/s bulk traffic
+						lastGCCycles = maybeScavengeMem(quiet, lastGCCycles)
+					}
 				}
 			}
 			if quiet {
 				continue
 			}
-			log.Printf("stats: streams=%d rate=%.1fMB/s srtt=%v min=%v out=%d in=%d retrans=%d errs=%d ceiling=%.1fMB/s loss=%.1f%%", st.Streams, st.RateBps/1e6,
+			logf("stats: streams=%d rate=%.1fMB/s srtt=%v min=%v out=%d in=%d retrans=%d errs=%d ceiling=%.1fMB/s loss=%.1f%%", st.Streams, st.RateBps/1e6,
 				st.SRTT.Round(time.Millisecond), st.MinRTT.Round(time.Millisecond), st.PktsOut-last.PktsOut, st.PktsIn-last.PktsIn, st.Retrans-last.Retrans, st.Dropped-last.Dropped, st.CeilingBps/1e6, st.LossPct)
 			last = st
 		}
@@ -1553,7 +1677,7 @@ func main() {
 					al.setConfigPorts(c.tcpPorts(), c.udpPorts())
 					return nil
 				},
-				onLimits: func(c *fileConfig) { portReg.applyLimits(c.Limits) },
+				onLimits: func(c *fileConfig) { reg.applyLimits(c.Limits) },
 				onMaxMB: func(mb float64) {
 					if mb <= 0 {
 						mb = defaultMaxMB
@@ -1562,7 +1686,7 @@ func main() {
 					log.Printf("config: max-mbps updated to %.2f MB/s (hot-reloaded)", mb)
 				}}
 			w.start(fileCfg)
-			go w.run()
+			go w.runCtx(ctx)
 		}
 		// Scepter server side (3.5.0): arm the management state for the attached pairing (stored .pairing
 		// file, config-key watp1: line, or token-derived — scepterAttach). The unit source exposes
@@ -1578,26 +1702,31 @@ func main() {
 			jp := filepath.Join(filepath.Dir(pairPath), ".pairing.journal")
 			var serr error
 			if scepter, serr = wat.NewScepterState(cfg.Pairing, src, jp); serr != nil {
-				log.Fatalf("scepter: %v", serr)
+				return fmt.Errorf("scepter: %v", serr)
+			}
+			defer scepter.Close()
+			if *cfgPath != "" {
+				tunLabel := sysutil.TunnelOfConfig(*cfgPath)
+				scepter.SetHostInfo(func() map[string]any { return buildScepterHostInfo(tunLabel) })
 			}
 			log.Printf("scepter: management channel armed (pairing %s, capability %s, journal %s)", cfg.Pairing.UUIDString(), wat.CapName(cfg.Pairing.Caps), jp)
 			// The write side (3.5.0 phase B): real ops over this config dir and systemd. self is this unit's
 			// name; the ops refuse to edit it — the cockpit channel rides this very unit. known is the same
 			// config-key closure the cfgWatcher uses, so a remote create accepts exactly the keys this binary
 			// parses (and the standalone action flags stay out of created tunnels).
-			ops := newFileScepterOps(filepath.Dir(pairPath), unitName, known, log.Printf)
+			ops := newFileScepterOps(filepath.Dir(pairPath), unitName, known, logf)
 			ops.denyExtra = *scepterDenyPorts
 			scepter.SetOps(ops)
-			scepterNow.Store(scepter) // the /scepter handler reads this (it registered before arming)
+			localScepterNow.Store(scepter) // the /scepter handler reads this (it registered before arming)
 			// The scepter latch (3.5.0, phase A item 4): opt-in with -latch-port next to the attached pairing.
 			var mon *latchMonitor
 			if *latchPort > 0 && *reverse {
 				// Handoff 4 R6: a reverse Kharej re-dials Iran forever, which already is the revival path; a
 				// latch listener here only adds an open port
-				log.Printf("scepter latch: latch-port %d ignored on a reverse tunnel (the exit server's own re-dial revives it)", *latchPort)
+				logf("scepter latch: latch-port %d ignored on a reverse tunnel (the exit server's own re-dial revives it)", *latchPort)
 			} else if *latchPort > 0 {
-				mon = startLatch(&latchMonitor{pair: cfg.Pairing, scepter: scepter, alive: alive, port: *latchPort,
-					lo: *allowLo, hi: *allowHi, al: al, base: cfg, logf: log.Printf})
+				mon = startLatchCtx(ctx, &latchMonitor{pair: cfg.Pairing, scepter: scepter, alive: alive, port: *latchPort,
+					lo: *allowLo, hi: *allowHi, al: al, base: cfg, logf: logf}, localLatchNow)
 				log.Printf("scepter latch: watching port %d (arms %s after every unit of the pairing goes inactive)", *latchPort, latchArmAfter)
 			}
 			// F8-revoke (2026-11-22): watch the stored pairing — file gone/unparsable disarms, a changed file
@@ -1608,34 +1737,42 @@ func main() {
 			// latch follows the credential: revoke stands it down permanently, a rotation re-arms from the
 			// new key.
 			if pairingFromFile {
-				startPairingPoller(&pairingPoller{path: pairPath, scepter: scepter, latch: mon, logf: log.Printf,
+				startPairingPollerCtx(ctx, &pairingPoller{path: pairPath, scepter: scepter, latch: mon, logf: logf,
 					interval: pairingPollInterval, seedMt: pairSeedMt, seedSz: pairSeedSz, seeded: pairSeeded})
 			} else if pairingOrigin == scepterFromToken {
 				// Handoff 4 R2: the token bootstrap is claimable — the first Iran that proves it gets a fresh
 				// credential, stored as .pairing; from then on the token alone opens nothing.
 				claim := func(p *wat.PairingConfig) error { return storePairingClaim(pairPath, p) }
 				scepter.SetClaimer(claim)
-				startPairingPoller(&pairingPoller{path: pairPath, scepter: scepter, latch: mon, logf: log.Printf,
+				startPairingPollerCtx(ctx, &pairingPoller{path: pairPath, scepter: scepter, latch: mon, logf: logf,
 					interval: pairingPollInterval, derived: pairing, reclaim: func() { scepter.SetClaimer(claim) }})
 			}
 		}
 		go func() {
 			for s := range srv.New {
-				go serve(s, *allowLo, *allowHi, al, scepter)
-				go serveDgrams(s, *allowLo, *allowHi, al, *udpIdle)
+				go serveLatchReg(s, *allowLo, *allowHi, al, scepter, nil, nil, reg, dbgLog, localDNSUpstream)
+				go serveDgramsReg(s, *allowLo, *allowHi, al, *udpIdle, reg)
 			}
 		}()
 		usr := make(chan os.Signal, 1)
-		if drainSignal != nil {
+		if !opts.daemonMode && drainSignal != nil {
 			signal.Notify(usr, drainSignal)
 			go func() { // SIGUSR1: stop taking new client sessions, exit once the current ones are gone (handover)
-				<-usr
+				select {
+				case <-ctx.Done():
+					signal.Stop(usr)
+					return
+				case <-usr:
+				}
+				signal.Stop(usr)
 				srv.Drain()
-				log.Printf("draining: no new sessions; %d active", srv.Sessions())
-				for range time.Tick(2 * time.Second) {
+				logf("draining: no new sessions; %d active", srv.Sessions())
+				tk := time.NewTicker(2 * time.Second)
+				defer tk.Stop()
+				for range tk.C {
 					if srv.Sessions() == 0 {
-						log.Printf("drained, exiting")
-						portReg.save() // the handover exit skips the signal path's save (audit 2026-10-21)
+						logf("drained, exiting")
+						reg.save() // the handover exit skips the signal path's save (audit 2026-10-21)
 						os.Exit(0)
 					}
 				}
@@ -1653,40 +1790,43 @@ func main() {
 				}
 				f := strings.Split(strings.TrimSpace(m), ":")
 				if len(f) != 2 {
-					log.Fatalf("bad -map entry %q", m)
+					return fmt.Errorf("bad -map entry %q", m)
 				}
 				lp, e1 := strconv.Atoi(f[0])
 				sp, e2 := strconv.Atoi(f[1])
 				if e1 != nil || e2 != nil || lp < 1 || lp > 65535 || sp < 1 || sp > 65535 {
 					// range too: uint16(target) would silently wrap 70000->4464 and route 0 to the speed test
-					log.Fatalf("bad -map entry %q", m)
+					return fmt.Errorf("bad -map entry %q", m)
 				}
 				pub := lp + *offset
 				if pub < 1 || pub > 65535 {
-					log.Fatalf("bad -map entry %q with -port-offset %d: listen port %d out of 1..65535", m, *offset, pub)
+					return fmt.Errorf("bad -map entry %q with -port-offset %d: listen port %d out of 1..65535", m, *offset, pub)
 				}
 				addr := net.JoinHostPort(bindAddr, strconv.Itoa(pub))
 				ln, err := listenFwdTCP(addr)
 				if err != nil {
-					log.Fatalf("listen %s: %v", addr, err)
+					return fmt.Errorf("listen %s: %v", addr, err)
 				}
-				log.Printf("forwarding %s -> server :%d", addr, sp)
-				ps := portReg.get("c", pub)
-				go acceptLoop(ln, func(c net.Conn) { forward(tun, c, sp, ps) })
+				defer ln.Close()
+				logf("forwarding %s -> server :%d", addr, sp)
+				ps := reg.get("c", pub)
+				go acceptLoopWith(ln, lim, logf, func(c net.Conn) { forward(tun, c, sp, ps) })
 			}
 		}
-		dc := newDgramClient(tun, *udpIdle)
+		dc := newDgramClientReg(tun, *udpIdle, reg)
 		for _, m := range strings.Split(*udpMaps, ",") {
 			if strings.TrimSpace(m) == "" {
 				continue
 			}
 			addr, target, err := parseUDPMap(strings.TrimSpace(m), bindHost, *offset)
 			if err != nil {
-				log.Fatal(err)
+				return err
 			}
-			if _, err := dc.listen(addr, target); err != nil {
-				log.Fatalf("listen udp %s: %v", addr, err)
+			ul, err := dc.listen(addr, target)
+			if err != nil {
+				return fmt.Errorf("listen udp %s: %v", addr, err)
 			}
+			defer ul.Close()
 			log.Printf("forwarding udp %s -> server :%d", addr, target)
 		}
 		if *cfgPath != "" { // config ports: public port N -> server port N, added and removed live
@@ -1710,22 +1850,24 @@ func main() {
 				addr := net.JoinHostPort(bindHost, strconv.Itoa(pub))
 				ln, err := listenFwdTCP(addr)
 				if err == nil {
-					log.Printf("forwarding %s -> server :%d", addr, t)
-					ps := portReg.get("c", pub)
-					go acceptLoop(ln, func(c net.Conn) { forward(tun, c, t, ps) })
+					logf("forwarding %s -> server :%d", addr, t)
+					ps := reg.get("c", pub)
+					go acceptLoopWith(ln, lim, logf, func(c net.Conn) { forward(tun, c, t, ps) })
 				}
 				return ln, err
 			})
+			defer ls.Close()
+			defer uls.Close()
 			if cfgPorts {
 				if errs := ls.apply(fileCfg.tcpMaps()); len(errs) > 0 {
-					log.Fatal(errs[0])
+					return errs[0]
 				}
 				if errs := uls.apply(fileCfg.udpMaps()); len(errs) > 0 {
-					log.Fatal(errs[0])
+					return errs[0]
 				}
 			}
 			w := &cfgWatcher{path: *cfgPath, known: known, skip: func(k string) bool { return explicit[k] }, interval: 3 * time.Second,
-				onLimits: func(c *fileConfig) { portReg.applyLimits(c.Limits) },
+				onLimits: func(c *fileConfig) { reg.applyLimits(c.Limits) },
 				onMaxMB: func(mb float64) {
 					if mb <= 0 {
 						mb = defaultMaxMB
@@ -1742,38 +1884,50 @@ func main() {
 					return errs
 				}}
 			w.start(fileCfg)
-			go w.run()
+			go w.runCtx(ctx)
 		}
 	}
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	<-sig
-	portReg.save()
+	if opts.onReady != nil {
+		opts.onReady(tunnelMeta{Carrier: *carrier, Mode: *mode, MetricsAddr: *metrics})
+	}
+	<-ctx.Done()
+	reg.save()
 	if srv != nil {
 		srv.Close()
-	} else {
+	} else if tun != nil {
 		tun.Close()
 	}
+	return nil
 }
 
 // acceptLoop runs handle for every connection until the listener is closed. Public listeners are capped so one
 // source cannot take every stream slot; a refused connection is closed right away.
 func acceptLoop(ln net.Listener, handle func(net.Conn)) {
+	acceptLoopWith(ln, publicConns, log.Printf, handle)
+}
+
+func acceptLoopWith(ln net.Listener, lim *connLimiter, logf func(string, ...any), handle func(net.Conn)) {
+	if lim == nil {
+		lim = publicConns
+	}
+	if logf == nil {
+		logf = log.Printf
+	}
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
-			log.Printf("accept: %v", err)
+			logf("accept: %v", err)
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
 		ip := remoteIP(c.RemoteAddr())
-		if !publicConns.acquire(ip) {
+		if !lim.acquire(ip) {
 			if connLimitDrops.Add(1)%100 == 1 { // say why, without one line per refused connection
-				log.Printf("refusing connections: cap reached (%s); total %d, per source IP %d; raise with max-conns (config) or -max-conns",
-					publicConns.why(ip), publicConns.max, publicConns.maxPer)
+				logf("refusing connections: cap reached (%s); total %d, per source IP %d; raise with max-conns (config) or -max-conns",
+					lim.why(ip), lim.max, lim.maxPer)
 			}
 			c.Close()
 			continue
@@ -1781,7 +1935,7 @@ func acceptLoop(ln net.Listener, handle func(net.Conn)) {
 		connLimitActive.Add(1)
 		go func() {
 			defer func() {
-				publicConns.release(ip)
+				lim.release(ip)
 				connLimitActive.Add(-1)
 			}()
 			handle(c)
@@ -1863,6 +2017,16 @@ func (l *listeners) apply(want []portMap) []error {
 	return errs
 }
 
+// Close shuts down every open listener in this set.
+func (l *listeners) Close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for m, ln := range l.active {
+		ln.Close()
+		delete(l.active, m)
+	}
+}
+
 // has reports whether listen port p is open.
 func (l *listeners) has(p int) bool {
 	l.mu.Lock()
@@ -1887,11 +2051,57 @@ func (l *listeners) target(p int) int {
 	return 0
 }
 
-// metricsPort is the port of the local metrics server (0 when off). The server never forwards a stream to it,
-// whatever the allowlist says: it exposes stats, pprof and /speedtest.
-var metricsPort atomic.Int32
+// metricsPort is the port of the local metrics server (0 when off) for standalone mode and legacy tests;
+// activeMetricsPorts tracks every metrics port across all supervised tunnels in daemon mode.
+var (
+	metricsPort        atomic.Int32
+	metricsPortsMu     sync.Mutex
+	activeMetricsPorts = map[int]int{}
+)
+
+func registerMetricsPort(p int) {
+	if p <= 0 {
+		return
+	}
+	metricsPortsMu.Lock()
+	activeMetricsPorts[p]++
+	metricsPortsMu.Unlock()
+	metricsPort.Store(int32(p))
+}
+
+func unregisterMetricsPort(p int) {
+	if p <= 0 {
+		return
+	}
+	metricsPortsMu.Lock()
+	if activeMetricsPorts[p] <= 1 {
+		delete(activeMetricsPorts, p)
+	} else {
+		activeMetricsPorts[p]--
+	}
+	metricsPortsMu.Unlock()
+}
+
+func addActiveMetricsPorts(out map[int]string) {
+	metricsPortsMu.Lock()
+	for p := range activeMetricsPorts {
+		out[p] = "active tunnel metrics"
+	}
+	metricsPortsMu.Unlock()
+	if m := int(metricsPort.Load()); m > 0 {
+		if _, ok := out[m]; !ok {
+			out[m] = "this unit's metrics"
+		}
+	}
+}
 
 func isMetricsPort(port int) bool {
+	metricsPortsMu.Lock()
+	n := activeMetricsPorts[port]
+	metricsPortsMu.Unlock()
+	if n > 0 {
+		return true
+	}
 	m := int(metricsPort.Load())
 	return m != 0 && port == m
 }
@@ -2073,6 +2283,16 @@ func serve(sess *wat.Session, lo, hi int, al *allow, scepter *wat.ScepterState) 
 // wat.ServeScepterLatch's keyed proof before any command is served, and a refused contact closes the whole
 // session. A nil latchKey is the normal in-band channel (proof unnecessary: the session is authenticated).
 func serveLatch(sess *wat.Session, lo, hi int, al *allow, scepter *wat.ScepterState, latchKey []byte, mon *latchMonitor) {
+	serveLatchReg(sess, lo, hi, al, scepter, latchKey, mon, portReg, dbg, "")
+}
+
+func serveLatchReg(sess *wat.Session, lo, hi int, al *allow, scepter *wat.ScepterState, latchKey []byte, mon *latchMonitor, reg *registry, dbgLog func(string, ...any), dnsUp string) {
+	if reg == nil {
+		reg = portReg
+	}
+	if dbgLog == nil {
+		dbgLog = dbg
+	}
 	for {
 		st, err := sess.Accept()
 		if err != nil {
@@ -2113,7 +2333,7 @@ func serveLatch(sess *wat.Session, lo, hi int, al *allow, scepter *wat.ScepterSt
 				return
 			}
 			if port == dnsRelayPort && al.relayFor(port, lo, hi) { // built-in DNS relay for -ech ladder (2.9.0)
-				serveDNSRelay(st)
+				serveDNSRelayTo(st, dnsUp)
 				return
 			}
 			if !al.ok(port, lo, hi) {
@@ -2121,7 +2341,7 @@ func serveLatch(sess *wat.Session, lo, hi int, al *allow, scepter *wat.ScepterSt
 				return
 			}
 			st.SetGroup(uint32(port))
-			ps := portReg.get("s", port)
+			ps := reg.get("s", port)
 			c, err := dialLocal(port)
 			if err != nil {
 				ps.errs.Add(1)
@@ -2134,7 +2354,7 @@ func serveLatch(sess *wat.Session, lo, hi int, al *allow, scepter *wat.ScepterSt
 				return
 			}
 			defer ps.untrack(c)
-			dbg("server stream -> %d dialed", port)
+			dbgLog("server stream -> %d dialed", port)
 			bridge(c, st, fmt.Sprintf("server :%d", port), ps, true)
 		}()
 	}

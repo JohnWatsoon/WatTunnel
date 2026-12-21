@@ -623,11 +623,15 @@ var serverTools = map[string]struct {
 	title string
 	argv  []string
 }{
-	"boost":      {"Kernel speed boost (BBR, 64 MB buffers, FQ)", []string{"boost", "--yes"}},
-	"boost-undo": {"Undo the kernel speed boost", []string{"boost", "--undo", "--yes"}},
-	"optimize":   {"Re-test every auto tunnel now", []string{"auto-optimize"}},
-	"fw-on":      {"Iranian addresses only on the client ports", []string{"iran-firewall", "on", "--yes"}},
-	"fw-off":     {"Every address on the client ports", []string{"iran-firewall", "off", "--yes"}},
+	"boost":          {"Kernel speed boost (BBR, 64 MB buffers, FQ)", []string{"boost", "--yes"}},
+	"boost-undo":     {"Undo the kernel speed boost", []string{"boost", "--undo", "--yes"}},
+	"optimize":       {"Re-test every auto tunnel now", []string{"auto-optimize"}},
+	"fw-on":          {"Iranian addresses only on the client ports", []string{"iran-firewall", "on", "--yes"}},
+	"fw-off":         {"Every address on the client ports", []string{"iran-firewall", "off", "--yes"}},
+	"daemon-on":      {"Switch to single-daemon mode", []string{"daemon", "enable"}},
+	"daemon-off":     {"Switch to per-unit services", []string{"daemon", "disable"}},
+	"daemon-reload":  {"Reload single-daemon configs", []string{"daemon", "reload"}},
+	"daemon-restart": {"Restart single-daemon engine", []string{"daemon", "restart"}},
 }
 
 func (s *Server) apiServerTool(c *call) {
@@ -1032,6 +1036,33 @@ func (s *Server) apiKharejUpdate(c *call) {
 	s.audit(c, "kharej update", c.arg[0], "accepted")
 	c.ok(map[string]any{"ok": true, "run": p["run"], "to": p["to"], "already_running": p["already_running"],
 		"note": "The exit server updates itself. Its tunnels restart, so this page loses it for about two minutes."})
+}
+
+func (s *Server) apiKharejDaemon(c *call) {
+	var in struct{ Mode string }
+	if c.json(&in) != nil || (in.Mode != "single" && in.Mode != "per-unit") {
+		c.fail(http.StatusBadRequest, "mode must be single or per-unit")
+		return
+	}
+	p, ok := s.kharejDo(c, "kharej engine mode", c.arg[0]+" -> "+in.Mode, "daemon.mode", map[string]any{"mode": in.Mode})
+	if !ok {
+		return
+	}
+	s.audit(c, "kharej engine mode", c.arg[0]+" -> "+in.Mode, "accepted")
+	if already, _ := p["already"].(bool); already {
+		c.ok(map[string]any{"ok": true, "already": true, "note": c.arg[0] + " is already in " + in.Mode + " mode."})
+		return
+	}
+	go func() {
+		time.Sleep(8 * time.Second)
+		s.syncKharej()
+	}()
+	label := "single-daemon mode"
+	if in.Mode == "per-unit" {
+		label = "per-unit services"
+	}
+	c.ok(map[string]any{"ok": true, "mode": in.Mode,
+		"note": "Switching " + c.arg[0] + " to " + label + ". Tunnels reconnect in a few seconds; it rolls back automatically if startup fails."})
 }
 
 func (s *Server) apiKharejBackup(c *call) {

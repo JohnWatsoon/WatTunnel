@@ -911,7 +911,7 @@ const TIERS=['tunnel','create','manage','full'];
 function renderKharejPage(still){
   const v=$('#vKharej');if(!S.ov)return;
   const kh=S.ov.kharej;const latest=S.ov.latest;const geo=S.ov.geo||{};
-  const sig=JSON.stringify([S.ov.host.role,latest,kh.map(k=>[k.host,k.online,k.version,k.caps,k.error,k.via,k.link,!!k.seen,!!k.res,k.res?k.res.cpus:0,k.res&&k.res.cpu_pct>=0?1:0,k.tunnels,geo[k.host]])]);
+  const sig=JSON.stringify([S.ov.host.role,latest,kh.map(k=>[k.host,k.online,k.version,k.caps,k.error,k.via,k.link,!!k.seen,!!k.res,k.res?k.res.cpus:0,k.res&&k.res.cpu_pct>=0?1:0,k.res?k.res.engine_mode:'',k.tunnels,geo[k.host]])]);
   if(still&&v.dataset.sig===sig){
     v.querySelectorAll('.ksrv').forEach(c=>{const k=kh.find(x=>x.host===c.dataset.host);if(!k)return;
       const up=c.querySelector('[data-k=kup]');if(up&&k.res&&k.res.uptime_s)up.textContent='up '+P.fmtDur(k.res.uptime_s);
@@ -932,6 +932,7 @@ function renderKharejPage(still){
     const re=P.kReconn(k);const c=el('section','card ksrv'+(k.online||re?'':' off'));if(!still)c.style.animationDelay=(0.1+i*0.08)+'s';c.dataset.host=k.host;
     const top=el('div','k-top');top.appendChild(pill(k.online?'p-up':re?'p-slow':'p-down',k.online?'online':re?'reconnecting':'unreachable'));
     if(k.version){const vc=el('span','chip n','v'+k.version);top.appendChild(vc);if(latest&&newer(latest,k.version))top.appendChild(el('span','chip upd','v'+latest+' is out'))}
+    if(k.online&&k.res&&k.res.engine_mode){const em=el('span','chip',k.res.engine_mode==='single'?'single-daemon':'per-unit');if(k.res.wat_procs)em.title=k.res.wat_procs+(k.res.wat_procs===1?' process':' processes')+' · '+k.res.wat_mem_mb.toFixed(0)+' MB RAM';top.appendChild(em)}
     top.appendChild(el('span','grow'));if(k.res&&k.res.uptime_s){const up=el('span','lab','up '+P.fmtDur(k.res.uptime_s));up.dataset.k='kup';top.appendChild(up)}
     if(k.caps)top.title='This pairing may: '+TIERS.slice(0,TIERS.indexOf(k.caps)+1).join(', ');c.appendChild(top);
     const fl=P.flaps(k,'big',24,0.04);c.appendChild(fl);
@@ -963,8 +964,12 @@ function renderKharejPage(still){
     c.appendChild(list);
     if(k.online){const t=el('div','k-acts');
       t.append(btn('Update','sec sm',()=>act('kharej/'+enc(k.host)+'/update',{title:'Update '+k.host,confirm:'The exit server downloads the latest release, checks its signature and restarts its tunnels. It rolls back by itself if the new version fails.'}).then(r=>r&&toast(r.note||'Update started'))),
-        btn('Backup','sec sm',()=>askDownload('Back up '+k.host,'kharej/'+enc(k.host)+'/backup','It holds every tunnel key of that server.')),
-        btn('Update status','sec ic push',()=>showKharejStatus(k)),
+        btn('Backup','sec sm',()=>askDownload('Back up '+k.host,'kharej/'+enc(k.host)+'/backup','It holds every tunnel key of that server.')));
+      if(k.res&&k.res.engine_mode){
+        const toSingle=k.res.engine_mode!=='single';
+        t.append(btn(toSingle?'Single-daemon':'Per-unit','sec ic',()=>act('kharej/'+enc(k.host)+'/daemon',{body:{mode:toSingle?'single':'per-unit'},title:(toSingle?'Switch '+k.host+' to single-daemon':'Switch '+k.host+' to per-unit services'),confirm:toSingle?'Runs all tunnels on '+k.host+' inside one process (cuts RAM use by ~80%). Open connections drop for a few seconds; rolls back automatically if startup fails.':'Splits tunnels on '+k.host+' back into separate services (one process per tunnel). Open connections drop for a few seconds.'}).then(r=>r&&toast(r.note||'Engine mode switch started'))));
+      }
+      t.append(btn('Update status','sec ic push',()=>showKharejStatus(k)),
         btn('Audit','sec ic',()=>showKharejAudit(k)),
         btn('Rotate pairing','sec ic',()=>act('kharej/'+enc(k.host)+'/pair-rotate',{title:'New pairing credential for '+k.host,confirm:'The exit server makes a new pairing credential; '+k.via.join(', ')+' switch to it and restart. The old one keeps working for 5 minutes.'}).then(r=>r&&toast('Pairing rotated'))));
       if(k.link)t.appendChild(removeBtn(k));c.appendChild(t)}
@@ -987,6 +992,7 @@ async function showKharejStatus(k){
   const ver=el('div','us-ver');ver.append(el('span','big2 n',j.ver?'v'+j.ver:(k.version?'v'+k.version:'–')));
   const plat=[j.goos,j.arch].filter(Boolean).join('/');if(plat)ver.appendChild(el('span','chip n',plat));
   const meta=el('div','us-meta');meta.append(pill(j.systemd?'p-up':'p-off',j.systemd?'systemd active':'no systemd'));
+  if(typeof j.daemon==='boolean')meta.append(pill(j.daemon?'p-up':'p-off',j.daemon?'single-daemon':'per-unit'));
   if(j.staged&&j.staged.bytes)meta.append(pill('p-slow','update staged · '+P.fmtBytes(j.staged.bytes)));
   hl.append(ver,meta);hero.append(hl,pill(phCls,phTxt));w.appendChild(hero);
   // last update mailbox record
@@ -1374,7 +1380,9 @@ async function loadSystem(still){
   // vitals
   const vc=card('s2','This server',h.uptime_s?'up '+P.fmtDur(h.uptime_s):'');const arcs=el('div','arcs'),ca=cpuArcSpec(h);
   arcs.append(arc(ca.label,ca.pct,ca.text,85,ca.title),arc('memory',h.mem_pct,h.mem_pct.toFixed(0)+'%',90),arc('disk',h.disk_pct,h.disk_pct.toFixed(0)+'%',90));
-  vc.appendChild(arcs);const kv=el('div','kvrow');[['clock',h.clock_synced?'synced':'not synced'],['address',h.ip||'–'],['two-factor',S.ov.twofa?'on':'off']].forEach(([k,x])=>{const d=el('div');d.append(el('span','lab',k),el('span','n'+((x==='not synced'||x==='off')?' warnc':''),x));kv.appendChild(d)});vc.appendChild(kv);g.appendChild(vc);
+  vc.appendChild(arcs);const kv=el('div','kvrow');
+  const engVal=h.engine_mode==='single'?(h.daemon_stale?'single-daemon (restart needed)':'single-daemon'):'per-unit';
+  [['clock',h.clock_synced?'synced':'not synced'],['address',h.ip||'–'],['engine',engVal],['two-factor',S.ov.twofa?'on':'off']].forEach(([k,x])=>{const d=el('div');d.append(el('span','lab',k),el('span','n'+((x==='not synced'||x==='off'||x.includes('restart'))?' warnc':''),x));kv.appendChild(d)});vc.appendChild(kv);g.appendChild(vc);
   // versions
   const vr=card('s2','Versions',latest?'latest release '+latest:'release check pending');const vl=el('div','vlist');
   const vrow=(name,ver,on)=>{const r=el('div','vrow');const behind=latest&&ver&&newer(latest,ver);r.append(el('i','kdot '+(on?(behind?'warn':'ok'):'off')),el('span','vn',name),el('span','n',ver?'v'+ver:'–'),el('span','lab',!on?'unreachable':behind?'update available':'up to date'));vl.appendChild(r)};
@@ -1387,12 +1395,20 @@ async function loadSystem(still){
   vr.append(el('p','note',behind?'Update all does the exit servers first, then this one; the page reconnects by itself.':'Every server runs the newest release.'),vt);g.appendChild(vr);
   // the manager's server tools (4.0.3)
   // each tool is a row that says what it does, grouped like the tunnel page's actions
-  const st=card('s2','Speed and access','kernel tuning, auto tunnels, who may connect');
+  const st=card('s2','Speed and access','engine mode, kernel tuning, auto tunnels, who may connect');
   const tool=(op,label,desc,confirm)=>{const r=el('button','btn arow');r.type='button';r.append(el('span','ar-n',label),el('span','ar-d',desc),el('i','ar-c'));
     r.onclick=()=>P.busy(r,act('server-tool',{body:{op},title:label,confirm,ok:'Start'}));return r};
   const tg=(title,rows)=>{const g2=el('div','ogrp');g2.appendChild(el('div','og-t',title));rows.forEach(x=>g2.appendChild(x));return g2};
   const sw=el('div','acts');
-  sw.append(tg('Speed',[tool('boost','Kernel speed boost','BBR, 64 MB socket buffers and FQ on this server','Turns on BBR, 64 MB socket buffers and FQ on this server. Safe to run again; Undo puts the old values back.'),
+  const engRows=h.engine_mode==='single'?[
+    h.daemon_stale&&tool('daemon-restart','Restart single-daemon','Running an older binary in memory — restart to apply the update','Restarts the single-daemon service so all tunnels load the new binary. Open connections drop for a few seconds.'),
+    tool('daemon-reload','Reload configs','Scan for added, removed or changed tunnel configs without restarting running tunnels','Reloads the single-daemon configuration. Active tunnels stay connected.'),
+    tool('daemon-off','Switch to per-unit services','Run each tunnel in its own isolated service instead of one shared process','Stops the single-daemon service and starts each enabled tunnel as its own service. Open connections drop for a few seconds.')
+  ].filter(Boolean):[
+    tool('daemon-on','Switch to single-daemon','Run all tunnels in one process — cuts RAM use by ~80%','Moves all enabled tunnels into one supervised process. Open connections drop for a few seconds; rolls back automatically if startup fails.')
+  ];
+  sw.append(tg('Engine mode',engRows),
+    tg('Speed',[tool('boost','Kernel speed boost','BBR, 64 MB socket buffers and FQ on this server','Turns on BBR, 64 MB socket buffers and FQ on this server. Safe to run again; Undo puts the old values back.'),
       tool('boost-undo','Undo boost','Put the kernel settings back as they were','Puts the kernel settings back as they were before the boost.'),
       tool('optimize','Re-test auto tunnels','Test every auto tunnel now, as the night run does','Tests every auto tunnel again now, as the night run does, and switches where a carrier is clearly better.')]),
     tg('Who may connect',[tool('fw-on','Iran-only clients','Only Iranian addresses reach the client ports','Only Iranian addresses may connect to the client ports of this server. Others are dropped by the firewall.'),

@@ -67,7 +67,8 @@ type cc struct {
 	ceiling      float64 // bytes per second; 0 = none
 
 	// ICMP ceiling governor (2.9.0, -governor): learns the rate ceiling under the reroute signature
-	gov govState
+	gov           govState
+	lossAwareMode int // 0 = process global lossAwareOn, >0 = forced on, <0 = forced off (4.7.0)
 
 	// diagnostics (2.4.10, /stats "cc"): what held the sender back, per tick, and why the rate was cut
 	tokLim, cwndLim bool // set by build during the current tick
@@ -287,6 +288,14 @@ func (c *cc) lossLimit() float64 {
 	return max(lossFloor, 4*b)
 }
 
+// lossAware reports whether the loss-aware ceiling is enabled for this session.
+func (c *cc) lossAware() bool {
+	if c.lossAwareMode != 0 {
+		return c.lossAwareMode > 0
+	}
+	return lossAwareOn.Load()
+}
+
 // lossStep judges one tick's loss; true when the rate was just cut.
 func (c *cc) lossStep() bool {
 	sent, lost := c.sentN, c.lostN
@@ -295,7 +304,7 @@ func (c *cc) lossStep() bool {
 		return c.reliableLoss(sent, lost)
 	}
 	c.spuriousN = 0
-	if sent < lossMinSent || !lossAwareOn.Load() {
+	if sent < lossMinSent || !c.lossAware() {
 		return false
 	}
 	loss := float64(lost) / float64(sent)

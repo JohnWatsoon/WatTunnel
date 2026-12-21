@@ -163,7 +163,12 @@ type Config struct {
 	// reserved scepter stream (sid 0) and speak the JSONL management plane (scepter.go). nil = unpaired, exactly the
 	// pre-3.5 behavior: no scepter stream is ever opened, so an old peer never sees sid 0 (both ends need 3.5.0).
 	Pairing *PairingConfig
-	Logf    func(string, ...any)
+	// Per-session overrides (4.7.0 single-daemon isolation): 0 = fall back to process global / env default,
+	// >0 = forced on, <0 = forced off. Keeps concurrent tunnels inside one process from mutating process globals.
+	Batch       int
+	LossCeiling int
+	Governor    int
+	Logf        func(string, ...any)
 }
 
 type Stats struct {
@@ -486,6 +491,8 @@ func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 	s.cc.spread = prof.Spread
 	s.cc.burstCap = cfg.BurstCap
 	s.cc.rateTune = cfg.RateTune
+	s.cc.lossAwareMode = cfg.LossCeiling
+	s.cc.gov.mode = cfg.Governor
 	s.cc.direct = prof.Reliable && cfg.Direct && !noDirect
 	s.pin = s.cc.direct && !noPin && !isChooser(pio)                      // a chooser routes by its own lanes; PinLaneBase means another path there
 	if prof.Reliable && cfg.MinBps == 2e5 && cfg.InitBps > s.cc.minRate { // default floor: never pace a TCP pool below its start rate
@@ -505,7 +512,7 @@ func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 		s.backlog = b
 	}
 	s.deathIO, _ = pio.(DeathReporter) // per-IO death counter: repairs only after THIS carrier lost a conn
-	if b, ok := pio.(BatchSender); ok && batchWanted(pio) {
+	if b, ok := pio.(BatchSender); ok && batchWantedFor(pio, cfg.Batch) {
 		s.batcher = b // BondIO and multiSubIO override SendBatch cleanly for per-path batching (4.6.7)
 	}
 	if copies(pio) {

@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -415,6 +416,10 @@ type pairingPoller struct {
 }
 
 func startPairingPoller(p *pairingPoller) {
+	startPairingPollerCtx(context.Background(), p)
+}
+
+func startPairingPollerCtx(ctx context.Context, p *pairingPoller) {
 	if p.seeded {
 		p.mt, p.sz = p.seedMt, p.seedSz
 		p.fileSeen = true
@@ -423,12 +428,23 @@ func startPairingPoller(p *pairingPoller) {
 		p.fileSeen = true
 	}
 	p.armed = true // the caller armed cfg.Pairing (from the file or the token bootstrap) before starting us
-	go p.run()
+	go p.runCtx(ctx)
 }
 
 func (p *pairingPoller) run() {
-	for range time.Tick(p.interval) {
-		p.check()
+	p.runCtx(context.Background())
+}
+
+func (p *pairingPoller) runCtx(ctx context.Context) {
+	tk := time.NewTicker(p.interval)
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+			p.check()
+		}
 	}
 }
 
@@ -742,7 +758,11 @@ func (u *unitSource) sibling(n string) (wat.ScepterTunnelInfo, bool) {
 		}
 		t.Ports = ymlPorts(string(raw))
 	}
-	if exec.Command("systemctl", "is-active", "--quiet", unitPrefix()+"@"+n).Run() == nil {
+	if sup := activeSupervisor(); sup != nil {
+		if st, ok := sup.Tunnels()[n]; ok && st.State == "active" {
+			t.State, t.Health = "active", "ok"
+		}
+	} else if exec.Command("systemctl", "is-active", "--quiet", unitPrefix()+"@"+n).Run() == nil {
 		t.State, t.Health = "active", "ok"
 	}
 	return t, true
@@ -791,6 +811,13 @@ func (u *unitSource) siblingStats(n string) (map[string]any, bool) {
 func (u *unitSource) siblingLogs(n string, tail int) ([]string, bool) {
 	if _, ok := u.sibling(n); !ok {
 		return nil, false
+	}
+	if sup := activeSupervisor(); sup != nil {
+		lines, err := sup.Logs(n, tail)
+		if err != nil {
+			return []string{}, true
+		}
+		return lines, true
 	}
 	out, _ := exec.Command("journalctl", "-u", unitPrefix()+"@"+n, "-n", strconv.Itoa(tail), "--no-pager", "-o", "cat").Output()
 	lines := []string{}

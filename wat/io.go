@@ -64,7 +64,17 @@ type RawBatchSender interface {
 
 // batchWanted: WAT_BATCH unset = batching on for ICMP (v1.8.0) and connection-pool carriers (4.6.5), off for UDP
 // unless WAT_BATCH=1; "0" = off everywhere; any other value = on everywhere.
-func batchWanted(pio any) bool {
+func batchWanted(pio any) bool { return batchWantedFor(pio, 0) }
+
+// batchWantedFor applies an optional per-session Config.Batch override (>0 on, <0 off, 0 = default/WAT_BATCH)
+// without mutating process environment variables (daemon-safe, 4.7.0).
+func batchWantedFor(pio any, mode int) bool {
+	if mode > 0 {
+		return true
+	}
+	if mode < 0 {
+		return false
+	}
 	switch os.Getenv("WAT_BATCH") {
 	case "0":
 		return false

@@ -72,12 +72,20 @@ type dgramClient struct {
 	tun       *tunnel
 	idle      time.Duration
 	refreshNS int64
+	reg       *registry
 	mu        sync.RWMutex
 	byID      map[uint64]*cflow
 }
 
 func newDgramClient(tun *tunnel, idle time.Duration) *dgramClient {
-	c := &dgramClient{tun: tun, idle: idle, refreshNS: udpRefreshNS(idle), byID: map[uint64]*cflow{}}
+	return newDgramClientReg(tun, idle, portReg)
+}
+
+func newDgramClientReg(tun *tunnel, idle time.Duration, reg *registry) *dgramClient {
+	if reg == nil {
+		reg = portReg
+	}
+	c := &dgramClient{tun: tun, idle: idle, refreshNS: udpRefreshNS(idle), reg: reg, byID: map[uint64]*cflow{}}
 	go tun.eachDatagram(c.reply)
 	go c.janitor()
 	return c
@@ -151,7 +159,11 @@ func (c *dgramClient) listen(addr string, target int) (*udpListener, error) {
 	if err != nil {
 		return nil, err
 	}
-	l := &udpListener{c: c, conn: conn, target: target, stat: portReg.get("c", conn.LocalAddr().(*net.UDPAddr).Port), flows: map[netip.AddrPort]*cflow{}}
+	reg := c.reg
+	if reg == nil {
+		reg = portReg
+	}
+	l := &udpListener{c: c, conn: conn, target: target, stat: reg.get("c", conn.LocalAddr().(*net.UDPAddr).Port), flows: map[netip.AddrPort]*cflow{}}
 	go l.readLoop()
 	return l, nil
 }
@@ -293,6 +305,15 @@ func (u *udpListeners) apply(want []portMap) []error {
 	return errs
 }
 
+func (u *udpListeners) Close() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for m, l := range u.active {
+		l.Close()
+		delete(u.active, m)
+	}
+}
+
 func (u *udpListeners) has(p int) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -315,6 +336,13 @@ type sflow struct {
 
 // serveDgrams terminates the datagram flows of one session until it ends.
 func serveDgrams(sess *wat.Session, lo, hi int, al *allow, idle time.Duration) {
+	serveDgramsReg(sess, lo, hi, al, idle, portReg)
+}
+
+func serveDgramsReg(sess *wat.Session, lo, hi int, al *allow, idle time.Duration, reg *registry) {
+	if reg == nil {
+		reg = portReg
+	}
 	flows := map[uint64]*sflow{} // owned solely by this goroutine: zero mutex locking per datagram
 	refreshNS := udpRefreshNS(idle)
 	defer func() {
@@ -369,7 +397,7 @@ func serveDgrams(sess *wat.Session, lo, hi int, al *allow, idle time.Duration) {
 					udpFlowCapDrop.Add(1)
 					continue
 				}
-				stat := portReg.get("s", d.Port)
+				stat := reg.get("s", d.Port)
 				if !stat.dgramOK(true, len(d.Data)) {
 					continue
 				}

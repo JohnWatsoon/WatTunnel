@@ -9,6 +9,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -839,12 +840,23 @@ func (r *registry) resetQuota(port int) bool {
 // run is the 1 s ticker: rates, peaks, quota enforcement, and a state save every saveEvery (0 = only on shutdown,
 // from -state-save / F8).
 func (r *registry) run(saveEvery time.Duration) {
+	r.runCtx(context.Background(), saveEvery)
+}
+
+func (r *registry) runCtx(ctx context.Context, saveEvery time.Duration) {
+	tk := time.NewTicker(time.Second)
+	defer tk.Stop()
 	n := 0
-	for range time.Tick(time.Second) {
-		r.tick()
-		n++
-		if saveEvery > 0 && time.Duration(n)*time.Second%saveEvery == 0 {
-			r.save()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+			r.tick()
+			n++
+			if saveEvery > 0 && time.Duration(n)*time.Second%saveEvery == 0 {
+				r.save()
+			}
 		}
 	}
 }
@@ -946,23 +958,29 @@ func (r *registry) snapshot(side string) map[string]portSnapshot {
 
 // quotaResetHandler: POST /quota/reset?port=N, loopback callers only.
 func quotaResetHandler(w http.ResponseWriter, r *http.Request) {
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-		http.Error(w, "loopback only", http.StatusForbidden)
-		return
+	quotaResetHandlerFor(portReg)(w, r)
+}
+
+func quotaResetHandlerFor(reg *registry) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			http.Error(w, "loopback only", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		p, err := strconv.Atoi(r.URL.Query().Get("port"))
+		if err != nil {
+			http.Error(w, "bad port", http.StatusBadRequest)
+			return
+		}
+		if !reg.resetQuota(p) {
+			http.Error(w, "unknown port", http.StatusNotFound)
+			return
+		}
+		fmt.Fprintf(w, "{\"port\":%d,\"reset\":true}\n", p)
 	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
-		return
-	}
-	p, err := strconv.Atoi(r.URL.Query().Get("port"))
-	if err != nil {
-		http.Error(w, "bad port", http.StatusBadRequest)
-		return
-	}
-	if !portReg.resetQuota(p) {
-		http.Error(w, "unknown port", http.StatusNotFound)
-		return
-	}
-	fmt.Fprintf(w, "{\"port\":%d,\"reset\":true}\n", p)
 }

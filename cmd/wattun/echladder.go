@@ -39,6 +39,13 @@ const maxDNSMsgLen = 4096
 // same one-shot shape as serveSpeedTest. No allowlist check: like target 0, it is built-in, never a local
 // service, and a DNS query carries no more information than the tunnel's own handshake already does.
 func serveDNSRelay(st *wat.Stream) {
+	serveDNSRelayTo(st, dnsRelayUpstream)
+}
+
+func serveDNSRelayTo(st *wat.Stream, upstream string) {
+	if upstream == "" {
+		upstream = dnsRelayUpstream
+	}
 	defer st.CloseWrite()
 	var q [2]byte // the port header was already read by serve(); read the query length next
 	if _, err := io.ReadFull(st, q[:]); err != nil {
@@ -55,7 +62,7 @@ func serveDNSRelay(st *wat.Stream) {
 	ctx, cancel := context.WithTimeout(context.Background(), dnsRelayTimeout)
 	defer cancel()
 	var d net.Dialer
-	pc, err := d.DialContext(ctx, "udp", dnsRelayUpstream)
+	pc, err := d.DialContext(ctx, "udp", upstream)
 	if err != nil {
 		return
 	}
@@ -71,7 +78,7 @@ func serveDNSRelay(st *wat.Stream) {
 	}
 	if n >= 12 && buf[2]&0x02 != 0 {
 		// Upstream indicated truncation (TC=1): query upstream over TCP for the full untruncated answer
-		if tcpConn, err := d.DialContext(ctx, "tcp", dnsRelayUpstream); err == nil {
+		if tcpConn, err := d.DialContext(ctx, "tcp", upstream); err == nil {
 			defer tcpConn.Close()
 			_ = tcpConn.SetDeadline(time.Now().Add(dnsRelayTimeout))
 			qlenHdr := [2]byte{byte(len(query) >> 8), byte(len(query))}

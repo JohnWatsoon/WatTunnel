@@ -237,9 +237,6 @@ func spin(label string, fn func() error) error {
 // ---- update ----
 
 func managerPath() string {
-	if P.Sandbox && P.Mgr == "/usr/local/bin/wattun-manager" {
-		return filepath.Join(filepath.Dir(P.Bin), "wattun-manager")
-	}
 	return P.Mgr
 }
 
@@ -480,6 +477,35 @@ func resolveOfflineBundle(src, dst string) (string, bool) {
 // restartStale offers to restart tunnels still on the replaced binary and
 // checks they switched.
 func restartStale() bool {
+	if DaemonActive() {
+		if !isStale(P.DaemonUnit) {
+			Ok("All running tunnels use wattun " + BinVersion() + ".")
+			return true
+		}
+		Warn(P.DaemonUnit + " is still running the OLD binary in RAM.")
+		Hint("Restarting " + P.DaemonUnit + " reloads every tunnel on " + BinVersion() + " (open connections drop for a few seconds).")
+		if !Confirm("Restart "+P.DaemonUnit+" now?", true) {
+			Hint("Later: systemctl restart " + P.DaemonUnit + " (or Settings → Single-daemon).")
+			return true
+		}
+		step("Restarting "+P.DaemonUnit, func() bool { return Systemctl("restart", P.DaemonUnit) == nil })
+		cl := daemonClient()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			if cl != nil {
+				if _, err := cl.Health(); err == nil {
+					break
+				}
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		if isStale(P.DaemonUnit) {
+			Err(P.DaemonUnit + " is still on the old binary (see: journalctl -u " + P.DaemonUnit + ").")
+			return false
+		}
+		Ok(P.DaemonUnit + " now runs wattun " + BinVersion() + ".")
+		return true
+	}
 	st := staleTunnels()
 	if len(st) == 0 {
 		Ok("All running tunnels use wattun " + BinVersion() + ".")
@@ -538,6 +564,15 @@ func rollback(yes bool) {
 		Err("Roll back failed; check " + P.Bin + " and " + prev + ".")
 		return
 	}
+	if P.EngineBin != "" && P.EngineBin != P.Bin && fileExists(P.EngineBin+".prev") {
+		eprev := P.EngineBin + ".prev"
+		erb := P.EngineBin + ".rb"
+		if copyFile(P.EngineBin, erb, 0o755) == nil && os.Rename(eprev, P.EngineBin) == nil {
+			_ = os.Rename(erb, eprev)
+		} else {
+			_ = os.Remove(erb)
+		}
+	}
 	Ver = BinVersion()
 	Ok("Rolled back: wattun is now " + BOLD + Ver + RST + ".")
 	restartStale()
@@ -574,7 +609,7 @@ func bundleCmd(arch, out string) bool {
 	defer os.RemoveAll(bdir)
 	sub := filepath.Join(bdir, "wattun-offline-"+arch)
 	_ = os.MkdirAll(sub, 0o755)
-	files := []string{"install.sh", "wattun-linux-" + arch, "wattun-manager", "SHA256SUMS", "SHA256SUMS.sig"}
+	files := []string{"install.sh", "wattun-linux-" + arch, "SHA256SUMS", "SHA256SUMS.sig"}
 	if err := spin("Downloading release files for linux/"+arch, func() error {
 		for _, f := range files {
 			if err := download(filepath.Join(sub, f), base+"/"+f); err != nil {
@@ -707,8 +742,11 @@ func uninstallAll() bool {
 			_ = os.Remove(f)
 		}
 	}
-	for _, f := range []string{"/etc/systemd/system/" + P.Prefix + "@.service", P.Bin, P.Bin + ".prev"} {
-		_ = os.Remove(f)
+	_ = Systemctl("disable", "--now", P.DaemonUnit)
+	for _, f := range []string{"/etc/systemd/system/" + P.Prefix + "@.service", "/etc/systemd/system/" + P.DaemonUnit, P.Bin, P.Bin + ".prev", P.EngineBin, P.EngineBin + ".prev"} {
+		if f != "" {
+			_ = os.Remove(f)
+		}
 	}
 	optDir := "/opt/" + P.Prefix
 	if P.Sandbox {
@@ -735,6 +773,7 @@ func uninstallAll() bool {
 		}
 	} else {
 		_ = os.Remove(P.Mgr)
+		_ = os.Remove("/usr/local/bin/wattun-manager")
 	}
 	return true
 }
@@ -766,7 +805,10 @@ func runEnvArgs() []string {
 	if os.Getenv("WAT_BIN") != "" || P.Sandbox {
 		a = append(a, "--setenv=WAT_BIN="+P.Bin)
 	}
-	for _, k := range []string{"WAT_AUTO_RUN", "WAT_GO_MGR"} {
+	if os.Getenv("WAT_ENGINE_BIN") != "" || P.Sandbox {
+		a = append(a, "--setenv=WAT_ENGINE_BIN="+engineBin())
+	}
+	for _, k := range []string{"WAT_AUTO_RUN"} {
 		if v := os.Getenv(k); v != "" {
 			a = append(a, "--setenv="+k+"="+v)
 		}
@@ -804,22 +846,42 @@ func cdnTunnelP(n string) bool {
 }
 
 func healAutoHelpers(parent string) {
+	healAutoHelpersSnap(parent, nil)
+}
+
+func healAutoHelpersSnap(parent string, snap map[string]UnitState) {
 	if !IsAutoKharej(parent) {
 		return
 	}
 	trimmed := AutoIsTrimmed(parent)
-	if !trimmed && (!IsEnabled(Unit(parent)) || !IsActive(Unit(parent))) {
+	unitActive := func(u string) bool {
+		if snap != nil {
+			if st, ok := snap[Unit(u)]; ok {
+				return st.Active
+			}
+		}
+		return IsActive(Unit(u))
+	}
+	unitEnabled := func(u string) bool {
+		if snap != nil {
+			if st, ok := snap[Unit(u)]; ok {
+				return st.Enabled
+			}
+		}
+		return IsEnabled(Unit(u))
+	}
+	if !trimmed && (!unitEnabled(parent) || !unitActive(parent)) {
 		return
 	}
 	for _, u := range autoHelpers(parent) {
 		if trimmed {
-			if !IsEnabled(Unit(u)) {
+			if !unitEnabled(u) {
 				continue
 			}
-		} else if !IsEnabled(Unit(u)) {
+		} else if !unitEnabled(u) {
 			_ = Systemctl("enable", Unit(u))
 		}
-		if !IsActive(Unit(u)) {
+		if !unitActive(u) {
 			envLogger("wattun-heal", "auto helper "+u+" is down, restarting")
 			_ = Systemctl("restart", Unit(u))
 		}
@@ -843,16 +905,60 @@ func slaVal(f, key string) int {
 func heal() {
 	_ = os.MkdirAll(P.Run, 0o755)
 	healPanel()
-	for _, n := range ManagedTunnels() {
-		if Role(n) != "Iran" || !IsEnabled(Unit(n)) {
+	managed := ManagedTunnels()
+	var unitNames []string
+	seenUnit := map[string]bool{}
+	addUnit := func(n string) {
+		u := Unit(n)
+		if !seenUnit[u] {
+			seenUnit[u] = true
+			unitNames = append(unitNames, u)
+		}
+	}
+	for _, n := range managed {
+		addUnit(n)
+		if Role(n) == "Kharej" && IsAutoKharej(n) {
+			for _, hu := range autoHelpers(n) {
+				addUnit(hu)
+			}
+		}
+	}
+	snap := UnitStates(unitNames)
+	hasSnap := len(snap) > 0
+	snapActive := func(n string) bool {
+		if hasSnap {
+			if st, ok := snap[Unit(n)]; ok {
+				return st.Active
+			}
+		}
+		return IsActive(Unit(n))
+	}
+	snapEnabled := func(n string) bool {
+		if hasSnap {
+			if st, ok := snap[Unit(n)]; ok {
+				return st.Enabled
+			}
+		}
+		return IsEnabled(Unit(n))
+	}
+	for _, n := range managed {
+		if Role(n) != "Iran" || !snapEnabled(n) {
 			continue
 		}
 		f := filepath.Join(P.Run, n+".down")
 		cyc := filepath.Join(P.Run, n+".cycles")
 		bf := filepath.Join(P.Run, n+".sla_breach")
 		sb := filepath.Join(P.Run, n+".sla_bytes")
+		snapInactive := func(n string) bool {
+			if hasSnap {
+				if st, ok := snap[Unit(n)]; ok {
+					return st.State == "inactive"
+				}
+			}
+			return ShowProp(Unit(n), "ActiveState") == "inactive"
+		}
 		// no metrics: nothing to judge by, never count it as down
-		if Cfg(n, "metrics") == "" || !IsActive(Unit(n)) && ShowProp(Unit(n), "ActiveState") == "inactive" {
+		if Cfg(n, "metrics") == "" || !snapActive(n) && snapInactive(n) {
 			rmAll(f, cyc, bf, sb)
 			continue
 		}
@@ -911,13 +1017,20 @@ func heal() {
 		autoDropUnit(u)
 	}
 	pruneOrphanStateFiles()
-	for _, n := range ManagedTunnels() {
+	for _, n := range cleanOrphanUnits() {
+		envLogger("wattun-heal", "disabled orphan unit without config: "+n)
+	}
+	for _, n := range managed {
 		if Role(n) == "Kharej" && IsAutoKharej(n) {
 			if yml, err := os.Stat(filepath.Join(P.Conf, n+".yml")); slow ||
 				!fileExists(filepath.Join(P.Conf, n+"-r.yml")) && err == nil && time.Since(yml.ModTime()) < 10*time.Minute {
 				autoSyncCompanion(n)
 			}
-			healAutoHelpers(n)
+			var s map[string]UnitState
+			if hasSnap {
+				s = snap
+			}
+			healAutoHelpersSnap(n, s)
 		}
 	}
 }

@@ -6,7 +6,7 @@
 
 **تونل رمزنگاری‌شده‌ی سریع و فوق‌سبک (ایران ⇄ خارج) که در سخت‌ترین شرایط فیلترینگ هم وصل می‌ماند — حتی وقتی فقط پینگ رد می‌شود.**
 
-[![Release](https://img.shields.io/badge/release-v4.6.6-blue?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel/releases)
+[![Release](https://img.shields.io/badge/release-v4.7.0-blue?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go)](go.mod)
 ![Platform](https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-lightgrey?style=flat-square)
@@ -177,8 +177,9 @@ WAT_CURL_PROXY=socks5h://127.0.0.1:1080 bash install.sh
 
 ## مصرف منابع
 
+- **حالت تک‌پردازه / Single-Daemon (۴٫۷ به بعد):** همه‌ی تونل‌ها درون یک پردازه‌ی واحد `wattund.service` با زمان‌اجرا و بافرهای مشترک اجرا می‌شوند — مصرف رم یک سرور خارج با ۵۲ تونل فعال از **۶۲۹ مگابایت به ۷۱ تا ۸۴ مگابایت (−۸۷ تا −۸۹٪)** و سرور ایران با ۳ تونل شلوغ (۶۱۷ استریم هم‌زمان) از **۱۱۰ مگابایت به ۵۳ مگابایت** کاهش می‌یابد و `wattun heal` ظرف **۸۰ تا ۱۰۵ میلی‌ثانیه** تمام می‌شود. روی نصب تازه به‌صورت پیش‌فرض فعال است و روی نصب‌های قبلی با یک کلیک از پنل وب یا دستور `wattun daemon enable` فعال می‌شود.
 - **رمزنگاری سخت‌افزاری (۴٫۶ به بعد):** روی پردازنده‌های دارای AES-NI یا ARMv8-AES به‌صورت خودکار **AES-128-GCM** را در همان دست‌دادن اولیه مذاکره می‌کند (بدون تأخیر اضافه) و با نسخه‌های قدیمی‌تر بدون مشکل روی ChaCha20-Poly1305 می‌ماند.
-- **حداقل Allocation:** هسته‌ی نسخه‌ی ۴٫۶ با ساخت بدون کپی بسته‌ها، بافرهای ۶۴ کیلوبایتی مشترک و پنجره‌ی replay ۱۶ کیلوبایتی، allocation کریرها را **۹۸ تا ۹۹٫۵٪** به ازای هر ۶۴ کیلوبایت کاهش داده و سرعت loopback را بیش از ۲ برابر کرده است.
+- **حداقل Allocation:** ساخت بدون کپی بسته‌ها، بافرهای ۶۴ کیلوبایتی مشترک و پنجره‌ی replay ۱۶ کیلوبایتی، allocation کریرها را **۹۸ تا ۹۹٫۵٪** به ازای هر ۶۴ کیلوبایت کاهش داده و سرعت loopback را بیش از ۲ برابر کرده است.
 - **مصرف رم ناچیز:** در حالت بیکار فقط **۱۰ تا ۱۷ مگابایت رم** (۰٫۱ تا ۰٫۲٪ یک هسته، حدود ۱۱٫۵ مگابایت ترافیک روزانه)، برای ۵۰۰ استریم بیکار حدود **۴٫۲ مگابایت** (قبلاً ۶۴ مگابایت) و برای یک تونل ICMP شلوغ با ۲۵۰ تا ۳۰۰ کاربر هم‌زمان حدود **۴۰ مگابایت رم**.
 
 ---
@@ -191,6 +192,7 @@ WAT_CURL_PROXY=socks5h://127.0.0.1:1080 bash install.sh
 wattun                 # داشبورد تعاملی (تونل‌ها، آمار، لاگ، تست کریر، تنظیمات)
 wattun panel on        # فعال‌سازی / نمایش پنل وب (پشتیبانی از --domain panel.example.com)
 wattun status          # وضعیت تک‌خطی همه‌ی تونل‌ها
+wattun daemon status   # وضعیت حالت تک‌پردازه (enable | disable | reload | restart)
 wattun ports NAME      # ویرایش زنده‌ی پورت‌ها روی هر دو سرور (بدون ری‌استارت)
 wattun test NAME       # عیب‌یابی مسیر + تست سرعت
 wattun update          # آپدیت باینری و منیجر با برگشت خودکار در صورت خطا

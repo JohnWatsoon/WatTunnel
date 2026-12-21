@@ -6,7 +6,7 @@
 
 **Fast, ultra-lightweight encrypted port forwarding (Entry ⇄ Exit) that stays connected on heavily filtered networks — even when only ping gets through.**
 
-[![Release](https://img.shields.io/badge/release-v4.6.6-blue?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel/releases)
+[![Release](https://img.shields.io/badge/release-v4.7.0-blue?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go)](go.mod)
 ![Platform](https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-lightgrey?style=flat-square)
@@ -152,8 +152,9 @@ On a clean unfiltered link, WatTunnel still halves interactive latency compared 
 
 ## Resource Usage
 
+- **Single-daemon mode (4.7+):** runs all tunnels inside one `wattund.service` process sharing a single Go runtime and buffer pools — cutting a 52-tunnel exit server from **629 MB to 71–84 MB RAM (−87% to −89%)** and a 3-tunnel production entry server (617 active streams) from **110 MB to 53 MB RAM**, with `wattun heal` finishing in **~80–105 ms**. Enabled by default on fresh installs; existing installs can switch anytime from the web panel or `wattun daemon enable`.
 - **Hardware crypto (4.6+):** automatically negotiates **AES-128-GCM** on CPUs with AES-NI / ARMv8-AES inside the existing handshake (zero extra RTT), falling back seamlessly to ChaCha20-Poly1305 with older peers.
-- **Near-zero allocations:** the 4.6 core uses zero-copy packet builds, pooled 64 KB receive slabs, and a 16 KB bitset replay window — cutting carrier allocations by **98–99.5%** per 64 KB and more than doubling loopback throughput.
+- **Near-zero allocations:** zero-copy packet builds, pooled 64 KB receive slabs, and a 16 KB bitset replay window — cutting carrier allocations by **98–99.5%** per 64 KB and more than doubling loopback throughput.
 - **Tiny memory footprint:** **10–17 MB RAM** idle (0.1–0.2% CPU, ~11.5 MB/day keepalive), **~4.2 MB** for 500 idle streams (down from ~64 MB), and **~40 MB RAM** on a busy ICMP tunnel with 250–300 live users.
 
 ---
@@ -164,6 +165,7 @@ On a clean unfiltered link, WatTunnel still halves interactive latency compared 
 wattun                 # interactive dashboard (tunnels, stats, logs, carrier test, settings)
 wattun panel on        # enable / show the web panel (supports --domain panel.example.com)
 wattun status          # one-line status for every tunnel
+wattun daemon status   # single-daemon supervisor status (enable | disable | reload | restart)
 wattun ports NAME      # edit forwarded ports live across both servers (zero restart)
 wattun test NAME       # connection diagnostics + speed test
 wattun update          # update binary & manager with automatic rollback

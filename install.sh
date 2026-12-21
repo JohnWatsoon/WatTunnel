@@ -4,21 +4,22 @@
 # Options:
 #   --version vX.Y.Z   install that release instead of the latest
 #   --force            reinstall even when the same version is already installed
+#   --daemon           switch existing per-unit tunnels to single-daemon mode (wattund.service)
+#   --per-unit         keep per-unit services (wattun@.service) instead of single-daemon on fresh installs
 #   --uninstall        stop every tunnel and remove WatTun (asks before deleting /etc/wattun)
 # Environment:
 #   WAT_PROXY=https://ghproxy.net/   prefix for every GitHub URL (when github.com is blocked). Trust-on-first-use:
-#                                    a mirror could change the installer script itself. The release binary and
-#                                    manager are RSA-verified against the signed SHA256SUMS when it ships them.
+#                                    a mirror could change the installer script itself. The release binary is
+#                                    RSA-verified against the signed SHA256SUMS.
 #   WAT_CURL_PROXY=socks5h://...     HTTP/SOCKS5 proxy passed to curl -x for GitHub downloads and tag resolution
 #   WAT_OFFLINE_DIR=/path/to/dir     directory containing an unpacked offline release bundle (binary + SHA256SUMS*)
-#   WAT_ALLOW_UNSIGNED_MANAGER=1     install wattun-manager from raw.githubusercontent for a release that does not
-#                                    ship it (unsigned; only if you trust the source)
 #   WAT_REPO=owner/name              fork to install from
 #   WAT_SIG_PUB=/path/to/pub.pem     another release-signing public key (forks)
 #   WAT_SKIP_CHECKSUM=1              install a local dist/ binary that has no .sha256 file
 #   WAT_NO_ANIM=1                    no animations (also automatic when output is not a terminal)
 #   NO_COLOR=1                       no colours
-# Installs: /usr/local/bin/wattun, /usr/local/bin/wattun-manager, /etc/systemd/system/wattun@.service, /etc/wattun/
+# Installs: /usr/local/bin/wattun, /usr/local/bin/wattun-manager -> /usr/local/bin/wattun (compat symlink),
+#           /etc/systemd/system/wattund.service, /etc/systemd/system/wattun@.service, /etc/wattun/
 set -uo pipefail
 shopt -s extglob
 
@@ -27,9 +28,13 @@ PROXY=${WAT_PROXY:-}
 BIN=${WAT_BIN:-/usr/local/bin/wattun}
 MGR=${WAT_MGR:-/usr/local/bin/wattun-manager}
 UNIT=${WAT_UNIT:-/etc/systemd/system/wattun@.service}
+DAEMON_UNIT=${WAT_DAEMON_UNIT:-/etc/systemd/system/wattund.service}
 CONF=${WAT_CONF:-/etc/wattun}
+RUN=${WAT_RUN:-/run/wattun}
 VERSION=latest
 FORCE=0
+DAEMON_MODE=0
+PER_UNIT_MODE=0
 MODE=install
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || echo /nonexistent)
 # Local files (dist/ build, offline bundle, wattun-manager) are used only when this script sits in a real checkout or
@@ -299,6 +304,8 @@ Usage: bash install.sh [options]
 Options:
   --version vX.Y.Z   Install that specific release instead of the latest
   --force            Reinstall even when the same version is already installed
+  --daemon           Switch existing per-unit tunnels to single-daemon mode (wattund.service)
+  --per-unit         Keep per-unit services (wattun@.service) instead of single-daemon on fresh installs
   --uninstall        Stop all tunnels and remove WatTun from this server
   -h, --help         Show this help screen
 
@@ -319,6 +326,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --version) [ $# -ge 2 ] || die "--version needs a value (example: --version v2.10.2)"; VERSION=$2; shift 2 ;;
     --force) FORCE=1; shift ;;
+    --daemon) DAEMON_MODE=1; shift ;;
+    --per-unit) PER_UNIT_MODE=1; shift ;;
     --uninstall) MODE=uninstall; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
@@ -360,12 +369,13 @@ uninstall() {
   for u in $(systemctl list-units --all --plain --no-legend 'wattun@*' 2>/dev/null | awk '{print $1}'); do
     systemctl disable --now "$u" >/dev/null 2>&1 || true
   done
+  systemctl disable --now wattund.service >/dev/null 2>&1 || true
   systemctl disable --now wattun-heal.timer >/dev/null 2>&1 || true
   systemctl disable --now wattun-auto-optimize.timer >/dev/null 2>&1 || true
   systemctl disable --now wattun-panel.service >/dev/null 2>&1 || true
 
   ok "Removed the unit files"
-  rm -f "$UNIT" /etc/systemd/system/wattun-heal.service /etc/systemd/system/wattun-heal.timer /etc/systemd/system/wattun-auto-optimize.service /etc/systemd/system/wattun-auto-optimize.timer /etc/systemd/system/wattun-panel.service
+  rm -f "$UNIT" "$DAEMON_UNIT" /etc/systemd/system/wattun-heal.service /etc/systemd/system/wattun-heal.timer /etc/systemd/system/wattun-auto-optimize.service /etc/systemd/system/wattun-auto-optimize.timer /etc/systemd/system/wattun-panel.service
   systemctl daemon-reload
 
   ok "Removed $BIN and $MGR"
@@ -540,7 +550,7 @@ step_stage1_verify_env() {
   DETAIL="linux/$ARCH · $OS_DISTRO · $RAM_TOTAL · $SYSTEMD_VER"
 }
 
-# Stage 2: Binary & Manager Retrieval
+# Stage 2: Binary Retrieval (native Go wattun carries engine, daemon, manager, and web panel)
 step_stage2_retrieve_payload() {
   local base ldir=''
   if [ -f "$HERE/dist/$NAME" ]; then ldir="$HERE/dist"
@@ -577,45 +587,6 @@ step_stage2_retrieve_payload() {
       return 3
     fi
   fi
-
-  # Retrieve manager payload. Prefer $ldir/wattun-manager so signed dist/ copies win over working-tree edits.
-  # raw.githubusercontent is only an opt-in fallback for releases that predate the asset, never through a proxy.
-  if [ -n "$ldir" ] && [ -f "$ldir/wattun-manager" ]; then
-    cp "$ldir/wattun-manager" "$TMP/mgr"
-    [ "$LOCAL_SIG" = 1 ] && MGR_FROM_REL=1
-  elif [ -f "$HERE/wattun-manager" ]; then
-    cp "$HERE/wattun-manager" "$TMP/mgr"
-    [ "$LOCAL_SIG" = 1 ] && MGR_FROM_REL=1
-  elif [ -f "$HERE/dist/wattun-manager" ]; then
-    cp "$HERE/dist/wattun-manager" "$TMP/mgr"
-    [ "$LOCAL_SIG" = 1 ] && MGR_FROM_REL=1
-  elif [ -n "$DL_BASE" ] && fetch "$DL_BASE/wattun-manager" "$TMP/mgr"; then
-    MGR_FROM_REL=1
-  elif [ "${WAT_ALLOW_UNSIGNED_MANAGER:-0}" != 1 ]; then
-    ERRMSG="this release does not ship a signed wattun-manager; refusing to install an unsigned copy (set WAT_ALLOW_UNSIGNED_MANAGER=1 only if you trust the source)"; return 1
-  elif fetch "https://raw.githubusercontent.com/$REPO/${WAT_MGR_REF:-main}/wattun-manager" "$TMP/mgr"; then
-    [ -n "$PROXY" ] && { ERRMSG="this release does not ship wattun-manager; refusing to fetch it unsigned through WAT_PROXY"; return 1; }
-    WARNINGS+=("wattun-manager comes from main, not from the signed release (WAT_ALLOW_UNSIGNED_MANAGER=1)")
-    DETAIL="$DETAIL · manager unsigned"
-  elif [ -n "$TAG" ] && fetch "https://raw.githubusercontent.com/$REPO/$TAG/wattun-manager" "$TMP/mgr"; then
-    [ -n "$PROXY" ] && { ERRMSG="this release does not ship wattun-manager; refusing to fetch it unsigned through WAT_PROXY"; return 1; }
-    WARNINGS+=("wattun-manager comes from $TAG, not from the signed release (WAT_ALLOW_UNSIGNED_MANAGER=1)")
-    DETAIL="$DETAIL · manager unsigned"
-  else
-    ERRMSG="could not download wattun-manager"; return 1
-  fi
-  head -c 2 "$TMP/mgr" | grep -q '#!' || { ERRMSG="wattun-manager payload is corrupt"; return 1; }
-  if [ "${WAT_REQUIRE_SANDBOX:-0}" = 1 ] && ! grep -q 'WAT_PREFIX' "$TMP/mgr"; then
-    ERRMSG="the downloaded wattun-manager lacks sandbox support; preserving current version"; return 1
-  fi
-  if [ -f "$MGR" ]; then
-    local vold vnew
-    vold=$(sed -n 's/^MGR_VERSION=\([0-9]\{10\}\).*/\1/p' "$MGR" 2>/dev/null | head -n1)
-    vnew=$(sed -n 's/^MGR_VERSION=\([0-9]\{10\}\).*/\1/p' "$TMP/mgr" | head -n1)
-    if [ -n "$vold" ] && [ -n "$vnew" ] && [ "$vnew" -lt "$vold" ]; then
-      ERRMSG="the downloaded wattun-manager ($vnew) is older than installed ($vold); keeping current version"; return 1
-    fi
-  fi
 }
 
 # Stage 3: Cryptographic Signature & SHA-256 Verification
@@ -635,10 +606,6 @@ step_verify_sig() {
     ERRMSG="release RSA signature failed verification (download tampered with)"; return 1
   fi
   grep -qx -- "$got  $NAME" "$sums" || { ERRMSG="binary hash missing from signed SHA256SUMS"; return 1; }
-  if [ "$MGR_FROM_REL" = 1 ]; then
-    got=$(sha256sum "$TMP/mgr" | awk '{print $1}')
-    grep -qx -- "$got  wattun-manager" "$sums" || { ERRMSG="manager hash missing from signed SHA256SUMS"; return 1; }
-  fi
   DETAIL="RSA-SHA256 verified · $DETAIL"
 }
 
@@ -659,16 +626,14 @@ step_stage3_verify_crypto() {
   chmod 755 "$TMP/wattun"
   NEW=$("$TMP/wattun" -version 2>&1 | awk '{print $2; exit}')
   [ -n "$NEW" ] || { ERRMSG="retrieved binary failed execution on this host"; return 1; }
-  bash -n "$TMP/mgr" 2>/dev/null || { ERRMSG="retrieved wattun-manager failed bash syntax check"; return 1; }
 }
 
 # Stage 4: Binary & Permission Installation
 step_stage4_install_binaries() {
   [ -x "$BIN" ] && OLD=$("$BIN" -version 2>/dev/null | awk '{print $2; exit}')
   if [ "$OLD" = "$NEW" ] && [ "$FORCE" = 0 ]; then
-    # Binary already current, install/update manager
-    install -m 755 "$TMP/mgr" "$MGR.new" && mv -f "$MGR.new" "$MGR" || { ERRMSG="cannot write $MGR"; return 1; }
-    DETAIL="$NEW current · manager updated"
+    ln -sf "$BIN" "$MGR" 2>/dev/null || true
+    DETAIL="$NEW current"
     return 2
   fi
 
@@ -687,13 +652,15 @@ step_stage4_install_binaries() {
   local now; now=$("$BIN" -version 2>/dev/null | awk '{print $2; exit}')
   [ "$now" = "$NEW" ] || { ERRMSG="$BIN reports ${now:-nothing} after installing $NEW"; return 1; }
 
-  install -m 755 "$TMP/mgr" "$MGR.new" && mv -f "$MGR.new" "$MGR" || { ERRMSG="cannot write $MGR"; return 1; }
+  # Replace legacy bash wattun-manager with a symlink to native Go wattun so existing muscle memory and cron jobs keep working.
+  ln -sf "$BIN" "$MGR" || { ERRMSG="cannot link $MGR -> $BIN"; return 1; }
   DETAIL="$NEW -> ${BIN%/*}"
 }
 
 # Stage 5: Systemd Service Unit Generation
 step_stage5_systemd_setup() {
   mkdir -p "$CONF" && chmod 700 "$CONF"
+  mkdir -p "$RUN" && chmod 755 "$RUN"
   cat >"$TMP/unit" <<'EOF'
 [Unit]
 Description=WatTun Anti-Censorship Tunnel (%i)
@@ -734,15 +701,83 @@ ReadWritePaths=/etc/wattun /run/wattun
 [Install]
 WantedBy=multi-user.target
 EOF
-  # WAT_BIN override (2026-11-20 review F6): the heredoc stays quoted, so the documented WAT_BIN path is
-  # substituted afterwards — without this the unit always ExecStart'd /usr/local/bin/wattun, silently
-  # ignoring the override (systemd would restart the old binary forever)
-  sed -i "s|^ExecStart=.*|ExecStart=$BIN -config /etc/wattun/%i.yml|" "$TMP/unit"
+  sed -i "s|^ExecStart=.*|ExecStart=$BIN -config $CONF/%i.yml|" "$TMP/unit"
   if ! cmp -s "$TMP/unit" "$UNIT" 2>/dev/null; then
     install -m 644 "$TMP/unit" "$UNIT" || { ERRMSG="cannot write $UNIT"; return 1; }
   fi
+
+  cat >"$TMP/daemon_unit" <<'EOF'
+[Unit]
+Description=WatTun Single-Daemon Multi-Tunnel Supervisor (wattun)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/wattun -daemon -conf-dir /etc/wattun -run-dir /run/wattun -sock /run/wattun/daemon.sock
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=2
+LimitNOFILE=1048576
+LimitMEMLOCK=infinity
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_PACKET AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RuntimeDirectory=wattun
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/etc/wattun /run/wattun
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  sed -i "s|^ExecStart=.*|ExecStart=$BIN -daemon -conf-dir $CONF -run-dir $RUN -sock $RUN/daemon.sock|" "$TMP/daemon_unit"
+  sed -i "s|^ReadWritePaths=.*|ReadWritePaths=$CONF $RUN|" "$TMP/daemon_unit"
+  if ! cmp -s "$TMP/daemon_unit" "$DAEMON_UNIT" 2>/dev/null; then
+    install -m 644 "$TMP/daemon_unit" "$DAEMON_UNIT" || { ERRMSG="cannot write $DAEMON_UNIT"; return 1; }
+  fi
+
+  # Migrate existing heal/retest units from bash wattun-manager to native Go wattun.
+  for uf in /etc/systemd/system/wattun-heal.service /etc/systemd/system/wattun-bondretest-*.service; do
+    if [ -f "$uf" ] && grep -q '/usr/local/bin/wattun-manager' "$uf" 2>/dev/null; then
+      sed -i "s|/usr/local/bin/wattun-manager|$BIN|g" "$uf"
+    fi
+  done
+
   systemctl daemon-reload || { ERRMSG="systemctl daemon-reload failed"; return 1; }
-  DETAIL="${UNIT##*/} (sandboxed)"
+
+  # Single-daemon is the default for fresh installs (unless --per-unit). Upgrades of existing per-unit servers
+  # keep wattun@* running with zero downtime unless --daemon is explicitly passed.
+  local active_per_unit=0 active_daemon=0
+  if systemctl list-units --plain --no-legend --state=active 'wattun@*.service' 2>/dev/null | grep -q .; then
+    active_per_unit=1
+  fi
+  if systemctl is-active -q wattund.service 2>/dev/null; then
+    active_daemon=1
+  fi
+  if [ "$DAEMON_MODE" = 1 ]; then
+    "$BIN" daemon enable >/dev/null 2>&1 || WARNINGS+=("daemon migration failed; run: wattun daemon enable")
+    DETAIL="wattund.service (single-daemon active) + wattun@.service"
+  elif [ "$active_daemon" = 1 ]; then
+    DETAIL="wattund.service kept active (restart it to load $NEW)"
+  elif [ "$active_per_unit" = 0 ] && [ "$PER_UNIT_MODE" = 0 ] && [ "${WAT_REQUIRE_SANDBOX:-0}" != 1 ]; then
+    systemctl enable --now wattund.service >/dev/null 2>&1 || true
+    DETAIL="wattund.service (single-daemon ready) + wattun@.service"
+  else
+    DETAIL="wattun@.service kept active (zero downtime; run 'wattun daemon enable' to switch)"
+  fi
 }
 
 # Stage 6: Kernel Network Tuning (bbr, fq and large socket buffers; wattun boost --undo opts out)
@@ -768,7 +803,7 @@ step_stage6_kernel_boost() {
     DETAIL="skipped (container)"
     return 2
   fi
-  "$MGR" boost auto >/dev/null 2>&1 || true
+  "$BIN" boost auto >/dev/null 2>&1 || true
   cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo "")
   qdisc=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null || echo "")
   DETAIL="${cc:-bbr} · ${qdisc:-fq} · 64 MB buffers"
@@ -892,11 +927,19 @@ is_hidden() { # the pairing link, auto helpers and reverse companions: never cou
 }
 if [ -z "${OLD:-}" ] && [ "$(id -u)" -eq 0 ]; then
   kept=0
-  while IFS= read -r n; do
-    [ -n "$n" ] || continue
-    systemctl is-enabled -q "wattun@$n" 2>/dev/null && continue
-    systemctl --quiet enable --now "wattun@$n" >/dev/null 2>&1 && { is_hidden "$n" || kept=$((kept+1)); }
-  done < <(tunnel_list)
+  if systemctl is-active -q wattund.service 2>/dev/null; then
+    while IFS= read -r n; do
+      [ -n "$n" ] || continue
+      if "$BIN" daemon status 2>/dev/null | awk -v t="$n" '$1 == t && $2 == "active" { f=1 } END { exit !f }'; then continue; fi
+      "$BIN" start "$n" >/dev/null 2>&1 && { is_hidden "$n" || kept=$((kept+1)); }
+    done < <(tunnel_list)
+  else
+    while IFS= read -r n; do
+      [ -n "$n" ] || continue
+      systemctl is-enabled -q "wattun@$n" 2>/dev/null && continue
+      systemctl --quiet enable --now "wattun@$n" >/dev/null 2>&1 && { is_hidden "$n" || kept=$((kept+1)); }
+    done < <(tunnel_list)
+  fi
   said=0
   [ "$kept" -gt 0 ] && ok "Started $kept tunnel$([ "$kept" = 1 ] || echo s) kept from the last install" && said=1
   if [ -f "$CONF/panel.conf" ] && ! systemctl is-enabled -q wattun-panel 2>/dev/null; then
@@ -904,15 +947,33 @@ if [ -z "${OLD:-}" ] && [ "$(id -u)" -eq 0 ]; then
   fi
   [ "$said" = 1 ] && echo
 fi
-total=0; running=0; stale_names=''
+total=0; running=0; stale_names=''; daemon_stale=0
 is_stale() {
   local pid; pid=$(systemctl show -p MainPID --value "wattun@$1" 2>/dev/null)
   [ -n "$pid" ] && [ "$pid" != 0 ] && [[ "$(readlink "/proc/$pid/exe" 2>/dev/null)" == *"(deleted)"* ]]
 }
+is_daemon_stale() {
+  local pid; pid=$(systemctl show -p MainPID --value wattund.service 2>/dev/null)
+  [ -n "$pid" ] && [ "$pid" != 0 ] && [[ "$(readlink "/proc/$pid/exe" 2>/dev/null)" == *"(deleted)"* ]]
+}
+daemon_running=0
+daemon_up_names=' '
+if systemctl is-active -q wattund.service 2>/dev/null; then
+  daemon_running=1
+  is_daemon_stale && daemon_stale=1
+  while IFS= read -r _dn; do
+    [ -n "$_dn" ] && daemon_up_names="$daemon_up_names$_dn "
+  done < <("$BIN" daemon status 2>/dev/null | awk '$2 == "active" { print $1 }')
+  if [ "$daemon_up_names" = " " ] && [ -f "$CONF/.daemon-enabled" ]; then
+    while IFS= read -r _dn; do
+      [ -n "$_dn" ] && daemon_up_names="$daemon_up_names$_dn "
+    done <"$CONF/.daemon-enabled"
+  fi
+fi
 while IFS= read -r n; do
   [ -n "$n" ] || continue
   if is_hidden "$n"; then
-    if systemctl is-active -q "wattun@$n" 2>/dev/null && is_stale "$n"; then
+    if [ "$daemon_running" = 0 ] && systemctl is-active -q "wattun@$n" 2>/dev/null && is_stale "$n"; then
       p=''; [ -f "$CONF/$n.autoext" ] && read -r p <"$CONF/$n.autoext" 2>/dev/null || true
       [ -z "$p" ] && [ "${n%-r}" != "$n" ] && p=${n%-r}
       p=${p:-$n}
@@ -921,7 +982,9 @@ while IFS= read -r n; do
     continue
   fi
   total=$((total+1))
-  if systemctl is-active -q "wattun@$n" 2>/dev/null; then
+  if [ "$daemon_running" = 1 ]; then
+    case "$daemon_up_names" in *" $n "*) running=$((running+1)) ;; esac
+  elif systemctl is-active -q "wattun@$n" 2>/dev/null; then
     running=$((running+1))
     if is_stale "$n"; then
       case " $stale_names " in *" $n "*) ;; *) stale_names="$stale_names $n" ;; esac
@@ -938,16 +1001,23 @@ else
   title="Installed $NEW"
 fi
 
+mode_label="per-unit"
+[ "$daemon_running" = 1 ] && mode_label="single-daemon (wattund.service)"
 box "$title" \
   "${GRY}command   ${RST} ${CYN}wattun${RST}" \
   "${GRY}binary    ${RST} $BIN" \
+  "${GRY}engine    ${RST} $mode_label" \
   "${GRY}config    ${RST} $CONF · $total tunnel$([ "$total" = 1 ] || echo s) ($running running)" \
   "${GRY}rollback  ${RST} ${prev:-none}${prev:+ ${GRY}(wattun -> Settings -> v)${RST}}"
 
-if [ -n "$stale_names" ]; then
+if [ "$daemon_stale" = 1 ]; then
+  echo
+  warn "wattund.service is still running the old binary in RAM — restart it to load $NEW: wattun daemon restart"
+elif [ -n "$stale_names" ]; then
   echo
   warn "Still running the old binary:${stale_names}"
   hint "Restart them to load $NEW: wattun, then s, then r (open connections drop)."
+  hint "Tip: single-daemon mode runs all tunnels in one process (~80% less RAM): wattun daemon enable"
 fi
 echo
 

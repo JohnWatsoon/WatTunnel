@@ -421,6 +421,7 @@ var scepterMutations = map[string]bool{
 	"test.open":      true,
 	"test.close":     true,
 	"update.run":     true,
+	"daemon.mode":    true,
 
 	// U0 audit coverage (2026-11-23): a PSK rotation rewrites the tunnel files, a credential rotation
 	// rewrites the .pairing store, a mute flips a bonded path's manual state — all change Kharej, so all
@@ -739,7 +740,8 @@ type ScepterState struct {
 	// drill the raw ring behaviour — the same seam pattern as nowf.
 	evWindow time.Duration
 	src      ScepterSource
-	ops      ScepterOps // the write side (phase B); nil until SetOps — then write commands answer unknown_cmd
+	ops      ScepterOps            // the write side (phase B); nil until SetOps — then write commands answer unknown_cmd
+	hostInfo func() map[string]any // per-tunnel hello host-info override (4.7.0 single-daemon)
 	journal  *ScepterJournal
 	audit    *ScepterAudit // the shared command audit (plan E.3); nil without a persistent journal dir
 	rate     scepterRate
@@ -789,6 +791,28 @@ type ScepterRec struct {
 }
 
 const scepterRecent = 16
+
+// Close releases resources held by the state (such as the append-only journal fd).
+func (ss *ScepterState) Close() {
+	if ss == nil {
+		return
+	}
+	ss.mu.Lock()
+	j := ss.journal
+	ss.mu.Unlock()
+	j.Close()
+}
+
+// SetHostInfo installs a per-state host-info callback for scepter.hello (overrides package-global
+// ScepterHostInfo so concurrent tunnels in single-daemon mode each report their own tunnel name).
+func (ss *ScepterState) SetHostInfo(fn func() map[string]any) {
+	if ss == nil {
+		return
+	}
+	ss.mu.Lock()
+	ss.hostInfo = fn
+	ss.mu.Unlock()
+}
 
 // NewScepterState builds the state for a pairing. journalPath may be empty (no journal). src may be nil (the
 // tunnel-listing commands answer empty until the binary wires a source). When journalPath is set, the shared
@@ -1186,7 +1210,8 @@ var scepterCmds = map[string]scepterCmd{
 	// Phase D (operations). doctor.fetch answers from the state itself (basic doc) and is enriched by the
 	// ops when armed — deliberately NOT needsOps. The update pair and the config-dir reads are ops-only.
 	"update.status": {minCap: CapManage, fn: cmdUpdateStatus, needsOps: true},
-	"update.run":    {minCap: CapFull, fn: cmdUpdateRun, needsOps: true}, // the one CapFull command (plan D4)
+	"update.run":    {minCap: CapFull, fn: cmdUpdateRun, needsOps: true},  // CapFull (plan D4)
+	"daemon.mode":   {minCap: CapFull, fn: cmdDaemonMode, needsOps: true}, // 4.7.0: switch single-daemon vs per-unit
 	"doctor.fetch":  {minCap: CapManage, fn: cmdDoctorFetch},
 	"backup.export": {minCap: CapFull, fn: cmdBackupExport, needsOps: true}, // Handoff 4 R5: every tunnel key rides it
 	"audit.tail":    {minCap: CapManage, fn: cmdAuditTail, needsOps: true},
@@ -1449,7 +1474,12 @@ func cmdHello(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
 	p := map[string]any{
 		"ver": Version, "v": scepterV, "caps": CapName(caps), "uuid": uuid, "state_seq": ss.StateSeq(),
 	}
-	if ScepterHostInfo != nil {
+	ss.mu.Lock()
+	hi := ss.hostInfo
+	ss.mu.Unlock()
+	if hi != nil {
+		p["host"] = hi()
+	} else if ScepterHostInfo != nil {
 		p["host"] = ScepterHostInfo() // 3.6.1: an extra key, which an older cockpit ignores
 	}
 	return p, CodeOK
@@ -2210,6 +2240,33 @@ func ValidScepterTag(s string) bool {
 		}
 	}
 	return true
+}
+
+// ScepterDaemonOps is an optional extension of ScepterOps implemented by servers that can switch
+// between single-daemon (wattund.service) and per-unit (wattun@*.service) engine modes (4.7.0).
+type ScepterDaemonOps interface {
+	DaemonMode(mode string) (map[string]any, int)
+}
+
+// cmdDaemonMode: daemon.mode {mode: "single"|"per-unit"} — switches this server's engine mode remotely.
+func cmdDaemonMode(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
+	dops, ok := ss.ops.(ScepterDaemonOps)
+	if !ok {
+		return map[string]any{"cmd": req.Cmd}, CodeUnknownCmd
+	}
+	mode, ok := argString(req.Args, "mode")
+	if !ok || (mode != "single" && mode != "per-unit") {
+		return map[string]any{"mode": mode, "why": "mode must be single or per-unit"}, CodeBadRequest
+	}
+	if !ss.updateRate.allow(ss.nowf()) {
+		return map[string]any{"resource": "update"}, CodeRateLimited
+	}
+	pre := ss.StateSeq()
+	p, code := dops.DaemonMode(mode)
+	if code == CodeOK {
+		p = ss.writeTail(p, req, pre)
+	}
+	return p, code
 }
 
 // cmdUpdateStatus: update.status — engine version, wattun.prev evidence, unit states and the update mailbox.

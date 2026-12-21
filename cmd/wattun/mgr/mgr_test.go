@@ -160,7 +160,7 @@ func TestUsageTextVerbatimShape(t *testing.T) {
 		"  blackout NAME [SNI|PRESET] turn on resilience",
 		"  matrix NAME",
 		"  heal                  restart the entry tunnels whose link is down (used by the timer)",
-		"Sandbox: WAT_PREFIX=wattest wattun-manager",
+		"Sandbox: WAT_PREFIX=wattest wattun",
 	} {
 		if !strings.Contains(usageText, want) {
 			t.Errorf("usage lost %q", want)

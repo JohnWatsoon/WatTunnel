@@ -273,7 +273,7 @@ func scepterExec(tunnel, cmd string, args map[string]any) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), scepterCallTimeout)
 	defer cancel()
-	c := exec.CommandContext(ctx, P.Bin, "-config", filepath.Join(P.Conf, tunnel+".yml"),
+	c := exec.CommandContext(ctx, engineBin(), "-config", filepath.Join(P.Conf, tunnel+".yml"),
 		"-scepter-call", cmd, "-scepter-args", string(aj))
 	var stdout, stderr bytes.Buffer
 	c.Stdout, c.Stderr = &stdout, &stderr
@@ -490,7 +490,7 @@ var scepterPairToTimeout = scepterCallTimeout
 var scepterPairTo = func(tunnel, line string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), scepterPairToTimeout)
 	defer cancel()
-	c := exec.CommandContext(ctx, P.Bin, "-config", filepath.Join(P.Conf, tunnel+".yml"), "-pair-to", line)
+	c := exec.CommandContext(ctx, engineBin(), "-config", filepath.Join(P.Conf, tunnel+".yml"), "-pair-to", line)
 	out, err := c.CombinedOutput()
 	if err != nil {
 		if len(out) > 0 {

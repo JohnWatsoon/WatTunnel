@@ -114,6 +114,12 @@ func New(cfg *Config, be Backend, dataDir string) *Server {
 
 // Run loads FILE, makes the certificate if needed and serves until the process ends.
 func Run(file string, be Backend) error {
+	return RunContext(context.Background(), file, be)
+}
+
+// RunContext is Run bound to ctx: when ctx is cancelled (e.g. SIGTERM from systemd), it drains
+// active requests for up to 2 seconds and closes the listener so restarts never wait for TimeoutStopSec.
+func RunContext(ctx context.Context, file string, be Backend) error {
 	cfg, err := LoadConfig(file)
 	if err != nil {
 		return err
@@ -148,8 +154,22 @@ func Run(file string, be Backend) error {
 		IdleTimeout:       120 * time.Second,
 		ErrorLog:          log.New(discard{}, "", 0), // TLS handshake noise from scanners
 	}
+	if ctx != nil && ctx.Done() != nil {
+		go func() {
+			<-ctx.Done()
+			shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := srv.Shutdown(shutCtx); err != nil {
+				_ = srv.Close()
+			}
+		}()
+	}
 	log.Printf("panel: listening on :%d (TLS)", cfg.Port)
-	return srv.ListenAndServeTLS("", "")
+	err = srv.ListenAndServeTLS("", "")
+	if err == http.ErrServerClosed && ctx != nil && ctx.Err() != nil {
+		return nil
+	}
+	return err
 }
 
 type discard struct{}

@@ -174,7 +174,30 @@ type poolConn struct {
 // Local to each end: the sender of a direction decides, so set it on both.
 var PoolTCPCC = "bbr"
 
-var poolTCPCCInUse atomic.Pointer[string]
+var (
+	poolTCPCCOverride atomic.Pointer[string]
+	poolTCPCCInUse    atomic.Pointer[string]
+)
+
+// SetPoolTCPCC updates the default pool TCP congestion control atomically (daemon-safe replacement for
+// direct writes to PoolTCPCC; "" or "system" keeps the kernel default).
+func SetPoolTCPCC(cc string) {
+	if cc == "system" {
+		cc = ""
+	}
+	v := cc
+	poolTCPCCOverride.Store(&v)
+}
+
+func currentPoolTCPCC() string {
+	if p := poolTCPCCOverride.Load(); p != nil {
+		return *p
+	}
+	if PoolTCPCC == "system" {
+		return ""
+	}
+	return PoolTCPCC
+}
 
 // PoolTCPCCInUse is the congestion control the last pool socket ended up with ("" = no pool socket yet / not Linux).
 func PoolTCPCCInUse() string {
@@ -240,20 +263,35 @@ var poolLowat = func() int {
 // tunePoolSocket applies the pool's TCP options (nodelay, lowat, user timeout, BBR) to the underlying TCP socket.
 // Called by newPoolConn and directly by HTTP/2 listeners/dialers (where rawTCP(h2Conn) cannot reach the TCP socket).
 func tunePoolSocket(c net.Conn) {
+	tunePoolSocketCC(c, "")
+}
+
+func tunePoolSocketCC(c net.Conn, ccOverride string) {
 	if tc := rawTCP(c); tc != nil {
 		tc.SetNoDelay(true)
 		setNotsentLowat(tc, poolLowat) // a stalled conn must block its writer, not swallow megabytes
 		if poolUserTimeout > 0 {
 			setUserTimeout(tc, poolUserTimeout) // a blackholed conn dies in seconds, not after ~15 min of kernel retries
 		}
-		if cc := setCongestion(tc, PoolTCPCC); cc != "" {
+		ccName := ccOverride
+		switch ccName {
+		case "":
+			ccName = currentPoolTCPCC()
+		case "system":
+			ccName = ""
+		}
+		if cc := setCongestion(tc, ccName); cc != "" {
 			poolTCPCCInUse.Store(&cc)
 		}
 	}
 }
 
 func newPoolConn(c net.Conn) *poolConn {
-	tunePoolSocket(c)
+	return newPoolConnCC(c, "")
+}
+
+func newPoolConnCC(c net.Conn, ccOverride string) *poolConn {
+	tunePoolSocketCC(c, ccOverride)
 	pc := &poolConn{c: c, tc: rawTCP(c), q: make(chan []byte, poolQueue), done: make(chan struct{}), born: time.Now()}
 	poolLive.Store(pc, struct{}{})
 	return pc

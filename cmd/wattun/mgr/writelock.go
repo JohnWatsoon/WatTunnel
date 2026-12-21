@@ -1,15 +1,15 @@
 package mgr
 
-import "errors"
-
-var errWriteBusy = errors.New("another change is being saved, try again")
+import "github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 
 // lockDir is $RUN without needing InitPaths (the engine's Kharej ops take the write lock too).
 func lockDir() string {
-	if P.Run != "" {
-		return P.Run
-	}
-	return envOr("WAT_RUN", "/run/"+envOr("WAT_PREFIX", "wattun"))
+	return sysutil.LockDir(P.Run)
+}
+
+// WriteLock is the one-writer lock shared by the engine, daemon, console, and web panel.
+func WriteLock() (func(), error) {
+	return sysutil.WriteLock(P.Run)
 }
 
 // withWriteLock runs fn under WriteLock.
