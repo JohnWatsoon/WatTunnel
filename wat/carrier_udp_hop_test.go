@@ -10,6 +10,27 @@ import (
 )
 
 // Wraith: every source port carries at most 1.5N packets, and replies to the newest port reach Recv.
+// A client with little to send must not stay on a port the filter may have cut (4.7.1).
+func TestUDPHopReplacesOldPort(t *testing.T) {
+	u, err := NewUDPClient("127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+	if err := u.SetHop(100); err != nil {
+		t.Fatal(err)
+	}
+	port := func() int { c, _, _ := u.hop.take(1); return c.LocalAddr().(*net.UDPAddr).Port }
+	a := port()
+	if b := port(); b != a {
+		t.Fatalf("changed port after one packet: %d, %d", a, b)
+	}
+	u.hop.born = time.Now().Add(-2 * hopAge)
+	if b := port(); b == a {
+		t.Fatal("kept an old port")
+	}
+}
+
 func TestUDPHopRotatesSourcePort(t *testing.T) {
 	srv, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

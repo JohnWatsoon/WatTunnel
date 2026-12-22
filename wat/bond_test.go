@@ -391,6 +391,26 @@ func TestPathSetTriesEveryLegWhenDeaf(t *testing.T) {
 	}
 }
 
+// A client asks once after its last unanswered packet and stops when the answer arrives; a server never does (4.7.1).
+func TestPathSetProbesAfterLastPacket(t *testing.T) {
+	for _, srv := range []bool{false, true} {
+		ps := newPathSet([]string{"a"}, true, PathTimings{}, srv)
+		ps.onSend(0, 60)
+		if out := ps.tick(); len(out) != 0 {
+			t.Errorf("srv %v: probed at once: %v", srv, out)
+		}
+		ps.p[0].lastSend = time.Now().Add(-1100 * time.Millisecond)
+		if out := ps.tick(); srv != (len(out) == 0) {
+			t.Errorf("srv %v: probes %v", srv, out)
+		}
+		ps.onAck(0, 50*time.Millisecond)
+		ps.p[0].lastSend = time.Now().Add(-1100 * time.Millisecond)
+		if out := ps.tick(); len(out) != 0 {
+			t.Errorf("srv %v: probed after the answer: %v", srv, out)
+		}
+	}
+}
+
 // (b) unblock: the self-probe revives the dead carrier and it carries traffic again (production backoff is 2 s ..
 // 30 s so a revival is at most ~30 s after the path heals; the test uses short timings and checks the mechanism).
 func TestBondProbeRevives(t *testing.T) {

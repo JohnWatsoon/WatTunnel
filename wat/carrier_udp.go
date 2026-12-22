@@ -52,9 +52,10 @@ type udpHop struct {
 	n      int
 	peer   *net.UDPAddr
 	laddr  *net.UDPAddr
-	mu     sync.Mutex // guards c, left
+	mu     sync.Mutex // guards c, left, born
 	c      *net.UDPConn
 	left   int
+	born   time.Time
 	rx     chan hopRxItem
 	retire chan hopRetire
 	done   chan struct{}
@@ -64,6 +65,10 @@ type udpHop struct {
 }
 
 const hopGrace = 500 * time.Millisecond // > the path RTT (~40-100 ms): replies to the old port still land
+
+// hopAge (4.7.1): a port is also replaced once it is this old. The server answers the newest port and the filter counts its
+// packets too: a client that had little to send stayed on a cut port, and the server could not reach it any more.
+const hopAge = 250 * time.Millisecond
 
 // SetHop turns Wraith on: rotate the source socket every n..1.5n packets (n >= 2; 0 = off). Call before the first Send.
 func (u *UDPClient) SetHop(n int) error {
@@ -194,16 +199,16 @@ func (h *udpHop) read(c *net.UDPConn) {
 func (h *udpHop) take(want int) (*net.UDPConn, int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.left <= 0 {
+	if now := time.Now(); h.left <= 0 || now.Sub(h.born) > hopAge {
 		c, err := net.DialUDP("udp", h.laddr, h.peer)
 		if err != nil {
 			return h.c, 1, err // fd exhaustion and the like: keep sending on the old socket rather than drop
 		}
 		old := h.c
-		h.c, h.left = c, h.quota()
+		h.c, h.left, h.born = c, h.quota(), now
 		go h.read(c)
 		select {
-		case h.retire <- hopRetire{c: old, at: time.Now().Add(hopGrace)}:
+		case h.retire <- hopRetire{c: old, at: now.Add(hopGrace)}:
 		default:
 			_ = old.Close()
 		}

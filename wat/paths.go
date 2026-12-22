@@ -1244,7 +1244,10 @@ func (ps *pathSet) tick() []int {
 			p.gap = min(p.gap*2, ps.cfg.ProbeMax)
 			p.nextProbe = now.Add(p.gap)
 			out = append(out, i)
-		case p.state == pLive && now.Sub(p.lastSend) > ps.cfg.IdleProbe:
+		case p.state == pLive && (now.Sub(p.lastSend) > ps.cfg.IdleProbe ||
+			// 4.7.1: a downloading client sends only acks, and nothing at all once the server cannot reach it. Ask after
+			// the last ones. Client only: two ends doing this would answer each other's probes forever.
+			!ps.srv && !p.firstUnacked.IsZero() && now.Sub(p.lastSend) > ps.cfg.Silence):
 			p.lastSend = now
 			out = append(out, i)
 		}
