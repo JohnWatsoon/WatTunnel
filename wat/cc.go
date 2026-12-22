@@ -46,8 +46,11 @@ type cc struct {
 	reliable bool
 	anyRel   bool // bond: at least one live path is TCP-based, so judge delay by tickMin even alongside udp (3.3.8)
 	spread   bool // Profile.Spread: path spread is not our queue, judge delay by tickMin (udp-hop, 3.3.9)
-	// 4.7.1: the delay the current routes have without a queue of ours, 0 until learned (see routeCuts)
+	// 4.7.1: the delay the current routes have without a queue of ours, 0 until learned (see routeTicks)
 	routeRTT, cutFrom time.Duration
+	minCand           time.Duration // fastest sample since minRTT was set
+	flat              int           // cuts in a row that left the delay where it was
+	ackAge            time.Duration // spread: the oldest a packet lately was when its ack came (4.7.1), see lossTime
 	tickMin           time.Duration
 	// relLeg: the next sample comes from the TCP leg of a bond that is paced by delay (a udp leg is live). It says
 	// nothing about a queue: the kernel paces a socket that has sent little at ~1 MB/s, so a 16 KB datagram takes 14 ms
@@ -561,8 +564,15 @@ func (c *cc) sample(rtt time.Duration, now time.Time) {
 		// actually at the drain floor (the queue is empty) may move minRTT up, to follow a genuine path change.
 		stale = stale && c.draining && c.inflight <= c.drainFloor()
 	}
+	if c.minCand == 0 || rtt < c.minCand {
+		c.minCand = rtt
+	}
 	if c.minRTT == 0 || rtt < c.minRTT || stale {
-		c.minRTT, c.minRTTAt = rtt, now
+		c.minRTT = rtt
+		if stale && (c.spread || c.anyRel) && !c.reliable {
+			c.minRTT = c.minCand // the best of the last window, not a sample that may sit in our queue
+		}
+		c.minRTTAt, c.minCand = now, 0
 	}
 	c.gov.govSample(rtt, c.rate, now) // the governor watches base-RTT jumps (2.9.0)
 	if c.relLeg {
@@ -593,6 +603,7 @@ func (c *cc) tick(now time.Time) {
 	case !c.limited:
 		c.diag.AppLimited++
 	}
+	c.ackAge -= c.ackAge / 128
 	busy := c.cwndLim || c.tokLim || c.heldLim
 	c.tokLim, c.cwndLim, c.heldLim = false, false, false
 	cut := c.lossStep()
@@ -603,6 +614,9 @@ func (c *cc) tick(now time.Time) {
 		c.tickReliable(now, cut, busy)
 		c.rttSum, c.rttN, c.relN, c.limited = 0, 0, 0, false
 		return
+	}
+	if c.spread || c.anyRel {
+		c.updateBW(now, busy)
 	}
 	if c.rttN+c.relN > 0 && c.minRTT > 0 {
 		avg := c.minRTT // only TCP-leg samples: no sign of a queue
@@ -650,15 +664,15 @@ func (c *cc) tick(now time.Time) {
 			if s := c.minRTT / 4; s > slack {
 				slack = s
 			}
+		}
+		if c.spread || c.anyRel {
 			if c.routeRTT > avg {
 				c.routeRTT -= (c.routeRTT - avg) / 32
 			}
 			base = max(base, c.routeRTT)
-			if avg <= base+slack || !c.limited {
-				c.cutFrom, c.backoff = 0, 0
-			} else if c.backoff == 0 || avg > c.cutFrom+slack/2 || avg < c.cutFrom-slack/2 {
-				c.cutFrom, c.backoff = avg, 0 // the delay moves with our rate: a queue
-			} else if c.backoff >= routeCuts {
+			if avg <= base+slack || !c.limited || avg > c.cutFrom+slack/2 || avg < c.cutFrom-slack/2 {
+				c.cutFrom, c.flat = avg, 0 // no cut, or the delay moves with our rate: a queue
+			} else if c.flat++; c.flat >= routeTicks {
 				c.routeRTT, base = avg, avg
 			}
 		}
@@ -678,7 +692,11 @@ func (c *cc) tick(now time.Time) {
 			} else {
 				c.diag.DelayCuts++
 				c.rate *= cutMul
-				if f := c.floor(); c.rate < f {
+				f := c.floor()
+				if c.spread || c.anyRel {
+					f = max(f, spreadKeep*c.maxBW)
+				}
+				if c.rate < f {
 					c.rate = min(f, c.rate/cutMul) // clamp to the floor, but never raise a rate already below it
 				}
 				c.backoff++
@@ -705,10 +723,15 @@ func (c *cc) tick(now time.Time) {
 	c.rttSum, c.rttN, c.relN, c.limited = 0, 0, 0, false
 }
 
-// routeCuts (4.7.1): a spread carrier meets routes 115 and 150 ms long (Iran-Kharej), so one fast sample made the usual
-// route look like a queue and the rate fell to the floor for good. Our own queue grows or drains as we
-// slow down: when the delay stays flat through this many cuts (0.6 s, to 42 % of the rate), it belongs to the route.
-const routeCuts = 12
+// Spread carriers and bonds with a TCP leg, 4.7.1: two ways a delay that is not our queue pinned them at the floor.
+// Routes 115 and 150 ms long (Iran-Kharej): one fast sample made the usual route look like a queue. Our own queue grows
+// or drains as we slow down, so a delay that stays flat through routeTicks cuts (0.6 s) belongs to the route.
+// At a low rate a tick sees only one or two routes, so the slower we sent the slower the path looked. A delay cut now
+// stops at spreadKeep of what the path delivered lately, which still drains any queue of ours.
+const (
+	routeTicks = 12
+	spreadKeep = 0.7
+)
 
 // tickReliable paces a reliable carrier by delivery rate, not delay. The target is relBWGain above the windowed-max
 // delivery rate; cwnd (reliableBDP) bounds inflight, so over-pacing turns into token/cwnd-limited headroom that probes
@@ -922,6 +945,11 @@ func (c *cc) lossTime() time.Duration {
 	d := rtt + rtt/4 + 3*time.Millisecond
 	if rtt == 0 && !c.reliable {
 		d = unsampledRTT
+	}
+	// srtt follows the fastest route, because its packet is the newest one acked. Routes of 50 and 150 ms made half of
+	// all packets look lost (4.7.1).
+	if a := c.ackAge + c.ackAge/8; c.spread && a > d {
+		d = max(d, min(a, c.pto()))
 	}
 	if c.reliable {
 		if m := time.Duration(float64(reliableLossTime) * c.relLossMul); d < m {

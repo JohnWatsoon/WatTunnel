@@ -55,4 +55,17 @@ func TestNoteSrcPortDetectsHopping(t *testing.T) {
 	if icmp.cc.spread {
 		t.Error("an ICMP peer (no port) was marked spread")
 	}
+	bond := Session{pcc: make([]pathCC, 3)}
+	for i := 0; i < 40; i++ { // two udp legs with fixed ports
+		bond.noteSrcPort(&TaggedAddr{Idx: i % 2, Addr: &net.UDPAddr{Port: 4000 + i%2}})
+	}
+	if bond.cc.spread {
+		t.Error("two udp legs of a bond were taken for one hopping leg")
+	}
+	for i := 0; i < 20; i++ {
+		bond.noteSrcPort(&TaggedAddr{Idx: 1, Addr: &net.UDPAddr{Port: 5000 + i}})
+	}
+	if !bond.cc.spread || !bond.pcc[1].spread || bond.pcc[0].spread {
+		t.Errorf("hopping bond leg: session %v legs %v %v", bond.cc.spread, bond.pcc[0].spread, bond.pcc[1].spread)
+	}
 }

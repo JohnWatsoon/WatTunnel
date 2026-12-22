@@ -398,7 +398,9 @@ type pathCC struct {
 	have         bool
 	reliable     bool
 	spread       bool // Profile.Spread: the path reorders by design, loss by age only
-	ackOnly      int  // ack-only packets since the last PING on this path
+	srcPort      int  // server: the leg's last udp source port and how often it changed, see noteSrcPort
+	srcHops      int
+	ackOnly      int // ack-only packets since the last PING on this path
 }
 
 func NewSession(cfg Config, pio PacketIO) (*Session, error) {
@@ -504,6 +506,10 @@ func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 		s.replayWin, s.ackMax, s.rxKeep = reliableReplayWin, 64, 512
 		s.lateAck = !noLateAck
 		s.ackEvery = 16 // TCP below never loses a datagram: fewer acks, less work for both ends (2.5.0); 2 ms still bounds it
+	}
+	if prof.Spread {
+		s.replayWin = reliableReplayWin
+		s.trackSpread()
 	}
 	if ch, ok := pio.(PathChooser); ok && ch.NumPaths() > 0 {
 		s.replayWin = reliableReplayWin // paths of different delay put packets thousands of numbers behind each other
@@ -3033,6 +3039,9 @@ func (s *Session) ackOne(sp *sentPkt, largest uint64, delay time.Duration, now t
 		return
 	}
 	sp.done = true
+	if s.cc.spread && (s.chooser == nil || (sp.lane >= 0 && sp.lane < len(s.pcc) && s.pcc[sp.lane].spread)) {
+		s.cc.ackAge = max(s.cc.ackAge, now.Sub(sp.at)-delay)
+	}
 	if s.fec != nil && len(sp.frames) > 0 {
 		s.fec.onAck()
 	}
@@ -3065,19 +3074,60 @@ func (s *Session) ackOne(sp *sentPkt, largest uint64, delay time.Duration, now t
 // paths of different delay; after spreadHops changes the server judges delay and loss like the client does
 // (Profile.Spread). A NAT rebinding changes the port once or twice and never gets there.
 func (s *Session) noteSrcPort(src net.Addr) {
-	ua, ok := src.(*net.UDPAddr)
-	if !ok || s.cc.spread {
+	port, hops := &s.srcPort, &s.srcHops
+	var leg *pathCC
+	if t, ok := src.(*TaggedAddr); ok { // a bond: count per leg, two udp legs are two fixed ports (4.7.1)
+		if t.Idx < 0 || t.Idx >= len(s.pcc) || s.pcc[t.Idx].spread {
+			return
+		}
+		leg = &s.pcc[t.Idx]
+		port, hops, src = &leg.srcPort, &leg.srcHops, t.Addr
+	} else if s.cc.spread {
 		return
 	}
-	if s.srcPort != 0 && ua.Port != s.srcPort {
-		if s.srcHops++; s.srcHops >= spreadHops {
+	ua, ok := src.(*net.UDPAddr)
+	if !ok {
+		return
+	}
+	if *port != 0 && ua.Port != *port {
+		if *hops++; *hops >= spreadHops {
 			s.cc.spread = true
+			if leg != nil {
+				leg.spread = true
+			}
+			s.trackSpread()
+			s.growReplay()
 		}
 	}
-	s.srcPort = ua.Port
+	*port = ua.Port
 }
 
 const spreadHops = 8
+
+// trackSpread (4.7.1): packets on routes of different delay leave more holes than the 20 ranges a plain datagram
+// carrier reports and the 64 it remembers. What an ack leaves out is resent although it arrived.
+func (s *Session) trackSpread() {
+	s.ackMax, s.rxKeep, s.lateAck = 64, 512, !noLateAck
+}
+
+// growReplay widens the replay window of a running session. Numbers older than the old window stay refused.
+func (s *Session) growReplay() {
+	if s.replayWin >= reliableReplayWin {
+		return
+	}
+	bits := make([]uint64, reliableReplayWin/64)
+	for i := range bits {
+		bits[i] = ^uint64(0)
+	}
+	for i := uint64(0); i < s.replayWin && i <= s.rxLargest; i++ {
+		pn := s.rxLargest - i
+		if old := pn & (s.replayWin - 1); s.rxBits[old/64]&(1<<(old%64)) == 0 {
+			idx := pn & (reliableReplayWin - 1)
+			bits[idx/64] &^= 1 << (idx % 64)
+		}
+	}
+	s.rxBits, s.replayWin = bits, reliableReplayWin
+}
 
 // fastRtxGaps: how many consecutive ACKs must skip an unacked packet before -fast-rtx declares it lost early.
 const fastRtxGaps = 3
