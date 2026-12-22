@@ -23,13 +23,16 @@ var (
 	connLimitActive atomic.Int64  // connections they currently hold
 )
 
-// connLimiter caps accepted connections in total and per source IP.
+// connLimiter caps accepted connections in total and per source IP, and tracks its own active/drop counts
+// so multiple tunnels sharing one single-daemon process never multiply each other's connection counts (4.7.1).
 type connLimiter struct {
 	mu     sync.Mutex
 	perIP  map[string]int
 	total  int
 	max    int
 	maxPer int
+	active atomic.Int64
+	drops  atomic.Uint64
 }
 
 func newConnLimiter(max, maxPerIP int) *connLimiter {

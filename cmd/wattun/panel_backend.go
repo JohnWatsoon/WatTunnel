@@ -54,23 +54,37 @@ func (mgrBackend) Host() panel.Host {
 	return h
 }
 
-// cpuUse is the machine's CPU use and wattun's share since the last call, from /proc: the busy jiffies of
+// cpuUse is the machine's CPU use and wattun's share since the last sample, from /proc: the busy jiffies of
 // /proc/stat, and utime+stime of every process whose command is wattun (tunnels, the panel, heal), with their RSS.
 // A Kharej often runs other heavy services (xray, panels, bots); this tells the owner which part is ours.
+//
+// Samples are rate-limited to at least minCPUSample (2 s) and minCPUJiffies (50): without a minimum window,
+// back-to-back callers (/api/overview + SSE refresh + /api/updates on the panel, or concurrent scepter.hello
+// calls across tunnels inside wattund.service) divide by 1-5 jiffies while the process itself is busy handling
+// the request and produce phantom 90-100% CPU spikes (4.7.1).
+const (
+	minCPUSample  = 2 * time.Second
+	minCPUJiffies = 50.0
+)
+
 var cpuPrev struct {
 	sync.Mutex
 	at          time.Time
 	busy, total float64
 	wat         map[int]float64
+	lastCPU     float64
+	lastWat     float64
+	lastMem     float64
+	lastProcs   int
+	hasSample   bool
 }
 
-func cpuUse() (cpu, wat, memMB float64, procs int) {
+func readProcCPU() (busy, total, memMB float64, procs int, cur map[int]float64, ok bool) {
 	b, err := os.ReadFile("/proc/stat")
 	if err != nil {
-		return -1, -1, 0, 0
+		return 0, 0, 0, 0, nil, false
 	}
 	line := strings.SplitN(string(b), "\n", 2)[0]
-	var busy, total float64
 	for i, f := range strings.Fields(line)[1:] {
 		v, _ := strconv.ParseFloat(f, 64)
 		total += v
@@ -78,7 +92,7 @@ func cpuUse() (cpu, wat, memMB float64, procs int) {
 			busy += v
 		}
 	}
-	cur := map[int]float64{}
+	cur = map[int]float64{}
 	ents, _ := os.ReadDir("/proc")
 	for _, e := range ents {
 		pid, err := strconv.Atoi(e.Name())
@@ -109,22 +123,60 @@ func cpuUse() (cpu, wat, memMB float64, procs int) {
 		memMB += rss * float64(os.Getpagesize()) / (1 << 20)
 		procs++
 	}
-	cpu = -1
+	return busy, total, memMB, procs, cur, true
+}
+
+func cpuUse() (cpu, wat, memMB float64, procs int) {
+	return cpuUseSample(time.Now(), readProcCPU)
+}
+
+func cpuUseSample(now time.Time, readFn func() (busy, total, memMB float64, procs int, cur map[int]float64, ok bool)) (cpu, wat, memMB float64, procs int) {
 	cpuPrev.Lock()
 	defer cpuPrev.Unlock()
-	if dt := total - cpuPrev.total; cpuPrev.total > 0 && dt > 0 {
-		cpu = (busy - cpuPrev.busy) / dt * 100
-		var w float64
-		for pid, t := range cur {
-			if p, ok := cpuPrev.wat[pid]; ok && t >= p {
-				w += t - p
-			}
+	if !cpuPrev.at.IsZero() && now.Sub(cpuPrev.at) < minCPUSample {
+		if cpuPrev.hasSample {
+			return cpuPrev.lastCPU, cpuPrev.lastWat, cpuPrev.lastMem, cpuPrev.lastProcs
 		}
-		// /proc/stat sums every core; a process's jiffies are per process: both share USER_HZ
-		wat = w / dt * 100
+		return -1, -1, cpuPrev.lastMem, cpuPrev.lastProcs
 	}
-	cpuPrev.busy, cpuPrev.total, cpuPrev.wat, cpuPrev.at = busy, total, cur, time.Now()
-	return
+	busy, total, mem, pr, cur, ok := readFn()
+	if !ok {
+		return -1, -1, 0, 0
+	}
+	cpu, wat = -1, -1
+	if cpuPrev.total > 0 {
+		dt := total - cpuPrev.total
+		if dt >= minCPUJiffies {
+			cpu = (busy - cpuPrev.busy) / dt * 100
+			if cpu < 0 {
+				cpu = 0
+			} else if cpu > 100 {
+				cpu = 100
+			}
+			var w float64
+			for pid, t := range cur {
+				if p, ok := cpuPrev.wat[pid]; ok && t >= p {
+					w += t - p
+				}
+			}
+			// /proc/stat sums every core; a process's jiffies are per process: both share USER_HZ
+			wat = w / dt * 100
+			if wat < 0 {
+				wat = 0
+			} else if wat > cpu {
+				wat = cpu
+			}
+			cpuPrev.lastCPU, cpuPrev.lastWat, cpuPrev.hasSample = cpu, wat, true
+			cpuPrev.busy, cpuPrev.total, cpuPrev.wat, cpuPrev.at = busy, total, cur, now
+		} else if cpuPrev.hasSample {
+			// Clock advanced but too few jiffies elapsed to compute a stable ratio; keep last sample.
+			cpu, wat = cpuPrev.lastCPU, cpuPrev.lastWat
+		}
+	} else {
+		cpuPrev.busy, cpuPrev.total, cpuPrev.wat, cpuPrev.at = busy, total, cur, now
+	}
+	cpuPrev.lastMem, cpuPrev.lastProcs = mem, pr
+	return cpu, wat, mem, pr
 }
 
 // hostRes fills the cheap /proc numbers: uptime, load, cores, memory and disk use.

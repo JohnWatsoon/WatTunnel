@@ -1527,6 +1527,27 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			mux.HandleFunc("/stats", guard(func(w http.ResponseWriter, r *http.Request) {
 				st := stats()
 				inTot, outTot := reg.sessionTotals(st.BytesIn, st.BytesOut)
+				hasPool := false
+				for _, cn := range names {
+					base, _ := revLeg(cn)
+					if poolCarriers[base] {
+						hasPool = true
+						break
+					}
+				}
+				var (
+					poolSlow, poolDrops int64
+					poolDeaths          uint64
+					tcpCC               string
+					poolConns           any
+				)
+				if hasPool {
+					poolSlow = wat.PoolSlowKills()
+					poolDeaths = wat.PoolConnDeaths()
+					poolDrops = wat.PoolDrops()
+					tcpCC = wat.PoolTCPCCInUse()
+					poolConns = wat.PoolConnStats()
+				}
 				out := map[string]any{
 					"bytes_in_total": inTot, "bytes_out_total": outTot,
 					"pkts_out": st.PktsOut, "pkts_in": st.PktsIn, "bytes_out": st.BytesOut, "bytes_in": st.BytesIn,
@@ -1542,8 +1563,8 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 					}(),
 					"dgram_sent": st.DgramSent, "dgram_recv": st.DgramRecv, "dgram_dropped_queue": st.DgramDropQueue,
 					"dgram_dropped_size": st.DgramDropSize, "dgram_dropped_rx": st.DgramDropRx, "dgram_fragmented": st.DgramFragmented, "dgram_reassembled": st.DgramReassembled, "dgram_flows": udpFlowsActive.Load(),
-					"dgram_rejected": udpRejected.Load(), "dgram_flow_cap_drops": udpFlowCapDrop.Load(), "pool_slow_closed": wat.PoolSlowKills(), "pool_conn_deaths": wat.PoolConnDeaths(), "pool_drops": wat.PoolDrops(), "tcp_cc": wat.PoolTCPCCInUse(), "pool_conns": wat.PoolConnStats(),
-					"conn_limit_drops": connLimitDrops.Load(), "conns_active": connLimitActive.Load(),
+					"dgram_rejected": udpRejected.Load(), "dgram_flow_cap_drops": udpFlowCapDrop.Load(), "pool_slow_closed": poolSlow, "pool_conn_deaths": poolDeaths, "pool_drops": poolDrops, "tcp_cc": tcpCC, "pool_conns": poolConns,
+					"conn_limit_drops": lim.drops.Load(), "conns_active": lim.active.Load(),
 					"filter_profile": wat.FilterProfileNow(), // fake-mode auto's startup verdict (2.9.0)
 					"raw_send_fails": wat.RawSendFails(),     // fake-SNI fires that never left the host (2.10.9)
 				}
@@ -1925,18 +1946,27 @@ func acceptLoopWith(ln net.Listener, lim *connLimiter, logf func(string, ...any)
 		}
 		ip := remoteIP(c.RemoteAddr())
 		if !lim.acquire(ip) {
-			if connLimitDrops.Add(1)%100 == 1 { // say why, without one line per refused connection
+			if lim == publicConns {
+				connLimitDrops.Add(1)
+			}
+			if lim.drops.Add(1)%100 == 1 { // say why, without one line per refused connection
 				logf("refusing connections: cap reached (%s); total %d, per source IP %d; raise with max-conns (config) or -max-conns",
 					lim.why(ip), lim.max, lim.maxPer)
 			}
 			c.Close()
 			continue
 		}
-		connLimitActive.Add(1)
+		lim.active.Add(1)
+		if lim == publicConns {
+			connLimitActive.Add(1)
+		}
 		go func() {
 			defer func() {
 				lim.release(ip)
-				connLimitActive.Add(-1)
+				lim.active.Add(-1)
+				if lim == publicConns {
+					connLimitActive.Add(-1)
+				}
 			}()
 			handle(c)
 		}()
