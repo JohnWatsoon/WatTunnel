@@ -47,6 +47,11 @@ type cc struct {
 	anyRel   bool // bond: at least one live path is TCP-based, so judge delay by tickMin even alongside udp (3.3.8)
 	spread   bool // Profile.Spread: path spread is not our queue, judge delay by tickMin (udp-hop, 3.3.9)
 	tickMin  time.Duration
+	// relLeg: the next sample comes from the TCP leg of a bond that is paced by delay (a udp leg is live). It says
+	// nothing about a queue: the kernel paces a socket that has sent little at ~1 MB/s, so a 16 KB datagram takes 14 ms
+	// longer on it, and cutting for that held an upload after a download at the floor for good (udp+tcp, 4.7.1).
+	relLeg bool
+	relN   int
 
 	pathRTT    time.Duration // bond: the slowest recently used path's smoothed RTT
 	pathMinRTT time.Duration // bond: the slowest recently used path's base minRTT, so cwnd covers all paths without queue bloat
@@ -558,6 +563,10 @@ func (c *cc) sample(rtt time.Duration, now time.Time) {
 		c.minRTT, c.minRTTAt = rtt, now
 	}
 	c.gov.govSample(rtt, c.rate, now) // the governor watches base-RTT jumps (2.9.0)
+	if c.relLeg {
+		c.relN++
+		return
+	}
 	c.rttSum += rtt
 	if c.rttN == 0 || rtt < c.tickMin {
 		c.tickMin = rtt
@@ -590,13 +599,16 @@ func (c *cc) tick(now time.Time) {
 	}
 	if c.reliable && relV2 {
 		c.tickReliable(now, cut, busy)
-		c.rttSum, c.rttN, c.limited = 0, 0, false
+		c.rttSum, c.rttN, c.relN, c.limited = 0, 0, 0, false
 		return
 	}
-	if c.rttN > 0 && c.minRTT > 0 {
-		avg := c.rttSum / time.Duration(c.rttN)
-		if c.reliable || c.anyRel || c.spread {
-			avg = c.tickMin
+	if c.rttN+c.relN > 0 && c.minRTT > 0 {
+		avg := c.minRTT // only TCP-leg samples: no sign of a queue
+		if c.rttN > 0 {
+			avg = c.rttSum / time.Duration(c.rttN)
+			if c.reliable || c.anyRel || c.spread {
+				avg = c.tickMin
+			}
 		}
 		// RateTune (3.4.3, opt-in) hysteresis: cut only while the queue is still GROWING, and HOLD the rate
 		// while a standing queue sits at a stable size (no cut, no growth into it). The growth x1.10 / cut
@@ -674,7 +686,7 @@ func (c *cc) tick(now time.Time) {
 	if c.maxRate > 0 && c.rate > c.maxRate {
 		c.rate = c.maxRate
 	}
-	c.rttSum, c.rttN, c.limited = 0, 0, false
+	c.rttSum, c.rttN, c.relN, c.limited = 0, 0, 0, false
 }
 
 // tickReliable paces a reliable carrier by delivery rate, not delay. The target is relBWGain above the windowed-max

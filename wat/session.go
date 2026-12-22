@@ -2013,6 +2013,7 @@ func (s *Session) pathAcked(acked []*sentPkt, largest uint64, delay time.Duratio
 		for _, sp := range acked {
 			if sp.pn == largest && sp.lane >= 0 && sp.lane < len(s.pcc) {
 				floor = s.pcc[sp.lane].minRTT
+				s.cc.relLeg = s.pcc[sp.lane].reliable && !s.cc.reliable
 			}
 		}
 		for i := range s.pcc {
