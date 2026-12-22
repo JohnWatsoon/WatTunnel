@@ -203,3 +203,34 @@ func TestSupervisorMultiTunnelIsolation(t *testing.T) {
 	}
 	_ = ln2.Close()
 }
+
+// A start after a stop that timed out must wait for the old instance instead of running beside it.
+func TestSupervisorStartWaitsForOldInstance(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.yml"), []byte("mode: nonsense\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := make(chan struct{})
+	s := &Supervisor{confDir: dir, tunnels: map[string]*managedTunnel{"a": {name: "a", state: "stopping", logs: &logRing{}, done: old}}}
+	if err := s.Start("a"); err != nil {
+		t.Fatal(err)
+	}
+	restarts := func() int {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return int(s.tunnels["a"].restarts)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := restarts(); n != 0 {
+		t.Fatalf("ran %d times beside the old instance", n)
+	}
+	close(old)
+	for end := time.Now().Add(5 * time.Second); restarts() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("never started after the old instance ended")
+		}
+	}
+	if err := s.Stop("a"); err != nil {
+		t.Fatal(err)
+	}
+}

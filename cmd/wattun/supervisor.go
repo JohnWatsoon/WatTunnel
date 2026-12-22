@@ -296,14 +296,19 @@ func (s *Supervisor) Start(name string) error {
 
 func (s *Supervisor) launchLocked(mt *managedTunnel) {
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
+	prev, done := mt.done, make(chan struct{})
 	mt.desiredUp = true
 	mt.cancel = cancel
 	mt.done = done
 	mt.state = "starting"
 	mt.lastError = ""
 	mt.startedAt = time.Now()
-	go s.supervise(ctx, mt, done)
+	go func() {
+		if prev != nil {
+			<-prev // a slow stop (Stop gives up after 10 s) still holds the ports and writes this tunnel's state
+		}
+		s.supervise(ctx, mt, done)
+	}()
 }
 
 func (s *Supervisor) supervise(ctx context.Context, mt *managedTunnel, done chan struct{}) {
@@ -422,8 +427,7 @@ func (s *Supervisor) Stop(name string) error {
 	cancel := mt.cancel
 	done := mt.done
 	mt.desiredUp = false
-	mt.cancel = nil
-	mt.done = nil
+	mt.cancel = nil // done stays: the next start waits for it
 	if cancel != nil {
 		mt.state = "stopping"
 	} else {
