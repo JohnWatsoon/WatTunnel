@@ -82,6 +82,7 @@ func (d *bondDir) send(p []byte) {
 type bondLink struct {
 	up, down *bondDir
 	blocked  atomic.Bool
+	upLeft   atomic.Int64 // >0: client packets that still pass before that direction is cut; <0 = cut
 	prof     Profile
 	done     chan struct{}
 }
@@ -101,6 +102,10 @@ type linkClient struct {
 }
 
 func (c *linkClient) Send(p []byte, path int) error {
+	if c.l.upLeft.Load() != 0 && c.l.upLeft.Add(-1) <= 0 {
+		c.l.upLeft.Store(-1)
+		return nil
+	}
 	if !c.l.blocked.Load() {
 		c.l.up.send(p)
 	}
@@ -304,6 +309,85 @@ func TestBondBlockMidTransfer(t *testing.T) {
 	}
 	if ss := rig.srv.CarrierStats(); ss[0].Alive || ss[1].Acked == 0 {
 		t.Errorf("server did not move to the surviving carrier: %+v", ss)
+	}
+}
+
+// The filter cuts one direction of the faster carrier (4.7.1): the client keeps sending its acks into it, so no carrier
+// of the server gets an ack, and the healthy one was the first to be declared dead. The transfer never came back.
+func TestBondOneWayCutRecovers(t *testing.T) {
+	links := []*bondLink{newBondLink(t, 10*time.Millisecond, 6e6), newBondLink(t, 25*time.Millisecond, 6e6)}
+	rig := newBondRig(t, links, PathTimings{})
+	links[0].upLeft.Store(20) // early, as the filter does: later a busy transfer brings enough acks to notice
+	type res struct {
+		n   int
+		gap time.Duration
+		err error
+	}
+	done := make(chan res, 1)
+	const n = 4 << 20
+	t0 := time.Now()
+	go func() { a, b, c := bondDownload(rig.cli, n); done <- res{a, b, c} }()
+	select {
+	case r := <-done:
+		took := time.Since(t0)
+		t.Logf("%v, longest stall %v", took.Round(time.Millisecond), r.gap.Round(time.Millisecond))
+		if r.err != nil || r.n != n || took > 6*time.Second {
+			t.Fatalf("got %d bytes in %v, stall %v, err %v", r.n, took, r.gap, r.err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatalf("frozen: server %+v client %+v", rig.srv.CarrierStats(), rig.cli.CarrierStats())
+	}
+}
+
+// The faster of two unequal carriers dies (4.7.1): the survivor's acks no longer return over the fast one, which looked
+// like a queue and held the rate at the floor for 15 s.
+func TestBondFasterLegDies(t *testing.T) {
+	links := []*bondLink{newBondLink(t, 10*time.Millisecond, 6e6), newBondLink(t, 25*time.Millisecond, 6e6)}
+	rig := newBondRig(t, links, PathTimings{})
+	time.AfterFunc(150*time.Millisecond, func() { links[0].blocked.Store(true) })
+	const n = 8 << 20
+	t0 := time.Now()
+	got, gap, err := bondDownload(rig.cli, n)
+	took := time.Since(t0)
+	t.Logf("%v, longest stall %v", took.Round(time.Millisecond), gap.Round(time.Millisecond))
+	if err != nil || got != n || took > 8*time.Second {
+		t.Fatalf("got %d bytes in %v, err %v", got, took, err)
+	}
+}
+
+// Losses with no ack from any carrier: no carrier can be trusted, so packets take turns over all of them, also the
+// ones declared dead. The first ack ends that (4.7.1).
+func TestPathSetTriesEveryLegWhenDeaf(t *testing.T) {
+	for _, mode := range []string{"balanced", "active-backup", "adaptive"} {
+		ps := newPathSet([]string{"a", "b"}, true, PathTimings{Mode: mode}, false)
+		old := time.Now().Add(-3 * time.Second)
+		for i := range ps.p {
+			ps.p[i].present, ps.p[i].state, ps.p[i].lastAck, ps.p[i].srtt = true, pLive, old, 80*time.Millisecond
+		}
+		ps.p[1].state, ps.p[1].nextProbe = pDead, time.Now().Add(time.Hour)
+		used := func() (n [2]int) {
+			for k := 0; k < 10; k++ {
+				peek := ps.nextPath(true)
+				got := ps.choose(100, true)
+				if peek != got {
+					t.Errorf("%s: sized for leg %d, sent on %d", mode, peek, got)
+				}
+				n[got]++
+			}
+			return n
+		}
+		if n := used(); n[1] != 0 {
+			t.Errorf("%s: an idle bond used its dead leg: %v", mode, n)
+		}
+		ps.onLoss(0)
+		ps.onLoss(0)
+		if n := used(); n[0] != 5 || n[1] != 5 {
+			t.Errorf("%s: deaf bond did not take turns: %v", mode, n)
+		}
+		ps.onAck(0, 80*time.Millisecond)
+		if n := used(); n[1] != 0 {
+			t.Errorf("%s: still taking turns after an ack: %v", mode, n)
+		}
 	}
 }
 

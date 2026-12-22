@@ -401,7 +401,10 @@ type pathCC struct {
 	srcPort      int  // server: the leg's last udp source port and how often it changed, see noteSrcPort
 	srcHops      int
 	ackOnly      int // ack-only packets since the last PING on this path
+	pingAt       time.Time
 }
+
+const ackPingGap = 500 * time.Millisecond
 
 func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 	if cfg.Paths <= 0 {
@@ -530,6 +533,7 @@ func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 	s.dgIn = make(chan Datagram, dgramRxCap)
 	if ch, ok := pio.(PathChooser); ok && ch.NumPaths() > 0 {
 		s.chooser = ch
+		s.cc.bond = true
 		s.pcc = make([]pathCC, ch.NumPaths())
 		s.smpBuf = make([]*sentPkt, ch.NumPaths())
 		maxHi := hi
@@ -1697,8 +1701,10 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 		// feedback and a dead one would go unnoticed: every 16th such packet on a path carries a PING.
 		if len(sp.frames) == 0 && len(sp.ctrl) == 0 && !sp.dgram && lane >= 0 && lane < len(s.pcc) {
 			pc := &s.pcc[lane]
-			if pc.ackOnly++; pc.ackOnly >= 16 {
-				pc.ackOnly = 0
+			// 4.7.1: or the second one after ackPingGap, because a stalled transfer brings only a few acks per second. Not the
+			// first one: two idle ends would answer each other's PING with a PING forever.
+			if pc.ackOnly++; pc.ackOnly >= 16 || pc.ackOnly >= 2 && now.Sub(pc.pingAt) >= ackPingGap {
+				pc.ackOnly, pc.pingAt = 0, now
 				p = append(p, frPing)
 				sp.ctrl = append(sp.ctrl, pingFrame)
 			}

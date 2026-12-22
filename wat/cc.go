@@ -45,6 +45,7 @@ type cc struct {
 	// on the bench link: 56 % of all packets were spurious retransmits).
 	reliable bool
 	anyRel   bool // bond: at least one live path is TCP-based, so judge delay by tickMin even alongside udp (3.3.8)
+	bond     bool // the session has several paths, see mixed
 	spread   bool // Profile.Spread: path spread is not our queue, judge delay by tickMin (udp-hop, 3.3.9)
 	// 4.7.1: the delay the current routes have without a queue of ours, 0 until learned (see routeTicks)
 	routeRTT, cutFrom time.Duration
@@ -459,6 +460,10 @@ func (c *cc) reliableLossV2(sent, lost int) bool {
 }
 
 // floor is the lowest rate the delay rule may cut to.
+// mixed: samples come from routes or carriers of different length (4.7.1). On a bond an ack may also return over another
+// carrier than its packet took, so when a carrier dies the round trip of the others grows for good.
+func (c *cc) mixed() bool { return c.spread || c.anyRel || c.bond }
+
 func (c *cc) floor() float64 {
 	if c.lowTicks > 0 {
 		return c.hardMin
@@ -569,7 +574,7 @@ func (c *cc) sample(rtt time.Duration, now time.Time) {
 	}
 	if c.minRTT == 0 || rtt < c.minRTT || stale {
 		c.minRTT = rtt
-		if stale && (c.spread || c.anyRel) && !c.reliable {
+		if stale && c.mixed() && !c.reliable {
 			c.minRTT = c.minCand // the best of the last window, not a sample that may sit in our queue
 		}
 		c.minRTTAt, c.minCand = now, 0
@@ -615,7 +620,7 @@ func (c *cc) tick(now time.Time) {
 		c.rttSum, c.rttN, c.relN, c.limited = 0, 0, 0, false
 		return
 	}
-	if c.spread || c.anyRel {
+	if c.mixed() {
 		c.updateBW(now, busy)
 	}
 	if c.rttN+c.relN > 0 && c.minRTT > 0 {
@@ -665,7 +670,7 @@ func (c *cc) tick(now time.Time) {
 				slack = s
 			}
 		}
-		if c.spread || c.anyRel {
+		if c.mixed() {
 			if c.routeRTT > avg {
 				c.routeRTT -= (c.routeRTT - avg) / 32
 			}
@@ -693,7 +698,7 @@ func (c *cc) tick(now time.Time) {
 				c.diag.DelayCuts++
 				c.rate *= cutMul
 				f := c.floor()
-				if c.spread || c.anyRel {
+				if c.mixed() {
 					f = max(f, spreadKeep*c.maxBW)
 				}
 				if c.rate < f {
@@ -723,7 +728,7 @@ func (c *cc) tick(now time.Time) {
 	c.rttSum, c.rttN, c.relN, c.limited = 0, 0, 0, false
 }
 
-// Spread carriers and bonds with a TCP leg, 4.7.1: two ways a delay that is not our queue pinned them at the floor.
+// Spread carriers and bonds (mixed), 4.7.1: two ways a delay that is not our queue pinned them at the floor.
 // Routes 115 and 150 ms long (Iran-Kharej): one fast sample made the usual route look like a queue. Our own queue grows
 // or drains as we slow down, so a delay that stays flat through routeTicks cuts (0.6 s) belongs to the route.
 // At a low rate a tick sees only one or two routes, so the slower we sent the slower the path looked. A delay cut now

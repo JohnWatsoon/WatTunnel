@@ -344,6 +344,7 @@ type pathSet struct {
 	fullMask atomic.Uint64 // 3.3.8: bit i set while path i's pool send queues are full (refreshed per pump round)
 
 	burstPath, burstLeft int
+	lostRun, turn        int         // losses since any path got an ack, and whose turn it is, see deafLeg (4.7.1)
 	bulkHeld             atomic.Bool // true when only tiny-weight paths remain non-full and have spent their earned credit
 
 	// adaptive mode: the leg that carries traffic, the challenger that currently scores better and since when,
@@ -638,6 +639,9 @@ func (ps *pathSet) nextPath(interactive bool) int {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	ps.eval(now)
+	if i, ok := ps.deafLeg(now, 0); ok {
+		return i
+	}
 	if ps.mode == "adaptive" {
 		return ps.adaptivePick()
 	}
@@ -747,6 +751,7 @@ func (ps *pathSet) onAck(i int, rtt time.Duration) {
 	if i < 0 || i >= len(ps.p) {
 		return
 	}
+	ps.lostRun = 0
 	p := &ps.p[i]
 	p.acked++
 	p.lastAck, p.firstUnacked, p.lossRun = now, time.Time{}, 0
@@ -838,6 +843,7 @@ func (ps *pathSet) onLoss(i int) {
 		p := &ps.p[i]
 		p.lost++
 		p.lossRun++
+		ps.lostRun++
 		p.loss += (1 - p.loss) * 0.02
 	}
 	ps.mu.Unlock()
@@ -856,6 +862,7 @@ func (ps *pathSet) onLossSized(i, size int) {
 		p := &ps.p[i]
 		p.lost++
 		p.lossRun++
+		ps.lostRun++
 		p.loss += (1 - p.loss) * 0.02
 		if ps.cfg.MtuAdapt {
 			if size > hornetBigPkt {
@@ -930,6 +937,31 @@ func (ps *pathSet) eval(now time.Time) {
 	}
 }
 
+// deafLeg (4.7.1): packets are being lost and no path got an ack for a while. The path a lone ack last came from is then
+// no better than the others: the peer may be sending its acks into a carrier that is cut in its direction only, which
+// froze a bond for good. All paths, also dead ones, take turns until an ack arrives. ok is false in normal operation.
+func (ps *pathSet) deafLeg(now time.Time, size int) (leg int, ok bool) {
+	if ps.lostRun < 2 {
+		return 0, false
+	}
+	quiet := ps.cfg.Silence
+	for i := range ps.p {
+		quiet = max(quiet, 3*ps.p[i].srtt)
+	}
+	for i := range ps.p {
+		if now.Sub(ps.p[i].lastAck) <= quiet {
+			return 0, false
+		}
+	}
+	for k := range ps.p {
+		i := (ps.turn + k) % len(ps.p)
+		if p := &ps.p[i]; p.present && !p.muted && ps.canSendLocked(i) && ps.fits(i, size) {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
 func (ps *pathSet) witness(i int, since time.Time) bool {
 	for j := range ps.p {
 		if j != i && ps.p[j].present && ps.p[j].lastAck.After(since) {
@@ -981,6 +1013,10 @@ func (ps *pathSet) choose(size int, interactive bool) int {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	ps.eval(now)
+	if i, ok := ps.deafLeg(now, size); ok {
+		ps.turn = i + 1
+		return i
+	}
 	if ps.mode == "adaptive" {
 		return ps.adaptivePick()
 	}
