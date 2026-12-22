@@ -46,7 +46,9 @@ type cc struct {
 	reliable bool
 	anyRel   bool // bond: at least one live path is TCP-based, so judge delay by tickMin even alongside udp (3.3.8)
 	spread   bool // Profile.Spread: path spread is not our queue, judge delay by tickMin (udp-hop, 3.3.9)
-	tickMin  time.Duration
+	// 4.7.1: the delay the current routes have without a queue of ours, 0 until learned (see routeCuts)
+	routeRTT, cutFrom time.Duration
+	tickMin           time.Duration
 	// relLeg: the next sample comes from the TCP leg of a bond that is paced by delay (a udp leg is live). It says
 	// nothing about a queue: the kernel paces a socket that has sent little at ~1 MB/s, so a 16 KB datagram takes 14 ms
 	// longer on it, and cutting for that held an upload after a download at the floor for good (udp+tcp, 4.7.1).
@@ -631,6 +633,7 @@ func (c *cc) tick(now time.Time) {
 		if s := c.minRTT / 8; s > slack {
 			slack = s
 		}
+		base := c.minRTT
 		// reliable (TCP pool, e.g. through a CDN): delay spread across edges and TCP buffering inflates the RTT
 		// without any queue of ours, and real congestion is already handled by TCP. Allow a third of the RTT and cut
 		// only while we fill the window ourselves: in production (2.4.0, ~500 bursty web streams) the old rule cut
@@ -647,6 +650,17 @@ func (c *cc) tick(now time.Time) {
 			if s := c.minRTT / 4; s > slack {
 				slack = s
 			}
+			if c.routeRTT > avg {
+				c.routeRTT -= (c.routeRTT - avg) / 32
+			}
+			base = max(base, c.routeRTT)
+			if avg <= base+slack || !c.limited {
+				c.cutFrom, c.backoff = 0, 0
+			} else if c.backoff == 0 || avg > c.cutFrom+slack/2 || avg < c.cutFrom-slack/2 {
+				c.cutFrom, c.backoff = avg, 0 // the delay moves with our rate: a queue
+			} else if c.backoff >= routeCuts {
+				c.routeRTT, base = avg, avg
+			}
 		}
 		// reliable: even the interval's fastest sample at twice the base RTT is our own queue, not edge spread, so the
 		// cut may go under the start-rate floor (field 2026-10-12: a ~10 MB/s CDN leg under a 4 x 8 MB/s floor queued
@@ -657,7 +671,7 @@ func (c *cc) tick(now time.Time) {
 		}
 		// anyRel (4.7.1): a download's queue also delays the few packets the idle direction sends. Cutting for it left that
 		// direction at the floor, where 16 KB datagrams give too few samples to climb back in under ~5 s.
-		if avg > c.minRTT+slack && ((!c.reliable && !c.spread && !c.anyRel) || c.limited) {
+		if avg > base+slack && ((!c.reliable && !c.spread && !c.anyRel) || c.limited) {
 			if c.rateTune && avg <= prevAvg {
 				// standing queue at a stable size: hold the rate — no cut, and the growth branch below is
 				// skipped too, so the queue cannot be pumped deeper (see the RateTune comment above)
@@ -690,6 +704,11 @@ func (c *cc) tick(now time.Time) {
 	}
 	c.rttSum, c.rttN, c.relN, c.limited = 0, 0, 0, false
 }
+
+// routeCuts (4.7.1): a spread carrier meets routes 115 and 150 ms long (Iran-Kharej), so one fast sample made the usual
+// route look like a queue and the rate fell to the floor for good. Our own queue grows or drains as we
+// slow down: when the delay stays flat through this many cuts (0.6 s, to 42 % of the rate), it belongs to the route.
+const routeCuts = 12
 
 // tickReliable paces a reliable carrier by delivery rate, not delay. The target is relBWGain above the windowed-max
 // delivery rate; cwnd (reliableBDP) bounds inflight, so over-pacing turns into token/cwnd-limited headroom that probes
@@ -881,6 +900,9 @@ func (c *cc) pto() time.Duration {
 	if d < 120*time.Millisecond {
 		d = 120 * time.Millisecond
 	}
+	if c.srtt == 0 && !c.reliable { // no sample yet: a packet given up before its ack comes would never bring one (4.7.1)
+		d = unsampledRTT
+	}
 	if c.reliable {
 		if m := time.Duration(float64(reliablePTO) * c.relLossMul); d < m {
 			d = m
@@ -898,6 +920,9 @@ func (c *cc) lossTime() time.Duration {
 		rtt = c.latest
 	}
 	d := rtt + rtt/4 + 3*time.Millisecond
+	if rtt == 0 && !c.reliable {
+		d = unsampledRTT
+	}
 	if c.reliable {
 		if m := time.Duration(float64(reliableLossTime) * c.relLossMul); d < m {
 			d = m

@@ -477,9 +477,12 @@ func bench(k int, name string) (r row) {
 	run := func(part string) (result, bool) {
 		profile(part)
 		o, _ := exec.Command("ip", "netns", "exec", nc, "taskset", "-c", loadCPU, self, "-role", "load", "-target", part,
-			"-pids", fmt.Sprintf("%d,%d", cp, sp), "-secs", fmt.Sprint(*secs), "-conns", fmt.Sprint(*conns)).Output()
+			"-pids", fmt.Sprintf("%d,%d", cp, sp), "-secs", fmt.Sprint(*secs), "-conns", fmt.Sprint(*conns)).CombinedOutput()
 		var x result
 		ok := json.Unmarshal(o, &x) == nil && x.A >= 0
+		if !ok {
+			fmt.Fprintf(os.Stderr, "%s %s: %.300q\n", name, part, o)
+		}
 		r.RSSPeakC, r.RSSPeakS = max(r.RSSPeakC, rss(cp)), max(r.RSSPeakS, rss(sp))
 		return x, ok
 	}
