@@ -457,7 +457,9 @@ func bench(k int, name string) (r row) {
 	if !up {
 		return fail("not up after 15 s")
 	}
-	time.Sleep(time.Second) // the ports open before the session is up, and until then a connection is refused (fail fast)
+	// the ports open before the session is up, and until then a connection is refused (fail fast); a reverse udp
+	// server knocks once a second
+	time.Sleep(2500 * time.Millisecond)
 	cp, sp := c.Process.Pid, s.Process.Pid // ip netns exec and taskset both exec, the pid stays
 	profile := func(part string) {
 		if *prof == "" {
