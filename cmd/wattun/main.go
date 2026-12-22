@@ -1770,9 +1770,14 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			}
 		}
 		go func() {
-			for s := range srv.New {
-				go serveLatchReg(s, *allowLo, *allowHi, al, scepter, nil, nil, reg, dbgLog, localDNSUpstream)
-				go serveDgramsReg(s, *allowLo, *allowHi, al, *udpIdle, reg)
+			for {
+				select {
+				case <-ctx.Done(): // Close never closes New
+					return
+				case s := <-srv.New:
+					go serveLatchReg(s, *allowLo, *allowHi, al, scepter, nil, nil, reg, dbgLog, localDNSUpstream)
+					go serveDgramsReg(s, *allowLo, *allowHi, al, *udpIdle, reg)
+				}
 			}
 		}()
 		usr := make(chan os.Signal, 1)

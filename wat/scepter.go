@@ -770,6 +770,7 @@ type ScepterState struct {
 	// kill them mid-line.
 	watchStop chan struct{}
 	watchDone chan struct{}
+	updStop   chan struct{} // ends watchUpdateStatus; closed once by Stop
 	watchSnap map[string]scepterWatchEnt
 	lives     map[*Stream]struct{}
 	// claimer (Handoff 4 R2) is set while the credential is the token bootstrap: the first hello that proves
@@ -793,11 +794,12 @@ type ScepterRec struct {
 
 const scepterRecent = 16
 
-// Close releases resources held by the state (such as the append-only journal fd).
+// Close ends the watchers and releases resources held by the state (such as the append-only journal fd).
 func (ss *ScepterState) Close() {
 	if ss == nil {
 		return
 	}
+	ss.Stop()
 	ss.mu.Lock()
 	j := ss.journal
 	ss.mu.Unlock()
@@ -852,12 +854,16 @@ func NewScepterState(pair *PairingConfig, src ScepterSource, journalPath string)
 	return ss, nil
 }
 
-// Stop ends the state's background watcher(s). Production runs the state for the process's whole life and
-// never calls this; tests do, so a shrunk poll interval cannot leak a goroutine past the test.
+// Stop ends the state's background watchers. Close calls it: in single-daemon mode a state lives as long as its
+// tunnel, and until 4.7.1 every restart left two pollers behind. Tests call it before they restore the poll interval.
 func (ss *ScepterState) Stop() {
 	ss.mu.Lock()
 	ws, wd := ss.watchStop, ss.watchDone
 	ss.watchStop, ss.watchDone = nil, nil
+	if ss.updStop != nil {
+		close(ss.updStop)
+		ss.updStop = nil
+	}
 	ss.mu.Unlock()
 	if ws != nil {
 		close(ws)
@@ -1061,11 +1067,17 @@ func uuidOf(p *PairingConfig) string {
 // dir it also starts the update-status watcher (phase D): the update job's outcome travels across the engine
 // restart in the .update.status mailbox file, and this watcher is what turns it into events after revival.
 func (ss *ScepterState) SetOps(ops ScepterOps) {
+	start := ops != nil && ss.statusPath() != "" && ss.updateWatch.CompareAndSwap(false, true)
+	var stop chan struct{}
 	ss.mu.Lock()
 	ss.ops = ops
+	if start {
+		stop = make(chan struct{})
+		ss.updStop = stop
+	}
 	ss.mu.Unlock()
-	if ops != nil && ss.statusPath() != "" && ss.updateWatch.CompareAndSwap(false, true) {
-		go ss.watchUpdateStatus()
+	if start {
+		go ss.watchUpdateStatus(stop)
 	}
 }
 
@@ -2387,14 +2399,20 @@ const (
 	scepterUpdateStale = 20 * time.Minute
 )
 
-func (ss *ScepterState) watchUpdateStatus() {
+func (ss *ScepterState) watchUpdateStatus(stop <-chan struct{}) {
 	path := ss.statusPath()
 	if path == "" {
 		return
 	}
 	last := ""
+	tk := time.NewTicker(scepterUpdatePoll)
+	defer tk.Stop()
 	for {
-		time.Sleep(scepterUpdatePoll)
+		select {
+		case <-stop:
+			return
+		case <-tk.C:
+		}
 		b, err := os.ReadFile(path)
 		if err != nil {
 			continue // no update ever run, or the file was cleaned up

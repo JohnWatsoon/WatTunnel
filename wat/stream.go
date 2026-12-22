@@ -366,12 +366,14 @@ type multiChunkWriter interface {
 }
 
 // Gathering (4.7.1): over a datagram carrier WriteTo woke for almost every packet, so a download cost one write to the
-// local socket per 1.4 KB, about 40 % of the client's CPU. A stream that is past gatherAfter and wrote less than
-// gatherEvery ago now lets data pile up until then (or to gatherMin). Slower and short streams are written at once.
+// local socket per 1.4 KB, about 40 % of the client's CPU. A stream that moved gatherAfter without a pause and wrote less
+// than gatherEvery ago now lets data pile up until then (or to gatherMin). Everything else is written at once: a
+// response of up to 1 MB on a kept connection would otherwise end 1 ms later.
 const (
-	gatherAfter = 256 << 10
+	gatherAfter = 1 << 20
 	gatherMin   = 32 << 10
 	gatherEvery = time.Millisecond
+	gatherIdle  = 5 * time.Millisecond // a pause this long starts the count again
 )
 
 // WriteTo implements io.WriterTo: writes received stream bytes directly from rdQueue's pooled chunks
@@ -388,12 +390,18 @@ func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 	var iovs [4][]byte
 	mcw, hasMCW := w.(multiChunkWriter)
 	var wroteAt time.Time
+	var burst int64 // written since the last pause
 	s.mu.Lock()
 	for {
-		for st.ready.n == 0 && !st.eof && st.err == nil {
-			st.rcWait++
-			st.rc.Wait()
-			st.rcWait--
+		if st.ready.n == 0 && !st.eof && st.err == nil {
+			for st.ready.n == 0 && !st.eof && st.err == nil {
+				st.rcWait++
+				st.rc.Wait()
+				st.rcWait--
+			}
+			if time.Since(wroteAt) > gatherIdle {
+				burst = 0
+			}
 		}
 		if st.ready.n == 0 {
 			err := st.err
@@ -403,7 +411,7 @@ func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 			s.mu.Unlock()
 			return total, err
 		}
-		if total >= gatherAfter && st.ready.n < gatherMin && !st.eof && st.err == nil {
+		if burst >= gatherAfter && st.ready.n < gatherMin && !st.eof && st.err == nil {
 			if d := gatherEvery - time.Since(wroteAt); d > 0 {
 				s.mu.Unlock()
 				time.Sleep(d)
@@ -460,6 +468,7 @@ func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 			}
 		}
 
+		burst += int64(wrote)
 		wroteAt = time.Now()
 		s.mu.Lock()
 		// Release all detached chunks from rxHeld (dropRxBuffers only counts what remains in st.ready).
