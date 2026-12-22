@@ -37,8 +37,7 @@ func verifySpraySum(src, dst net.IP, pkt []byte) bool {
 func TestSprayPacketCodec(t *testing.T) {
 	src, dst := net.IPv4(10, 0, 0, 1), net.IPv4(203, 0, 113, 9)
 	payload := []byte("wat-spray-payload")
-	var buf []byte
-	pkt := sprayPacket(&buf, src, dst, 61234, 41567, payload)
+	pkt := sprayPacket(nil, src, dst, 61234, 41567, payload)
 	if len(pkt) != 8+len(payload) {
 		t.Fatalf("packet length = %d", len(pkt))
 	}
@@ -58,7 +57,7 @@ func TestSprayPacketCodec(t *testing.T) {
 		t.Fatal("payload not intact")
 	}
 	// odd-length payload: the checksum folds the trailing byte as low byte
-	pkt = sprayPacket(&buf, src, dst, 61234, 41567, payload[:7])
+	pkt = sprayPacket(nil, src, dst, 61234, 41567, payload[:7])
 	if !verifySpraySum(src, dst, pkt) {
 		t.Fatal("odd-length checksum does not verify")
 	}
@@ -149,9 +148,7 @@ func TestSprayLoopback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if dst == nil {
-			dst = src
-		}
+		dst = src // the newest source, as Session.SetPeer keeps it
 		ua := src.(*net.UDPAddr)
 		perSport[ua.Port]++
 		if len(p) >= 2 {

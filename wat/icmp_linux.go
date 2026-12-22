@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"golang.org/x/net/bpf"
-	"golang.org/x/net/ipv4"
 	"golang.org/x/sys/unix"
 )
 
@@ -32,6 +31,7 @@ type ICMPIO struct {
 	rbuf      []byte
 	rx        *mmsgRx // recvmmsg (nil: plain ReadFrom)
 	tx        *mmsgTx
+	one       [1]rxItem // Recv goroutine only
 }
 
 const identLanes = 256
@@ -124,9 +124,8 @@ func NewICMPIOSource(server, reverse bool, peerIP, srcIP string, key []byte, kin
 		c.Close()
 		return nil, serr
 	}
-	if !icmpBatchDisabled() {
-		pc := ipv4.NewPacketConn(c)
-		io.rx, io.tx = newMmsgRx(pc), &mmsgTx{pc: pc}
+	if !batchDisabled() {
+		io.rx, io.tx = newMmsgRx(c, true, nil), newMmsgTx(c, true)
 	}
 	return io, nil
 }
@@ -205,25 +204,34 @@ func (i *ICMPIO) Knock(lanes int, interval time.Duration) {
 
 func (i *ICMPIO) Recv() ([]byte, int, net.Addr, error) {
 	if i.rx != nil {
-		return i.recvBatch()
+		_, err := i.recvBatch(i.one[:])
+		return i.one[0].p, i.one[0].lane, i.one[0].src, err
 	}
 	for {
 		n, src, err := i.c.ReadFrom(i.rbuf)
 		if err != nil {
 			return nil, 0, nil, err
 		}
-		if n == len(i.rbuf) { // datagram cut to the buffer: an AEAD check would fail downstream with no clue
-			return nil, 0, src, errTrunc
-		}
-		if n < 9 {
+		if n == len(i.rbuf) { // cut to the buffer: junk (mmsgRx.next)
+			noteTrunc()
 			continue
 		}
-		id := binary.BigEndian.Uint16(i.rbuf[4:])
-		if id < i.identBase || id >= i.identBase+identLanes {
-			continue
+		if p, lane, ok := i.unframe(i.rbuf[:n]); ok {
+			return p, lane, src, nil
 		}
-		return i.rbuf[8:n], int(id - i.identBase), src, nil
 	}
+}
+
+// unframe returns the datagram inside an ICMP message.
+func (i *ICMPIO) unframe(b []byte) ([]byte, int, bool) {
+	if len(b) < 9 {
+		return nil, 0, false
+	}
+	id := binary.BigEndian.Uint16(b[4:])
+	if id < i.identBase || id >= i.identBase+identLanes {
+		return nil, 0, false
+	}
+	return b[8:], int(id - i.identBase), true
 }
 
 // CopiesOnSend: WriteTo hands the datagram to the kernel, which copies it.
@@ -233,28 +241,35 @@ func (i *ICMPIO) SetPeer(net.Addr) {}
 
 func (i *ICMPIO) Close() error { return i.c.Close() }
 
-// recvBatch is Recv over recvmmsg. A raw socket delivers the IP header too (IPConn.ReadFrom strips it for the
-// single-datagram path), so skip it here.
-func (i *ICMPIO) recvBatch() ([]byte, int, net.Addr, error) {
-	for {
-		b, src, err := i.rx.next()
+// recvBatch hands the session every datagram one recvmmsg brought. A raw socket delivers the IP header too
+// (IPConn.ReadFrom strips it for the single-datagram path).
+func (i *ICMPIO) recvBatch(dst []rxItem) (int, error) {
+	if i.rx == nil {
+		p, lane, src, err := i.Recv()
 		if err != nil {
-			return nil, 0, nil, err
+			return 0, err
 		}
-		if len(b) < 20 {
-			continue
-		}
-		ihl := int(b[0]&0x0f) * 4
-		if ihl < 20 || len(b) < ihl+9 {
-			continue
-		}
-		b = b[ihl:]
-		id := binary.BigEndian.Uint16(b[4:])
-		if id < i.identBase || id >= i.identBase+identLanes {
-			continue
-		}
-		return b[8:], int(id - i.identBase), src, nil
+		dst[0] = rxItem{p: p, lane: lane, src: src}
+		return 1, nil
 	}
+	return i.rx.each(dst, i.unwrap)
+}
+
+func (i *ICMPIO) unwrap(b []byte, src net.Addr) ([]byte, int, net.Addr) {
+	p, lane, _ := i.unframe(ipPayload(b))
+	return p, lane, src
+}
+
+// ipPayload strips the IPv4 header of a raw-socket read (nil: malformed).
+func ipPayload(b []byte) []byte {
+	if len(b) < 20 {
+		return nil
+	}
+	ihl := int(b[0]&0x0f) * 4
+	if ihl < 20 || len(b) < ihl {
+		return nil
+	}
+	return b[ihl:]
 }
 
 // SendBatch is the client's burst path to its fixed peer.
@@ -276,23 +291,17 @@ func (i *ICMPIO) SendBatchTo(ps [][]byte, lanes []int, dst net.Addr) error {
 		}
 		return first
 	}
-	bufs := make([]*[]byte, len(ps)) // pooled assembly buffers, returned once the kernel has copied them
-	for k := range bufs {
-		bufs[k] = icmpBufs.Get().(*[]byte)
-	}
-	err := i.tx.write(len(ps), dst, func(k int, m *ipv4.Message) {
+	fs := getFrames(len(ps))
+	for k, p := range ps {
 		lane := lanes[k] & (identLanes - 1)
-		b := append((*bufs[k])[:0], 0, 0, 0, 0, 0, 0, 0, 0)
-		b = append(b, ps[k]...)
-		*bufs[k] = b
-		b[0] = i.sendType()
+		b := append(fs.buf(k), i.sendType(), 0, 0, 0, 0, 0, 0, 0)
+		b = append(b, p...)
 		binary.BigEndian.PutUint16(b[4:], i.identBase+uint16(lane))
 		binary.BigEndian.PutUint16(b[6:], uint16(atomic.AddUint32(&i.seq[lane], 1)))
 		binary.BigEndian.PutUint16(b[2:], csum(b))
-		m.Buffers[0] = b
-	})
-	for _, bp := range bufs {
-		icmpBufs.Put(bp)
+		fs.set(k, b)
 	}
+	err := i.tx.write(fs.ps, dst)
+	fs.put()
 	return err
 }

@@ -11,8 +11,8 @@ package wat
 // 20 packets, no block over 15k tuples); the carrier around it is not field-measured yet.
 //
 // The server is one raw socket with a BPF filter on the dport range (the probe's corrected IHL==5 equality
-// form, review F7 2026-11-20); it delivers the payload after the IP+UDP headers and remembers the NEWEST
-// (ip, sport) per client, so downlink tuples rotate because the client's source ports do. The server's own
+// form, review F7 2026-11-20); it delivers the payload after the IP+UDP headers, and the session answers the
+// NEWEST authenticated (ip, sport), so downlink tuples rotate because the client's source ports do. The server's own
 // downlink source port is fixed at the range's low end — the client's BPF filter matches it — and UDP needs
 // no iptables (no RST problem). No handshake, no wire change: the payload is the session's sealed datagram,
 // exactly what a udp carrier carries; both ends need 3.4.3 and the same range. Not reverse: downlink rotation
@@ -23,9 +23,10 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net"
+	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
-	"unsafe"
 
 	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
@@ -49,35 +50,20 @@ func spraySum(src, dst net.IP, pkt []byte) uint16 {
 	copy(ph[4:8], dst.To4())
 	ph[9] = 17
 	binary.BigEndian.PutUint16(ph[10:12], uint16(len(pkt)))
-	var s uint32
-	add := func(b []byte) {
-		for i := 0; i+1 < len(b); i += 2 {
-			s += uint32(b[i])<<8 | uint32(b[i+1])
-		}
-		if len(b)%2 == 1 {
-			s += uint32(b[len(b)-1]) << 8
-		}
+	if c := csumFold(csumAdd(csumAdd(0, ph[:]), pkt)); c != 0 {
+		return c
 	}
-	add(ph[:])
-	add(pkt)
-	for s>>16 != 0 {
-		s = s&0xffff + s>>16
-	}
-	return ^uint16(s)
+	return 0xffff // 0 on the wire means "no checksum" (RFC 768)
 }
 
-var sprayBufs = sync.Pool{New: func() any { b := make([]byte, 0, 2048); return &b }}
-
-// sprayPacket builds the UDP header + payload into *bp (the raw UDP socket gets no IP header from us).
-func sprayPacket(bp *[]byte, src, dst net.IP, sport, dport uint16, p []byte) []byte {
-	b := (*bp)[:0]
+// sprayPacket appends the UDP header + payload to b (the raw UDP socket gets no IP header from us).
+func sprayPacket(b []byte, src, dst net.IP, sport, dport uint16, p []byte) []byte {
 	b = binary.BigEndian.AppendUint16(b, sport)
 	b = binary.BigEndian.AppendUint16(b, dport)
 	b = binary.BigEndian.AppendUint16(b, uint16(8+len(p)))
 	b = append(b, 0, 0) // checksum, filled once the whole packet is summed
 	b = append(b, p...)
 	binary.BigEndian.PutUint16(b[6:], spraySum(src, dst, b))
-	*bp = b
 	return b
 }
 
@@ -112,31 +98,34 @@ func (r *sprayRot) next() (sport, dport uint16, fresh bool) {
 	return r.sport, r.dport, fresh
 }
 
-func openRawUDP() (int, error) {
-	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_RAW, unix.IPPROTO_UDP)
-	if err != nil {
-		return 0, err
-	}
-	// a receive timeout keeps the read loops checking their done channel; EAGAIN is not an error
-	_ = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 0, Usec: 500000})
-	_ = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, 8<<20) // absorb bursts like the udp carrier
-	return fd, nil
+// rawConn is a raw IPv4 socket on Go's poller with the batched receive and send of batch_linux.go. The raw fds spray and
+// ptcp used before 4.7.1 woke twice a second when idle, lost a burst's tail to per-packet reads, and were closed while
+// another goroutine could still be reading them (with several tunnels in one process the number may be another
+// tunnel's socket by then).
+type rawConn struct {
+	c  *net.IPConn
+	rx *mmsgRx
+	tx *mmsgTx
 }
 
-// sprayFilter assembles and attaches a classic-BPF program to a raw fd. All drops land on the last
-// instruction; every SkipFalse/SkipTrue was hand-traced to it (the probe's F7 lesson: a wrong jump makes a
-// working filter drop everything, silently).
-func sprayFilter(fd int, ins []bpf.Instruction) error {
-	prog, err := bpf.Assemble(ins)
+// openRaw opens the socket for one IP protocol ("ip4:udp"), bound to local unless it is nil, with filter attached.
+func openRaw(proto string, local net.IP, filter []bpf.Instruction) (*rawConn, error) {
+	c, err := net.ListenIP(proto, &net.IPAddr{IP: local})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	fl := make([]unix.SockFilter, len(prog))
-	for i, p := range prog {
-		fl[i] = unix.SockFilter{Code: p.Op, Jt: p.Jt, Jf: p.Jf, K: p.K}
+	c.SetReadBuffer(8 << 20) // absorb bursts like the other raw carriers
+	c.SetWriteBuffer(8 << 20)
+	if err := attachFilter(c, filter); err != nil {
+		c.Close()
+		return nil, err
 	}
-	return unix.SetsockoptSockFprog(fd, unix.SOL_SOCKET, unix.SO_ATTACH_FILTER, &unix.SockFprog{
-		Len: uint16(len(fl)), Filter: &fl[0]})
+	r := &rawConn{c: c, rx: newMmsgRx(c, true, nil), tx: newMmsgTx(c, true)}
+	if r.rx == nil || r.tx == nil {
+		c.Close()
+		return nil, net.ErrClosed
+	}
+	return r, nil
 }
 
 // spraySrvFilter keeps IPv4, IHL 5, UDP, dport in [lo,hi] — the receiving end of the client's spray.
@@ -173,28 +162,18 @@ func sprayCliFilter(peer net.IP, srvPort uint16) []bpf.Instruction {
 	}
 }
 
-// sprayDgram is one received datagram with its sender (copied: the read buffer is reused).
-type sprayDgram struct {
-	b   []byte
-	src *net.UDPAddr
-}
-
 // SprayClient is the client PacketIO: one raw UDP socket, sport+dport rotating every -spray-hop..1.5x
 // packets. An old sport stays eligible for downlink datagrams hopGrace (replies already in flight).
 type SprayClient struct {
-	fd      int
+	raw     *rawConn
 	peer    net.IP
 	local   net.IP
+	dst     *net.IPAddr
 	srvPort uint16 // the server's fixed downlink source port (the range's low end)
 	mu      sync.Mutex
 	rot     *sprayRot
-	live    map[uint16]time.Time // sports of ours still inside hopGrace from their last send
-	rx      chan sprayDgram
-	rbuf    []byte
-	pool    sync.Pool
-	done    chan struct{}
-	once    sync.Once
-	prev    []byte
+	live    [sprayCHi - sprayCLo + 1]atomic.Int64 // per sport: unix ns of its last packet, either way
+	one     [1]rxItem                             // Recv goroutine only
 }
 
 // NewSprayClient opens the client carrier. peer is "host", "host:port" or "host:lo-hi" (default port
@@ -226,74 +205,40 @@ func NewSprayClient(peer, srcIP string, hop int) (*SprayClient, error) {
 	} else {
 		return nil, err
 	}
-	fd, err := openRawUDP()
-	if err != nil {
-		return nil, err
-	}
-	// bind the source address so the IP header the kernel builds matches the one our checksum summed
-	if err := unix.Bind(fd, &unix.SockaddrInet4{Addr: [4]byte(local.To4())}); err != nil {
-		unix.Close(fd)
-		return nil, err
-	}
 	srv := uint16(lo)
-	if err := sprayFilter(fd, sprayCliFilter(pip, srv)); err != nil {
-		unix.Close(fd)
+	// bound to the source address, so the IP header the kernel builds matches the one our checksum summed
+	raw, err := openRaw("ip4:udp", local, sprayCliFilter(pip, srv))
+	if err != nil {
 		return nil, err
 	}
 	if hop <= 0 {
 		hop = sprayDefHop
 	}
-	c := &SprayClient{fd: fd, peer: pip, local: local, srvPort: srv,
-		rot:  &sprayRot{dLo: uint16(lo), dHi: uint16(hi), n: hop},
-		live: map[uint16]time.Time{}, rx: make(chan sprayDgram, 256), rbuf: make([]byte, 65536),
-		done: make(chan struct{})}
-	c.pool.New = func() any { return make([]byte, 2048) }
-	go c.readLoop()
-	return c, nil
+	return &SprayClient{raw: raw, peer: pip, local: local, dst: &net.IPAddr{IP: pip}, srvPort: srv,
+		rot: &sprayRot{dLo: uint16(lo), dHi: uint16(hi), n: hop}}, nil
 }
 
 func (c *SprayClient) Profile() Profile { return sprayProfile }
 
-func (c *SprayClient) readLoop() {
-	for {
-		select {
-		case <-c.done:
-			return
-		default:
-		}
-		n, from, err := unix.Recvfrom(c.fd, c.rbuf, 0)
-		if err != nil {
-			if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
-				continue
-			}
-			return
-		}
-		sa, ok := from.(*unix.SockaddrInet4)
-		if !ok {
-			continue
-		}
-		p, sport, dport, ok := sprayUnwrap(c.rbuf[:n])
-		if !ok || sport != c.srvPort || !net.IP(sa.Addr[:]).Equal(c.peer) {
-			continue
-		}
-		c.mu.Lock()
-		_, live := c.live[dport]
-		if live {
-			c.live[dport] = time.Now()
-		}
-		c.mu.Unlock()
-		if !live {
-			continue
-		}
-		b := c.pool.Get().([]byte)
-		copy(b, p)
-		select {
-		case c.rx <- sprayDgram{b: b[:len(p)], src: &net.UDPAddr{IP: net.IP(append([]byte(nil), sa.Addr[:]...)), Port: int(sport)}}:
-		case <-c.done:
-			return
-		default: // the session is not keeping up: drop rather than block the raw reader
-		}
+func (c *SprayClient) Recv() ([]byte, int, net.Addr, error) {
+	_, err := c.recvBatch(c.one[:])
+	return c.one[0].p, 0, c.one[0].src, err
+}
+
+func (c *SprayClient) recvBatch(dst []rxItem) (int, error) { return c.raw.rx.each(dst, c.unwrap) }
+
+// unwrap accepts the peer's datagrams for a source port of ours that is still in use.
+func (c *SprayClient) unwrap(b []byte, src net.Addr) ([]byte, int, net.Addr) {
+	p, sport, dport, ok := sprayUnwrap(b)
+	if !ok || sport != c.srvPort || dport < sprayCLo || dport > sprayCHi || !net.IP(b[12:16]).Equal(c.peer) {
+		return nil, 0, nil
 	}
+	last, now := &c.live[dport-sprayCLo], time.Now().UnixNano()
+	if at := last.Load(); at == 0 || now-at > int64(hopGrace) {
+		return nil, 0, nil
+	}
+	last.Store(now)
+	return p, 0, src
 }
 
 // sprayUnwrap returns the payload after the IP+UDP headers of a raw-socket read.
@@ -308,137 +253,78 @@ func sprayUnwrap(b []byte) (p []byte, sport, dport uint16, ok bool) {
 	return b[ihl+8:], binary.BigEndian.Uint16(b[ihl:]), binary.BigEndian.Uint16(b[ihl+2:]), true
 }
 
-// tuple returns the ports for the next packet, marking the sport live for hopGrace.
-func (c *SprayClient) tuple() (uint16, uint16) {
-	c.mu.Lock()
-	sport, dport, fresh := c.rot.next()
-	if fresh { // reap expired sports only on rotation: bounded work per packet
-		now := time.Now()
-		for p, t := range c.live {
-			if now.Sub(t) > hopGrace {
-				delete(c.live, p)
-			}
-		}
-	}
-	c.live[sport] = time.Now()
-	c.mu.Unlock()
-	return sport, dport
-}
+// Send writes one datagram on whatever tuple the rotation hands it.
+func (c *SprayClient) Send(dat []byte, _ int) error { return c.SendBatch([][]byte{dat}, nil) }
 
-func (c *SprayClient) Send(dat []byte, _ int) error {
-	if len(dat) > sprayMTU {
-		return errors.New("wat: spray datagram exceeds the packet size")
-	}
-	sport, dport := c.tuple()
-	bp := sprayBufs.Get().(*[]byte)
-	pkt := sprayPacket(bp, c.local, c.peer, sport, dport, dat)
-	var sa unix.SockaddrInet4
-	copy(sa.Addr[:], c.peer)
-	err := unix.Sendto(c.fd, pkt, 0, &sa)
-	sprayBufs.Put(bp)
-	return err
-}
-
-// SendBatch sends the burst through sendmmsg (the probe's shape: x/sys has no Mmsghdr, so the syscall goes
-// through Syscall6 with a RawSockaddrInet4 — Go's SockaddrInet4 layout reads as family 0 and the sends
-// "succeed" without reaching the peer). Each packet takes whatever tuple the rotation hands it.
 func (c *SprayClient) SendBatch(ps [][]byte, _ []int) error {
 	for _, p := range ps {
 		if len(p) > sprayMTU {
 			return errors.New("wat: spray datagram exceeds the packet size")
 		}
 	}
-	sa := &unix.RawSockaddrInet4{Family: unix.AF_INET}
-	copy(sa.Addr[:], c.peer)
-	bufs := make([][]byte, len(ps))
-	bps := make([]*[]byte, len(ps))
-	for i := range ps {
-		sport, dport := c.tuple()
-		bps[i] = sprayBufs.Get().(*[]byte)
-		bufs[i] = sprayPacket(bps[i], c.local, c.peer, sport, dport, ps[i])
+	fs := getFrames(len(ps))
+	now := time.Now().UnixNano()
+	c.mu.Lock()
+	for i, p := range ps {
+		sport, dport, _ := c.rot.next()
+		c.live[sport-sprayCLo].Store(now)
+		fs.set(i, sprayPacket(fs.buf(i), c.local, c.peer, sport, dport, p))
 	}
-	err := spraySendmmsg(c.fd, bufs, sa)
-	for _, bp := range bps {
-		sprayBufs.Put(bp)
-	}
+	c.mu.Unlock()
+	err := c.raw.tx.write(fs.ps, c.dst)
+	fs.put()
 	return err
 }
 
-// mmsghdrU: x/sys dropped Mmsghdr; 64-bit linux only (amd64/arm64, the release targets).
-type mmsghdrU struct {
-	hdr unix.Msghdr
-	len uint32
-	_   [4]byte
-}
+func (c *SprayClient) CopiesOnSend() bool { return true }
+func (c *SprayClient) SetPeer(net.Addr)   {}
+func (c *SprayClient) Close() error       { return c.raw.c.Close() }
 
-// spraySendmmsg sends the whole batch, resuming after partial acceptance (ENOBUFS-style backpressure),
-// exactly the probe's loop.
-func spraySendmmsg(fd int, pkts [][]byte, sa *unix.RawSockaddrInet4) error {
-	iovs := make([]unix.Iovec, len(pkts))
-	hdrs := make([]mmsghdrU, len(pkts))
-	for i, p := range pkts {
-		iovs[i].Base = &p[0]
-		iovs[i].SetLen(len(p))
-		hdrs[i].hdr.Name = (*byte)(unsafe.Pointer(sa))
-		hdrs[i].hdr.Namelen = unix.SizeofSockaddrInet4
-		hdrs[i].hdr.Iov = &iovs[i]
-		hdrs[i].hdr.SetIovlen(1)
-	}
-	for done := 0; done < len(pkts); {
-		n, _, errno := unix.Syscall6(unix.SYS_SENDMMSG, uintptr(fd),
-			uintptr(unsafe.Pointer(&hdrs[done])), uintptr(len(pkts)-done), 0, 0, 0)
-		if errno != 0 {
-			return errno
-		}
-		if n == 0 {
-			return errors.New("wat: spray sendmmsg made no progress")
-		}
-		done += int(n)
-	}
-	return nil
-}
-
-func (c *SprayClient) Recv() ([]byte, int, net.Addr, error) {
-	if c.prev != nil {
-		c.pool.Put(c.prev[:cap(c.prev)])
-		c.prev = nil
-	}
-	select {
-	case d := <-c.rx:
-		c.prev = d.b
-		return d.b, 0, d.src, nil
-	case <-c.done:
-		return nil, 0, nil, net.ErrClosed
-	}
-}
-
-func (c *SprayClient) SetPeer(net.Addr) {}
-
-func (c *SprayClient) Close() error {
-	c.once.Do(func() { close(c.done) })
-	return unix.Close(c.fd)
-}
-
-// sprayPeerState is the newest observed source of one client plus our local address towards it (the v4
-// raw read carries both: the downlink checksum needs the source IP the kernel will route through).
-type sprayPeerState struct {
-	addr  *net.UDPAddr
-	local net.IP
-}
-
-// SprayServer is the server RawIO: one raw socket, BPF-filtered to the dport range, payload delivered
-// after the headers, replies always to the newest observed source port of the client SendTo names.
+// SprayServer is the server RawIO: one raw socket, BPF-filtered to the dport range, payload delivered after the headers.
+// Replies go to the address SendTo names, which the session keeps at its newest authenticated source port. (A table of
+// the newest source per client IP overrode it until 4.7.1: it grew with every spoofed source, and two sessions from one
+// IP received each other's packets.)
 type SprayServer struct {
-	fd       int
+	raw      *rawConn
 	dLo, dHi uint16
-	mu       sync.Mutex
-	peers    map[string]*sprayPeerState
-	rx       chan sprayDgram
-	rbuf     []byte
-	pool     sync.Pool
-	prev     []byte
-	done     chan struct{}
-	once     sync.Once
+	addrs    addrCache // Recv goroutine only
+	one      [1]rxItem // Recv goroutine only
+	locals   localAddrs
+}
+
+// localAddrs remembers which address of ours each client talks to: the checksum of a reply covers it.
+type localAddrs struct {
+	mu   sync.Mutex
+	m    map[[4]byte][4]byte
+	last [2][4]byte // the newest pair noted, so a steady client costs no lock (receiving goroutine only)
+}
+
+func (l *localAddrs) note(peer, local [4]byte) {
+	if l.last == [2][4]byte{peer, local} {
+		return
+	}
+	l.last = [2][4]byte{peer, local}
+	l.mu.Lock()
+	if l.m == nil || len(l.m) >= 4096 { // unauthenticated sources: bounded; get asks the kernel for a missing one
+		l.m = map[[4]byte][4]byte{}
+	}
+	l.m[peer] = local
+	l.mu.Unlock()
+}
+
+func (l *localAddrs) get(peer net.IP) net.IP {
+	k := [4]byte(peer)
+	l.mu.Lock()
+	a, ok := l.m[k]
+	l.mu.Unlock()
+	if !ok {
+		ip, err := localAddrFor(peer)
+		if err != nil || ip.To4() == nil {
+			return net.IPv4zero
+		}
+		a = [4]byte(ip.To4())
+	}
+	return a[:]
 }
 
 // NewSprayServer opens the server carrier on a dport range spec: "41000-41999", or a base port
@@ -451,117 +337,55 @@ func NewSprayServer(spec string) (*SprayServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	fd, err := openRawUDP()
+	raw, err := openRaw("ip4:udp", nil, spraySrvFilter(uint16(lo), uint16(hi)))
 	if err != nil {
 		return nil, err
 	}
-	if err := sprayFilter(fd, spraySrvFilter(uint16(lo), uint16(hi))); err != nil {
-		unix.Close(fd)
-		return nil, err
-	}
-	s := &SprayServer{fd: fd, dLo: uint16(lo), dHi: uint16(hi), peers: map[string]*sprayPeerState{},
-		rx: make(chan sprayDgram, 256), rbuf: make([]byte, 65536), done: make(chan struct{})}
-	s.pool.New = func() any { return make([]byte, 2048) }
-	go s.readLoop()
-	return s, nil
+	return &SprayServer{raw: raw, dLo: uint16(lo), dHi: uint16(hi)}, nil
 }
 
 func (s *SprayServer) Profile() Profile { return sprayProfile }
 
-func (s *SprayServer) readLoop() {
-	for {
-		select {
-		case <-s.done:
-			return
-		default:
-		}
-		n, from, err := unix.Recvfrom(s.fd, s.rbuf, 0)
-		if err != nil {
-			if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
-				continue
-			}
-			return
-		}
-		sa, ok := from.(*unix.SockaddrInet4)
-		if !ok {
-			continue
-		}
-		p, sport, dport, ok := sprayUnwrap(s.rbuf[:n])
-		if !ok || dport < s.dLo || dport > s.dHi {
-			continue
-		}
-		srcIP := net.IP(append([]byte(nil), sa.Addr[:]...)).To4()
-		if srcIP == nil {
-			continue
-		}
-		local := net.IP(append([]byte(nil), s.rbuf[16:20]...)).To4() // the destination of the IP header is us
-		if local == nil || local.IsUnspecified() {
-			if ip, err := localAddrFor(srcIP); err == nil {
-				local = ip.To4()
-			}
-		}
-		key := srcIP.String()
-		s.mu.Lock()
-		s.peers[key] = &sprayPeerState{addr: &net.UDPAddr{IP: srcIP, Port: int(sport)}, local: local}
-		s.mu.Unlock()
-		b := s.pool.Get().([]byte)
-		copy(b, p)
-		d := sprayDgram{b: b[:len(p)], src: &net.UDPAddr{IP: append([]byte(nil), srcIP...), Port: int(sport)}}
-		select {
-		case s.rx <- d:
-		case <-s.done:
-			return
-		default: // drop rather than block the raw reader; the session repairs loss
-		}
-	}
-}
-
 func (s *SprayServer) Recv() ([]byte, int, net.Addr, error) {
-	if s.prev != nil {
-		s.pool.Put(s.prev[:cap(s.prev)])
-		s.prev = nil
-	}
-	select {
-	case d := <-s.rx:
-		s.prev = d.b
-		return d.b, 0, d.src, nil
-	case <-s.done:
-		return nil, 0, nil, net.ErrClosed
-	}
+	_, err := s.raw.rx.each(s.one[:], s.unwrap)
+	return s.one[0].p, 0, s.one[0].src, err
 }
 
-// SendTo writes one datagram to the NEWEST observed source port of the client dst names (downlink tuples
-// rotate because the client's source ports do), from the range's fixed low port.
+func (s *SprayServer) unwrap(b []byte, _ net.Addr) ([]byte, int, net.Addr) {
+	p, sport, dport, ok := sprayUnwrap(b)
+	if !ok || dport < s.dLo || dport > s.dHi {
+		return nil, 0, nil
+	}
+	src := [4]byte(b[12:16])
+	s.locals.note(src, [4]byte(b[16:20]))
+	return p, 0, s.addrs.get(netip.AddrPortFrom(netip.AddrFrom4(src), sport), false)
+}
+
 func (s *SprayServer) SendTo(dat []byte, _ int, dst net.Addr) error {
-	if len(dat) > sprayMTU {
-		return errors.New("wat: spray datagram exceeds the packet size")
-	}
+	return s.SendBatchTo([][]byte{dat}, nil, dst)
+}
+
+// SendBatchTo writes the burst to dst from the range's fixed low port.
+func (s *SprayServer) SendBatchTo(ps [][]byte, _ []int, dst net.Addr) error {
 	ua, ok := dst.(*net.UDPAddr)
-	if !ok {
-		return errors.New("wat: spray peer address is not a UDP addr")
+	if !ok || ua.IP.To4() == nil {
+		return errors.New("wat: spray peer address is not an IPv4 UDP addr")
 	}
-	s.mu.Lock()
-	st := s.peers[ua.IP.String()]
-	s.mu.Unlock()
-	if st != nil {
-		ua = st.addr // newest sport, even if the engine holds an older address
+	for _, p := range ps {
+		if len(p) > sprayMTU {
+			return errors.New("wat: spray datagram exceeds the packet size")
+		}
 	}
-	local := net.IPv4zero
-	if st != nil && st.local != nil {
-		local = st.local
-	} else if ip, err := localAddrFor(ua.IP); err == nil {
-		local = ip.To4()
+	peer := ua.IP.To4()
+	local := s.locals.get(peer)
+	fs := getFrames(len(ps))
+	for i, p := range ps {
+		fs.set(i, sprayPacket(fs.buf(i), local, peer, s.dLo, uint16(ua.Port), p))
 	}
-	bp := sprayBufs.Get().(*[]byte)
-	pkt := sprayPacket(bp, local, ua.IP, s.dLo, uint16(ua.Port), dat)
-	var sa unix.SockaddrInet4
-	copy(sa.Addr[:], ua.IP.To4())
-	err := unix.Sendto(s.fd, pkt, 0, &sa)
-	sprayBufs.Put(bp)
+	err := s.raw.tx.write(fs.ps, dst)
+	fs.put()
 	return err
 }
 
-func (s *SprayServer) Close() error {
-	s.once.Do(func() { close(s.done) })
-	return unix.Close(s.fd)
-}
+func (s *SprayServer) CopiesOnSend() bool { return true }
+func (s *SprayServer) Close() error       { return s.raw.c.Close() }

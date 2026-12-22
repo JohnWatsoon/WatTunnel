@@ -27,6 +27,7 @@ type UDPClient struct {
 	dns     bool      // DNS-shaped datagrams (dnsshape.go)
 	dnsEdns bool      // 3.3.8 opt-in: structurally complete DNS (EDNS0 OPT on the queries)
 	hop     *udpHop   // Wraith (3.3.9): source-port rotation, nil = one socket
+	laddr   *net.UDPAddr
 }
 
 // udpHop is Wraith: the client sends from a fresh UDP socket (a new source port) every N..1.5N packets, so no 5-tuple
@@ -71,9 +72,13 @@ func (u *UDPClient) SetHop(n int) error {
 	}
 	n = max(n, 2)
 	ra, _ := u.c.RemoteAddr().(*net.UDPAddr)
+	// Bind only for -src-ip. A dialed socket always reports a concrete local address, and binding every hop socket to it
+	// cost 10 ms per hop (bind to an address waits for an RCU grace period on current kernels, connect alone takes
+	// 5 us): the session's pump slept there, and upload stood at 2 MB/s on a gigabit link (4.7.1).
+	// shortcut: with -src-ip every hop still pays that bind, use IP_PKTINFO on an unbound socket if it matters
 	var la *net.UDPAddr
-	if a, ok := u.c.LocalAddr().(*net.UDPAddr); ok && a.IP != nil && !a.IP.IsUnspecified() {
-		la = &net.UDPAddr{IP: a.IP} // keep a -src-ip binding, never the port
+	if u.laddr != nil && u.laddr.IP != nil && !u.laddr.IP.IsUnspecified() {
+		la = &net.UDPAddr{IP: u.laddr.IP} // never the port
 	}
 	h := &udpHop{
 		n: n, peer: ra, laddr: la,
@@ -173,7 +178,8 @@ func (h *udpHop) read(c *net.UDPConn) {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
-			continue // ICMP port unreachable and similar: keep reading
+			time.Sleep(time.Millisecond) // ICMP port unreachable and similar: keep reading, but never spin on it
+			continue
 		}
 		select {
 		case h.rx <- hopRxItem{buf: bp, n: n}:
@@ -272,7 +278,11 @@ func NewUDPClientAddr(peer string, laddr *net.UDPAddr) (*UDPClient, error) {
 	}
 	c.SetReadBuffer(udpSockBuf)
 	c.SetWriteBuffer(udpSockBuf)
-	return &UDPClient{c: c, rbuf: make([]byte, 65536), bx: newUDPBatch(c)}, nil
+	u := &UDPClient{c: c, laddr: laddr, bx: newUDPBatch(c)}
+	if u.bx == nil {
+		u.rbuf = make([]byte, 65536)
+	}
+	return u, nil
 }
 
 func (u *UDPClient) Send(p []byte, path int) error {
@@ -286,6 +296,26 @@ func (u *UDPClient) Send(p []byte, path int) error {
 	}
 	_, err := u.c.Write(p)
 	return err
+}
+
+// recvBatch hands the session every datagram one recvmmsg brought, so it decrypts and applies them under one lock.
+func (u *UDPClient) recvBatch(dst []rxItem) (int, error) {
+	if u.bx == nil || u.hop != nil {
+		p, _, src, err := u.Recv()
+		if err != nil {
+			return 0, err
+		}
+		dst[0] = rxItem{p: p, src: src}
+		return 1, nil
+	}
+	return u.bx.recvBatch(dst, u.unwrap)
+}
+
+func (u *UDPClient) unwrap(b []byte, src net.Addr) ([]byte, int, net.Addr) {
+	if u.dns {
+		b = dnsStrip(b)
+	}
+	return b, 0, src
 }
 
 func (u *UDPClient) Recv() ([]byte, int, net.Addr, error) {
@@ -381,31 +411,38 @@ type UDPServer struct {
 	dnsQmu  sync.Mutex
 	dnsQ    map[netip.AddrPort]*dnsQueryEcho // last query per client address: the echo source for the 3.3.8 replies
 
-	// Recv-goroutine-owned AddrPort -> *net.UDPAddr cache so ReadFromUDPAddrPort skips allocating
-	// net.UDPAddr + net.IP on every received datagram (was 94% of UDP server allocations, 4.6.5).
-	lastAP   netip.AddrPort
-	lastAddr *net.UDPAddr
-	apCache  map[netip.AddrPort]*net.UDPAddr
+	addrs addrCache // Recv goroutine only
 
 	watch atomic.Pointer[net.UDPAddr] // reverse server: the punched client, whose datagrams (by IP) set rxAt
 	rxAt  atomic.Int64                // unix ns of the last datagram from watch
 }
 
-func (u *UDPServer) addrFor(ap netip.AddrPort) *net.UDPAddr {
-	if u.lastAddr != nil && ap == u.lastAP {
-		return u.lastAddr
+// addrCache turns the source of a received datagram into a net.Addr without allocating one per datagram (was 94% of
+// the UDP server's allocations, 4.6.5). Owned by the receiving goroutine.
+type addrCache struct {
+	last netip.AddrPort
+	addr net.Addr
+	m    map[netip.AddrPort]net.Addr
+}
+
+func (c *addrCache) get(ap netip.AddrPort, rawIP bool) net.Addr {
+	if c.addr != nil && ap == c.last {
+		return c.addr
 	}
-	if ua := u.apCache[ap]; ua != nil {
-		u.lastAP, u.lastAddr = ap, ua
-		return ua
+	a := c.m[ap]
+	if a == nil {
+		if rawIP {
+			a = &net.IPAddr{IP: ap.Addr().AsSlice(), Zone: ap.Addr().Zone()}
+		} else {
+			a = net.UDPAddrFromAddrPort(ap)
+		}
+		if c.m == nil || len(c.m) >= 256 {
+			c.m = make(map[netip.AddrPort]net.Addr, 16)
+		}
+		c.m[ap] = a
 	}
-	ua := net.UDPAddrFromAddrPort(ap)
-	if u.apCache == nil || len(u.apCache) >= 256 {
-		u.apCache = make(map[netip.AddrPort]*net.UDPAddr, 16)
-	}
-	u.apCache[ap] = ua
-	u.lastAP, u.lastAddr = ap, ua
-	return ua
+	c.last, c.addr = ap, a
+	return a
 }
 
 // SetDNS turns the DNS framing on or off; call it before the first Recv. Both ends must agree.
@@ -450,7 +487,11 @@ func NewUDPServer(addr string) (*UDPServer, error) {
 	}
 	c.SetReadBuffer(udpSockBuf)
 	c.SetWriteBuffer(udpSockBuf)
-	return &UDPServer{c: c, rbuf: make([]byte, 65536), bx: newUDPBatch(c)}, nil
+	u := &UDPServer{c: c, bx: newUDPBatch(c)}
+	if u.bx == nil {
+		u.rbuf = make([]byte, 65536)
+	}
+	return u, nil
 }
 
 func (u *UDPServer) CopiesOnSend() bool { return true }
@@ -474,7 +515,7 @@ func (u *UDPServer) Recv() ([]byte, int, net.Addr, error) {
 			if err != nil {
 				return nil, 0, nil, err
 			}
-			p, src = u.rbuf[:n], u.addrFor(a)
+			p, src = u.rbuf[:n], u.addrs.get(a, false)
 		}
 		if u.dns.Load() {
 			var q *dnsQueryEcho

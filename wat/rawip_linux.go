@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 
 	"golang.org/x/net/bpf"
-	"golang.org/x/net/ipv4"
 	"golang.org/x/sys/unix"
 )
 
@@ -32,6 +31,7 @@ type RawIPIO struct {
 	ipid     atomic.Uint32
 	rx       *mmsgRx
 	tx       *mmsgTx
+	one      [1]rxItem // Recv goroutine only
 	hdrBytes int
 }
 
@@ -104,9 +104,8 @@ func NewRawIPIO(gre, server bool, peerIP, srcIP string, key []byte) (*RawIPIO, e
 		c.Close()
 		return nil, err
 	}
-	if !icmpBatchDisabled() {
-		pc := ipv4.NewPacketConn(c)
-		r.rx, r.tx = newMmsgRx(pc), &mmsgTx{pc: pc}
+	if !batchDisabled() {
+		r.rx, r.tx = newMmsgRx(c, true, nil), newMmsgTx(c, true)
 	}
 	return r, nil
 }
@@ -188,11 +187,11 @@ func (r *RawIPIO) frame(b, p []byte) []byte {
 }
 
 // unframe returns the datagram inside a packet that starts after the outer IP header.
-func (r *RawIPIO) unframe(b []byte) ([]byte, bool) {
+func (r *RawIPIO) unframe(b []byte) []byte {
 	if len(b) < r.hdrBytes+1 {
-		return nil, false
+		return nil
 	}
-	return b[r.hdrBytes:], true
+	return b[r.hdrBytes:]
 }
 
 func (r *RawIPIO) Send(p []byte, lane int) error {
@@ -227,46 +226,50 @@ func (r *RawIPIO) SendBatchTo(ps [][]byte, lanes []int, dst net.Addr) error {
 		}
 		return first
 	}
-	bufs := make([]*[]byte, len(ps))
-	for k := range bufs {
-		bufs[k] = rawIPBufs.Get().(*[]byte)
+	fs := getFrames(len(ps))
+	for k, p := range ps {
+		fs.set(k, r.frame(fs.buf(k), p))
 	}
-	err := r.tx.write(len(ps), dst, func(k int, m *ipv4.Message) {
-		*bufs[k] = r.frame((*bufs[k])[:0], ps[k])
-		m.Buffers[0] = *bufs[k]
-	})
-	for _, bp := range bufs {
-		rawIPBufs.Put(bp)
-	}
+	err := r.tx.write(fs.ps, dst)
+	fs.put()
 	return err
 }
 
 func (r *RawIPIO) Recv() ([]byte, int, net.Addr, error) {
+	if r.rx != nil {
+		_, err := r.recvBatch(r.one[:])
+		return r.one[0].p, 0, r.one[0].src, err
+	}
 	for {
-		if r.rx != nil { // recvmmsg hands over the outer IP header too
-			b, src, err := r.rx.next()
-			if err != nil {
-				return nil, 0, nil, err
-			}
-			if len(b) < 20 || len(b) < int(b[0]&0x0f)*4 {
-				continue
-			}
-			if p, ok := r.unframe(b[int(b[0]&0x0f)*4:]); ok {
-				return p, 0, src, nil
-			}
-			continue
-		}
 		n, src, err := r.c.ReadFrom(r.rbuf) // strips the outer IP header
 		if err != nil {
 			return nil, 0, nil, err
 		}
-		if n == len(r.rbuf) {
-			return nil, 0, src, errTrunc
+		if n == len(r.rbuf) { // cut to the buffer: junk (mmsgRx.next)
+			noteTrunc()
+			continue
 		}
-		if p, ok := r.unframe(r.rbuf[:n]); ok {
+		if p := r.unframe(r.rbuf[:n]); p != nil {
 			return p, 0, src, nil
 		}
 	}
+}
+
+// recvBatch hands the session every datagram one recvmmsg brought (ICMPIO.recvBatch).
+func (r *RawIPIO) recvBatch(dst []rxItem) (int, error) {
+	if r.rx == nil {
+		p, _, src, err := r.Recv()
+		if err != nil {
+			return 0, err
+		}
+		dst[0] = rxItem{p: p, src: src}
+		return 1, nil
+	}
+	return r.rx.each(dst, r.unwrap)
+}
+
+func (r *RawIPIO) unwrap(b []byte, src net.Addr) ([]byte, int, net.Addr) {
+	return r.unframe(ipPayload(b)), 0, src
 }
 
 // CopiesOnSend: WriteTo hands the datagram to the kernel, which copies it.

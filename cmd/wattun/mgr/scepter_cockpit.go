@@ -1596,7 +1596,7 @@ func scepterKeyRows(car string, rev bool) []scepterKeyRow {
 			return scepterKeyAskSet("mtu", fmt.Sprintf("MTU %d-%d for '%s'", engMTUMin, mtuMaxFor(car), car),
 				func(s string) bool { return vMTU(s, car) })
 		}},
-		{"b", "batch", "Batching", "recvmmsg/sendmmsg, icmp/udp (on, off, default)", func(string) (scepterKeyPatch, bool) {
+		{"b", "batch", "Batching", "recvmmsg/sendmmsg, icmp/udp/raw (on, off, default)", func(string) (scepterKeyPatch, bool) {
 			return scepterKeyAskSet("batch", "Batching (on, off, default)", func(s string) bool {
 				if s == "on" || s == "off" || s == "default" || s == "-" || s == "" {
 					return true

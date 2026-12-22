@@ -412,11 +412,8 @@ func advMenu(n string) {
 			Hint("Must match the exit server.")
 			return ask("icmp-type", "ICMP type", orStr(Cfg(n, "icmp-type"), "echo"), vIcmp, func(s string) bool { return s == "echo" })
 		}})
-		batchDef := "off"
-		if cr == "icmp" {
-			batchDef = "on"
-		}
-		add(cr == "icmp" || cr == "udp", advRow{"y", "Batching", Cfg(n, "batch"), batchDef, "", g, func() bool {
+		batchShow, batchDef := batchOption(cr)
+		add(batchShow, advRow{"y", "Batching", Cfg(n, "batch"), batchDef, "", g, func() bool {
 			if !need("3.0.0") {
 				return false
 			}

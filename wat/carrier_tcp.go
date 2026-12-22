@@ -1526,9 +1526,7 @@ func (c *TCPPoolClient) slotLoop(i int) {
 	}
 }
 
-// Send copies p, but the pool carriers deliberately do not declare CopiesOnSend: letting the session recycle its
-// sealed buffers saved ~7 % of the pump's CPU yet cost about a third of single-session wss download throughput on
-// loopback in repeated A/B runs (2.3.0 measurements), so the session keeps allocating them.
+// Send copies p into the chosen connection's queue.
 func (c *TCPPoolClient) Send(p []byte, path int) error {
 	select {
 	case <-c.done:

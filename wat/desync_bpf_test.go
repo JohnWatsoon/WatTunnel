@@ -76,8 +76,7 @@ func TestPTCPFilter(t *testing.T) {
 		p[20], p[21], p[22], p[23] = byte(sport>>8), byte(sport), byte(dport>>8), byte(dport)
 		return p
 	}
-	run := func(raw []bpf.RawInstruction, pkt []byte) bool {
-		ins, _ := bpf.Disassemble(raw)
+	run := func(ins []bpf.Instruction, pkt []byte) bool {
 		vm, err := bpf.NewVM(ins)
 		if err != nil {
 			t.Fatal(err)
@@ -88,12 +87,12 @@ func TestPTCPFilter(t *testing.T) {
 		}
 		return n > 0
 	}
-	srv, ok := ptcpFilter(nil, 10548, true)
-	if !ok || !run(srv, seg("1.2.3.4", "5.6.7.8", 61234, 10548)) || run(srv, seg("1.2.3.4", "5.6.7.8", 61234, 443)) {
+	srv := ptcpFilter(nil, 10548, true)
+	if !run(srv, seg("1.2.3.4", "5.6.7.8", 61234, 10548)) || run(srv, seg("1.2.3.4", "5.6.7.8", 61234, 443)) {
 		t.Error("server filter must keep its listen port only")
 	}
-	cli, ok := ptcpFilter(net.ParseIP("5.6.7.8"), 443, false)
-	if !ok || !run(cli, seg("5.6.7.8", "1.2.3.4", 443, 61234)) || run(cli, seg("9.9.9.9", "1.2.3.4", 443, 61234)) ||
+	cli := ptcpFilter(net.ParseIP("5.6.7.8"), 443, false)
+	if !run(cli, seg("5.6.7.8", "1.2.3.4", 443, 61234)) || run(cli, seg("9.9.9.9", "1.2.3.4", 443, 61234)) ||
 		run(cli, seg("5.6.7.8", "1.2.3.4", 80, 61234)) {
 		t.Error("client filter must keep peer:port only")
 	}

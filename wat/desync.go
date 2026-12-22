@@ -16,6 +16,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"math/bits"
 	"net"
 	"strings"
 	"sync"
@@ -27,14 +28,35 @@ import (
 func htons(v uint16) uint16 { return v<<8 | v>>8 }
 
 // csum is the internet checksum (also used by the ICMP carrier, icmp_linux.go).
-func csum(b []byte) uint16 {
-	var s uint32
-	for i := 0; i+1 < len(b); i += 2 {
-		s += uint32(b[i])<<8 | uint32(b[i+1])
+func csum(b []byte) uint16 { return csumFold(csumAdd(0, b)) }
+
+// csumAdd adds b to a running ones-complement sum, 32 bytes a round (two at a time it was a tenth of the raw carriers'
+// CPU). Every part but the last must have an even length.
+func csumAdd(s uint64, b []byte) uint64 {
+	var c uint64
+	for len(b) >= 32 {
+		s, c = bits.Add64(s, binary.BigEndian.Uint64(b), 0)
+		s, c = bits.Add64(s, binary.BigEndian.Uint64(b[8:]), c)
+		s, c = bits.Add64(s, binary.BigEndian.Uint64(b[16:]), c)
+		s, c = bits.Add64(s, binary.BigEndian.Uint64(b[24:]), c)
+		s += c
+		b = b[32:]
 	}
-	if len(b)%2 == 1 {
-		s += uint32(b[len(b)-1]) << 8
+	for len(b) >= 8 {
+		s, c = bits.Add64(s, binary.BigEndian.Uint64(b), 0)
+		s += c
+		b = b[8:]
 	}
+	if len(b) > 0 {
+		var t [8]byte
+		copy(t[:], b)
+		s, c = bits.Add64(s, binary.BigEndian.Uint64(t[:]), 0)
+		s += c
+	}
+	return s
+}
+
+func csumFold(s uint64) uint16 {
 	for s>>16 != 0 {
 		s = s&0xffff + s>>16
 	}

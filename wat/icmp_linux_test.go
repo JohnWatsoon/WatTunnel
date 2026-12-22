@@ -144,19 +144,13 @@ func echoOnceKind(t *testing.T, cli *Session, n int, seed byte) {
 }
 
 func TestBatchDefault(t *testing.T) {
-	t.Setenv("WAT_BATCH", "")
-	if !batchWanted(&ICMPIO{}) || batchWanted(&UDPClient{}) {
-		t.Error("unset: want on for icmp, off for udp")
+	for v, on := range map[string]bool{"": true, "1": true, "0": false} {
+		t.Setenv("WAT_BATCH", v)
+		if batchWanted() != on || batchDisabled() == on {
+			t.Errorf("WAT_BATCH=%q: session batching %v, socket batching %v, want %v", v, batchWanted(), !batchDisabled(), on)
+		}
 	}
-	if icmpBatchDisabled() {
-		t.Error("icmp batching disabled with WAT_BATCH unset")
-	}
-	t.Setenv("WAT_BATCH", "0")
-	if batchWanted(&ICMPIO{}) || !icmpBatchDisabled() {
-		t.Error("WAT_BATCH=0 must force it off")
-	}
-	t.Setenv("WAT_BATCH", "1")
-	if !batchWanted(&UDPClient{}) {
-		t.Error("WAT_BATCH=1 must turn it on for udp")
+	if batchWantedFor(-1) || !batchWantedFor(1) {
+		t.Error("the per-session override is ignored")
 	}
 }

@@ -1508,7 +1508,8 @@ cutting its downlink on the spread: update the exit server to 3.3.9 for full dow
 
 It works in a bond (`udp+tcp`: only the udp leg hops) and with `udp-dns`; it is off on `reverse` (The entry server does not send
 first there). Cost: one new socket per N packets (about 1200 per second at 20 MB/s with `N = 12`) and sendmmsg/recvmmsg
-batching is off on a hopping socket. On the 2-core iran2 a raw-socket sprayer topped out near 27 MB/s, so expect this to
+batching is off on a hopping socket. Until 4.7.1 each new socket was also bound to the local address, which takes about
+10 ms on current kernels and held an upload near 2 MB/s; now only `-src-ip` binds it. On the 2-core iran2 a raw-socket sprayer topped out near 27 MB/s, so expect this to
 be CPU-bound on small the entry hosts, below reverse tcp where reverse works. The manager offers it under Advanced settings
 (`h`, the entry server udp tunnels), and the entry server auto test adds a `udp hop` row after `udp` when the engine is 3.3.9 or newer.
 
@@ -1905,7 +1906,7 @@ The server allowlist is the **target** ports, so the exit server's list contains
 | `fake-ip` | `104.16.0.1` (IPv4 peer) / `2606:4700::6810:1` (IPv6 peer) | client, `fake-mode: fakeip` | Destination of the injected fake SYN+hello, IPv4 or IPv6. A destination-IP allowlist then files the flow as CDN traffic. It has to be of the same family as the connection (`peer`); a mismatched one is replaced by that family's default. IPv6 since 2.10.9. Since 2.10.5. |
 | `fake-split` | 0 (3) | client, `fake-mode: split` | How many TCP segments the fake ClientHello is cut into (2..16), so no single packet carries the SNI. Since 2.10.5. |
 | `fake-ttl` | 0 | client, `fake-mode: ttl` | Hop count of the marker packet: one more than the distance to the filtering DPI box, one less than the distance to the server. Read it off a traceroute to the server. 0 also means auto since 2.7.0: the client learns the peer's inbound TTL from its SYN-ACKs, infers the path length from it (initial TTL 32/64/128/255 minus the arrival TTL) and sends the marker one hop short of the server (2.7.0-2.10.7 used the arrival TTL minus one, which still reached the server; fixed in 2.10.8). Unused by `seq` and `sum`. Since 2.6.0. |
-| `batch` | empty (carrier default) | icmp, udp | recvmmsg/sendmmsg batching (`on`/`off`). Same switch as `WAT_BATCH`, which this overrides. |
+| `batch` | empty (on) | icmp, udp, raw carriers | recvmmsg/sendmmsg batching (`on`/`off`), on by default for all of them since 4.7.1. Same switch as `WAT_BATCH`, which this overrides. |
 | `bond-mode` | `balanced` | both | Bonded carriers: `balanced`, `active-backup`, `replicate` or `adaptive` (see Bond modes). |
 | `bond-switch-after` | `5m` | both, `bond-mode: adaptive` | How long a leg must score at least 20 % better than the active leg, without a break, before it takes over. Since 4.1.2. |
 | `bond-cooldown` | `30m` | both, `bond-mode: adaptive` | Least time between two quality switches. A dead or muted active leg fails over at once and does not start the cooldown. Since 4.1.2. |
@@ -2051,7 +2052,7 @@ Every flag can also be a config key. Flags win over the file.
 | `-mem-budget N` | 0 (eighth of RAM) | MB of stream buffers (send data and grown receive windows) the whole process may hold before every stream shrinks to small buffers (3.2.0; the default is split over the `*.yml` configs in the `-config` directory since 3.3.6, see `mem-budget`; see "3.2.0: fast by default, bounded memory, gre/ipip"). |
 | `-max-mbps F` | 0 | Pace ceiling per direction and session; 0 = 16 with icmp, 1250 otherwise (2.4.18; 200 from 2.3.0). |
 | `-tcp-cc NAME` | `bbr` | Pool sockets' TCP congestion control, Linux (2.4.18). `system` keeps the kernel default. |
-| `-batch on\|off` | empty | sendmmsg batching for icmp and udp; empty keeps the default (on for icmp, off for udp). Same switch as `WAT_BATCH`, but kept in the config (3.0.0). |
+| `-batch on\|off` | empty | sendmmsg batching for icmp, udp and the raw carriers; empty keeps the default (on since 4.7.1; before, off for everything but icmp). Same switch as `WAT_BATCH`, but kept in the config (3.0.0). |
 | `-keep-slow on\|off` | empty | Pool carriers: `on` never retires a connection for delivering below its share, `off` always checks; empty = on for reverse and direct tcp/tls, off for the HTTP carriers (3.0.0). |
 | `-hdr-mask` | true | Mask the packet header (3.0.0). |
 | `-udp-dns` | false | udp carrier: DNS-shaped datagrams, for port 53 (3.0.0). Ignored on a shaped carrier. |
@@ -3701,9 +3702,9 @@ Measured 2026-10-10 on the real entry server <-> The exit server path (only ICMP
   with `max-mbps 80` ran 30-35 % of the wire as retransmissions). Steady random loss (even 2 %) does not trigger
   it. Intervals with fewer than 50 packets are ignored, and TCP-based carriers never use it. With it off,
   `ceiling_bps` stays 0. Watch `ceiling_bps` and `loss_pct` in `/stats`.
-- **Batching is on by default for the ICMP carrier on Linux** (sendmmsg / recvmmsg): one flow went from 15 to
-  25 MB/s and CPU per MB from 0.043 to 0.026 on the real path. `WAT_BATCH=0` forces it off; other carriers keep
-  batching off unless `WAT_BATCH=1`. Since 3.0.0 the `batch: on|off` key does the same from the config, and reverse
+- **Batching is on by default on Linux** (sendmmsg / recvmmsg) for icmp, udp, the raw carriers and the shaped
+  ones (4.7.1; before, only for icmp): one icmp flow went from 15 to 25 MB/s and CPU per MB from 0.043 to 0.026 on
+  the real path. `WAT_BATCH=0` forces it off. Since 3.0.0 the `batch: on|off` key does the same from the config, and reverse
   udp batches its sends too. `WAT_GSO=1` (udp, Linux, opt-in) sends runs of equal-size datagrams as one UDP GSO
   write and turns GRO on for receive; a kernel or NIC that refuses it falls back to sendmmsg on that socket.
 - **`icmp-type`** picks the ICMP message type the tunnel hides in: `echo` (8 request / 0 reply, the default),

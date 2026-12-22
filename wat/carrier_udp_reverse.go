@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	mrand "math/rand/v2"
 	"net"
-	"net/netip"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -53,18 +52,17 @@ const punchSeenMax = 1024
 
 // UDPReverseListener is the client PacketIO of a reverse udp tunnel.
 type UDPReverseListener struct {
-	c        *net.UDPConn
-	key      []byte
-	peer     atomic.Pointer[net.UDPAddr] // where the last valid punch came from (nil: none yet, so Send drops)
-	authAt   atomic.Int64                // unix ns of the newest authenticated session packet from peer
-	rbuf     []byte
-	bx       *udpBatch
-	dns      bool // DNS-shaped datagrams (dnsshape.go)
-	dnsEdns  bool // 3.3.8 opt-in: structurally complete DNS (EDNS0 OPT on the queries)
-	seen     map[[8]byte]struct{}
-	seenQ    [][8]byte
-	lastAP   netip.AddrPort // Recv-goroutine-owned cache to avoid per-packet net.UDPAddrFromAddrPort allocs
-	lastAddr *net.UDPAddr
+	c       *net.UDPConn
+	key     []byte
+	peer    atomic.Pointer[net.UDPAddr] // where the last valid punch came from (nil: none yet, so Send drops)
+	authAt  atomic.Int64                // unix ns of the newest authenticated session packet from peer
+	rbuf    []byte
+	bx      *udpBatch
+	dns     bool // DNS-shaped datagrams (dnsshape.go)
+	dnsEdns bool // 3.3.8 opt-in: structurally complete DNS (EDNS0 OPT on the queries)
+	seen    map[[8]byte]struct{}
+	seenQ   [][8]byte
+	addrs   addrCache // Recv goroutine only
 }
 
 // PeerAuthenticated records that a session packet authenticated from the current peer, locking out punch-replay
@@ -118,7 +116,11 @@ func NewUDPReverseListener(addr string, psk []byte) (*UDPReverseListener, error)
 	}
 	c.SetReadBuffer(udpSockBuf)
 	c.SetWriteBuffer(udpSockBuf)
-	return &UDPReverseListener{c: c, key: punchKey(psk), rbuf: make([]byte, 65536), bx: newUDPBatch(c)}, nil
+	u := &UDPReverseListener{c: c, key: punchKey(psk), bx: newUDPBatch(c)}
+	if u.bx == nil {
+		u.rbuf = make([]byte, 65536)
+	}
+	return u, nil
 }
 
 func (u *UDPReverseListener) Send(p []byte, path int) error {
@@ -162,55 +164,62 @@ func (u *UDPReverseListener) SendBatch(ps [][]byte, lanes []int) error {
 }
 
 func (u *UDPReverseListener) Recv() ([]byte, int, net.Addr, error) {
+	var it [1]rxItem
 	for {
-		var p []byte
-		var src net.Addr
-		if u.bx != nil {
-			var err error
-			if p, src, err = u.bx.recv(); err != nil {
-				return nil, 0, nil, err
-			}
-		} else {
-			n, a, err := u.c.ReadFromUDPAddrPort(u.rbuf)
-			if err != nil {
-				return nil, 0, nil, err
-			}
-			if u.lastAddr == nil || a != u.lastAP {
-				u.lastAP, u.lastAddr = a, net.UDPAddrFromAddrPort(a)
-			}
-			p, src = u.rbuf[:n], u.lastAddr
+		if n, err := u.recvBatch(it[:]); err != nil || n > 0 {
+			return it[0].p, 0, it[0].src, err
 		}
-		ua, ok := src.(*net.UDPAddr)
-		if !ok {
-			continue
-		}
-		if u.dns {
-			if p = dnsStrip(p); p == nil {
-				continue
-			}
-		}
-		if isPunch(u.key, p) {
-			if u.seenPunch(p[:8]) {
-				continue
-			}
-			cur := u.peer.Load()
-			if cur == nil || !cur.IP.Equal(ua.IP) || cur.Port != ua.Port {
-				// While the pinned peer is actively delivering authenticated session packets, ignore punches from other
-				// addresses (blocks stale punch-replay hijacks while preserving re-homing once silent).
-				if cur != nil {
-					if at := u.authAt.Load(); at != 0 && time.Since(time.Unix(0, at)) < 10*time.Second {
-						continue
-					}
-				}
-				u.peer.Store(ua)
-			}
-			continue
-		}
-		if cur := u.peer.Load(); cur == nil || !cur.IP.Equal(ua.IP) || cur.Port != ua.Port {
-			continue // not from the punching server: the session would reject it anyway
-		}
-		return p, 0, ua, nil
 	}
+}
+
+// recvBatch hands the session every datagram one recvmmsg brought (UDPClient.recvBatch).
+func (u *UDPReverseListener) recvBatch(dst []rxItem) (int, error) {
+	if u.bx != nil {
+		return u.bx.recvBatch(dst, u.unwrap)
+	}
+	n, a, err := u.c.ReadFromUDPAddrPort(u.rbuf)
+	if err != nil {
+		return 0, err
+	}
+	p, _, src := u.unwrap(u.rbuf[:n], u.addrs.get(a, false))
+	if p == nil {
+		return 0, nil
+	}
+	dst[0] = rxItem{p: p, src: src}
+	return 1, nil
+}
+
+// unwrap handles punches itself and returns nil for them and for anything that is not from the punching server.
+func (u *UDPReverseListener) unwrap(p []byte, src net.Addr) ([]byte, int, net.Addr) {
+	ua, ok := src.(*net.UDPAddr)
+	if !ok {
+		return nil, 0, nil
+	}
+	if u.dns {
+		if p = dnsStrip(p); p == nil {
+			return nil, 0, nil
+		}
+	}
+	cur := u.peer.Load()
+	same := cur != nil && cur.IP.Equal(ua.IP) && cur.Port == ua.Port
+	if isPunch(u.key, p) {
+		if u.seenPunch(p[:8]) || same {
+			return nil, 0, nil
+		}
+		// While the pinned peer is actively delivering authenticated session packets, ignore punches from other
+		// addresses (blocks stale punch-replay hijacks while preserving re-homing once silent).
+		if cur != nil {
+			if at := u.authAt.Load(); at != 0 && time.Since(time.Unix(0, at)) < 10*time.Second {
+				return nil, 0, nil
+			}
+		}
+		u.peer.Store(ua)
+		return nil, 0, nil
+	}
+	if !same {
+		return nil, 0, nil // not from the punching server: the session would reject it anyway
+	}
+	return p, 0, src
 }
 
 func (u *UDPReverseListener) CopiesOnSend() bool { return true }

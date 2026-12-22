@@ -92,6 +92,25 @@ func (c *ShapedUDPClient) Recv() ([]byte, int, net.Addr, error) {
 	}
 }
 
+// recvBatch is Recv for a whole burst (UDPClient.recvBatch); it returns 0 datagrams when none carried the shape.
+func (c *ShapedUDPClient) recvBatch(dst []rxItem) (int, error) {
+	n, err := c.u.recvBatch(dst)
+	k := 0
+	for _, it := range dst[:n] {
+		q := c.sh.strip(it.p)
+		if q == nil {
+			continue
+		}
+		if c.isNTP && len(it.p) >= 48 {
+			c.sh.notePeerTs([8]byte(it.p[40:48]))
+		}
+		it.p = q
+		dst[k] = it
+		k++
+	}
+	return k, err
+}
+
 func (c *ShapedUDPClient) CopiesOnSend() bool { return true }
 func (c *ShapedUDPClient) SetPeer(net.Addr)   {}
 
@@ -156,7 +175,7 @@ func (s *ShapedUDPServer) Recv() ([]byte, int, net.Addr, error) {
 					copy(ts[:], p[40:48]) // the client's transmit timestamp, echoed back as originate
 					ap := ua.AddrPort()
 					s.ntpMu.Lock()
-					if s.ntpTs == nil {
+					if s.ntpTs == nil || len(s.ntpTs) >= dnsQMax { // unauthenticated sources: bounded like the dns echo table
 						s.ntpTs = make(map[netip.AddrPort][8]byte)
 					}
 					s.ntpTs[ap] = ts

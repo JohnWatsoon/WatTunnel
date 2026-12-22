@@ -5,6 +5,8 @@ package wat
 import (
 	"bytes"
 	"net"
+	"net/netip"
+	"os"
 	"testing"
 	"time"
 )
@@ -45,4 +47,125 @@ func TestUDPGSORoundTrip(t *testing.T) {
 		}
 	}
 	t.Logf("gso on after the batch: %v, gro: %v", tx.gso.Load(), rx.rx.gro)
+}
+
+// An oversized datagram used to surface as an error, which put the receive loop to sleep: junk anybody can send.
+func TestBatchSkipsOversizedDatagram(t *testing.T) {
+	for _, network := range []string{"udp4", "udp"} { // AF_INET and dual-stack AF_INET6 sockets
+		rc, err := net.ListenUDP(network, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rc.Close()
+		port := rc.LocalAddr().(*net.UDPAddr).Port
+		sc, err := net.ListenUDP(network, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sc.Close()
+		dst := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}
+		tx, rx := newUDPBatch(sc), newUDPBatch(rc)
+		if err := tx.send([][]byte{make([]byte, 3000), []byte("a"), make([]byte, 3000), []byte("b")}, dst); err != nil {
+			t.Fatal(err)
+		}
+		rc.SetReadDeadline(time.Now().Add(3 * time.Second))
+		for _, want := range []string{"a", "b"} {
+			got, src, err := rx.recv()
+			if err != nil || string(got) != want {
+				t.Fatalf("%s: got %q err %v, want %q", network, got, err, want)
+			}
+			if ua := src.(*net.UDPAddr); !ua.IP.Equal(net.IPv4(127, 0, 0, 1)) || ua.Port != sc.LocalAddr().(*net.UDPAddr).Port {
+				t.Fatalf("%s: source %v", network, ua)
+			}
+		}
+	}
+}
+
+// Steady-state receive and send must not allocate: at 80k datagrams/s every allocation is GC work.
+func TestBatchDoesNotAllocate(t *testing.T) {
+	rc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	sc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	tx, rx := newUDPBatch(sc), newUDPBatch(rc)
+	ps := [][]byte{make([]byte, 1400), make([]byte, 1400), make([]byte, 100)}
+	dst := rc.LocalAddr()
+	if n := testing.AllocsPerRun(200, func() {
+		if err := tx.send(ps, dst); err != nil {
+			t.Fatal(err)
+		}
+		for range ps {
+			if _, _, err := rx.recv(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}); n > 0 {
+		t.Errorf("%.1f allocations per burst, want 0", n)
+	}
+}
+
+// Two sessions from one address (a handover, or -sessions 2) each get their own downlink. A table of the newest source
+// per IP used to send one session's packets to the other one's port.
+func TestSprayTwoClientsOneAddress(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("raw sockets need root")
+	}
+	srv, err := NewSprayServer("43300-43399")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	var cli [2]*SprayClient
+	var at [2]net.Addr
+	for i := range cli {
+		if cli[i], err = NewSprayClient("127.0.0.1:43300-43399", "", 16); err != nil {
+			t.Fatal(err)
+		}
+		defer cli[i].Close()
+		if err := cli[i].Send([]byte{byte(i)}, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, at[i], err = srv.Recv(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range cli {
+		if err := srv.SendTo([]byte{byte(10 + i)}, 0, at[i]); err != nil {
+			t.Fatal(err)
+		}
+		cli[i].raw.c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if p, _, _, err := cli[i].Recv(); err != nil || p[0] != byte(10+i) {
+			t.Fatalf("client %d got %v, %v", i, p, err)
+		}
+	}
+}
+
+func TestPTCPServerForgetsDeadFlows(t *testing.T) {
+	now := time.Now()
+	s := &PTCPServer{flows: map[netip.AddrPort]*ptcpSess{}}
+	add := func(port uint16, f ptcpSess, age time.Duration) netip.AddrPort {
+		k := netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 0, 0, 1}), port)
+		f.at = now.Add(-age)
+		s.flows[k] = &f
+		return k
+	}
+	add(1, ptcpSess{acked: true, fin: true}, 3*time.Second)
+	add(2, ptcpSess{}, 11*time.Second) // a SYN nobody completed
+	add(3, ptcpSess{acked: true}, 6*time.Minute)
+	keep := []netip.AddrPort{add(4, ptcpSess{acked: true, fin: true}, time.Second), add(5, ptcpSess{}, time.Second), add(6, ptcpSess{acked: true}, 2*time.Minute)}
+	s.sweep(now)
+	if len(s.flows) != len(keep) {
+		t.Errorf("%d flows left, want %d", len(s.flows), len(keep))
+	}
+	for _, k := range keep {
+		if s.flows[k] == nil {
+			t.Errorf("live flow %v was dropped", k)
+		}
+	}
 }

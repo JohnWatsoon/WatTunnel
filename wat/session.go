@@ -512,7 +512,7 @@ func NewSession(cfg Config, pio PacketIO) (*Session, error) {
 		s.backlog = b
 	}
 	s.deathIO, _ = pio.(DeathReporter) // per-IO death counter: repairs only after THIS carrier lost a conn
-	if b, ok := pio.(BatchSender); ok && batchWantedFor(pio, cfg.Batch) {
+	if b, ok := pio.(BatchSender); ok && batchWantedFor(cfg.Batch) {
 		s.batcher = b // BondIO and multiSubIO override SendBatch cleanly for per-path batching (4.6.7)
 	}
 	if copies(pio) {

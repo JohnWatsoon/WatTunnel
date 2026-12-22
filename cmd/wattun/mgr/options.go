@@ -81,11 +81,8 @@ func TunnelOptions(n string) []Option {
 		Choices: mtus, Custom: &OptRange{Min: engMTUMin, Max: float64(hi), Unit: "B"}})
 	add(binVerOK("3.0.3"), Option{Key: "win-max", Label: "Window", Group: g, Help: "How much one stream may have in flight. Larger helps a single big download over a long route; it costs memory.",
 		Choices: optNums("MB", "auto", "8", "16", "32", "64"), Custom: &OptRange{Min: 4, Max: 64, Unit: "MB"}})
-	batchDef := "off"
-	if cr == "icmp" {
-		batchDef = "on"
-	}
-	add(cr == "icmp" || cr == "udp", Option{Key: "batch", Label: "Batching", Group: g, Help: "Sends and reads many packets per system call: less CPU at high rates.",
+	batchShow, batchDef := batchOption(cr)
+	add(batchShow, Option{Key: "batch", Label: "Batching", Group: g, Help: "Sends and reads many packets per system call: less CPU at high rates.",
 		Choices: []OptChoice{{Value: "", Label: "default (" + batchDef + ")"}, {Value: "on", Label: "on"}, {Value: "off", Label: "off"}}})
 	add(k339 && r == "Iran" && !rev && strings.Contains("+"+cr+"+", "+udp+"), Option{Key: "udp-hop", Label: "UDP hop", Group: g,
 		Help:    "A new source port every N packets: passes a filter that cuts each UDP flow after about 30 packets. 12 is the field setting.",
@@ -399,4 +396,18 @@ func ACPreset(n, p string) (argv []string, err error) {
 		return nil, err
 	}
 	return nil, fmt.Errorf("%s's carrier has no anti-censorship settings", n)
+}
+
+// batchOption tells whether the engine's batch key does anything for carrier cr, and its default: on for every datagram
+// carrier since 4.7.1, before that only icmp and udp had it, on for icmp.
+func batchOption(cr string) (show bool, def string) {
+	switch now := binVerOK("4.7.1"); {
+	case cr == "icmp" || now && cr == "udp":
+		return true, "on"
+	case cr == "udp":
+		return true, "off"
+	case cr == "gre" || cr == "ipip" || cr == "ptcp" || cr == "spray" || IsShapedCarrier(cr):
+		return now, "on"
+	}
+	return false, ""
 }

@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
-
-	"golang.org/x/net/ipv4"
 )
 
 // ShapedRawIO is the RawIO of an F19 raw-tier shaped carrier (3.3.0): sit, 6to4, xfrm-ipsec, etherip or l2tpv3. One
@@ -26,6 +24,7 @@ type ShapedRawIO struct {
 	seq    atomic.Uint32 // ESP sequence counter (the other shapes ignore it)
 	rx     *mmsgRx
 	tx     *mmsgTx
+	one    [1]rxItem // Recv goroutine only
 }
 
 var shapedRawBufs = sync.Pool{New: func() any { b := make([]byte, 0, 2048); return &b }}
@@ -70,9 +69,8 @@ func NewShapedRaw(name string, server bool, peerIP, srcIP string, key []byte) (*
 		c.Close()
 		return nil, err
 	}
-	if !icmpBatchDisabled() {
-		pc := ipv4.NewPacketConn(c)
-		r.rx, r.tx = newMmsgRx(pc), &mmsgTx{pc: pc}
+	if !batchDisabled() {
+		r.rx, r.tx = newMmsgRx(c, true, nil), newMmsgTx(c, true)
 	}
 	return r, nil
 }
@@ -119,51 +117,53 @@ func (r *ShapedRawIO) SendBatchTo(ps [][]byte, lanes []int, dst net.Addr) error 
 		}
 		return first
 	}
-	var bufArr [160]*[]byte
-	bufs := bufArr[:0]
-	if len(ps) > len(bufArr) {
-		bufs = make([]*[]byte, 0, len(ps))
+	fs := getFrames(len(ps))
+	for k, p := range ps {
+		fs.set(k, r.frame(fs.buf(k), p))
 	}
-	for range ps {
-		bufs = append(bufs, shapedRawBufs.Get().(*[]byte))
-	}
-	err := r.tx.write(len(ps), dst, func(k int, m *ipv4.Message) {
-		*bufs[k] = r.frame((*bufs[k])[:0], ps[k])
-		m.Buffers[0] = *bufs[k]
-	})
-	for _, bp := range bufs {
-		shapedRawBufs.Put(bp)
-	}
+	err := r.tx.write(fs.ps, dst)
+	fs.put()
 	return err
 }
 
 func (r *ShapedRawIO) Recv() ([]byte, int, net.Addr, error) {
+	if r.rx != nil {
+		_, err := r.recvBatch(r.one[:])
+		return r.one[0].p, 0, r.one[0].src, err
+	}
 	for {
-		if r.rx != nil { // recvmmsg hands over the outer IP header too
-			b, src, err := r.rx.next()
-			if err != nil {
-				return nil, 0, nil, err
-			}
-			if len(b) < 20 || len(b) < int(b[0]&0x0f)*4 {
-				continue
-			}
-			if p := rawShapeStrip(r.shape, r.k, r.server, b[int(b[0]&0x0f)*4:]); p != nil {
-				return p, 0, src, nil
-			}
-			continue
-		}
 		n, src, err := r.c.ReadFrom(r.rbuf) // strips the outer IP header
 		if err != nil {
 			return nil, 0, nil, err
 		}
-		if n == len(r.rbuf) {
-			return nil, 0, src, errTrunc
+		if n == len(r.rbuf) { // cut to the buffer: junk (mmsgRx.next)
+			noteTrunc()
+			continue
 		}
-		if p := rawShapeStrip(r.shape, r.k, r.server, r.rbuf[:n]); p != nil {
+		if p := r.strip(r.rbuf[:n]); p != nil {
 			return p, 0, src, nil
 		}
 	}
 }
+
+// recvBatch hands the session every datagram one recvmmsg brought (ICMPIO.recvBatch).
+func (r *ShapedRawIO) recvBatch(dst []rxItem) (int, error) {
+	if r.rx == nil {
+		p, _, src, err := r.Recv()
+		if err != nil {
+			return 0, err
+		}
+		dst[0] = rxItem{p: p, src: src}
+		return 1, nil
+	}
+	return r.rx.each(dst, r.unwrap)
+}
+
+func (r *ShapedRawIO) unwrap(b []byte, src net.Addr) ([]byte, int, net.Addr) {
+	return r.strip(ipPayload(b)), 0, src
+}
+
+func (r *ShapedRawIO) strip(b []byte) []byte { return rawShapeStrip(r.shape, r.k, r.server, b) }
 
 func (r *ShapedRawIO) CopiesOnSend() bool { return true }
 func (r *ShapedRawIO) SetPeer(net.Addr)   {}

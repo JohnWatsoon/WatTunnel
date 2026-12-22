@@ -134,22 +134,16 @@ func isV4Mapped(a ipAddr) bool {
 // TCP packet of the host, and the read loop dropped all but its own port in Go, one syscall and two allocations
 // per packet (a field exit server spent 6.7 % CPU there with no ptcp traffic at all, 2026-12-04). The server keeps
 // segments to its listen port; the client keeps segments from peer:port. Offset 0 is the IPv4 header.
-func ptcpFilter(peer net.IP, port uint16, server bool) ([]bpf.RawInstruction, bool) {
+func ptcpFilter(peer net.IP, port uint16, server bool) []bpf.Instruction {
 	prog := []bpf.Instruction{bpf.LoadMemShift{Off: 0}} // X = IP header length
 	if server {
 		prog = append(prog, bpf.LoadIndirect{Off: 2, Size: 2}, // destination port
 			bpf.JumpIf{Cond: bpf.JumpEqual, Val: uint32(port), SkipFalse: 1})
 	} else {
-		p4 := peer.To4()
-		if p4 == nil {
-			return nil, false
-		}
 		prog = append(prog, bpf.LoadAbsolute{Off: 12, Size: 4},
-			bpf.JumpIf{Cond: bpf.JumpEqual, Val: binary.BigEndian.Uint32(p4), SkipFalse: 3},
+			bpf.JumpIf{Cond: bpf.JumpEqual, Val: binary.BigEndian.Uint32(peer.To4()), SkipFalse: 3},
 			bpf.LoadIndirect{Off: 0, Size: 2}, // source port
 			bpf.JumpIf{Cond: bpf.JumpEqual, Val: uint32(port), SkipFalse: 1})
 	}
-	prog = append(prog, bpf.RetConstant{Val: 1 << 18}, bpf.RetConstant{Val: 0})
-	raw, err := bpf.Assemble(prog)
-	return raw, err == nil
+	return append(prog, bpf.RetConstant{Val: 1 << 18}, bpf.RetConstant{Val: 0})
 }

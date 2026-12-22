@@ -79,27 +79,33 @@ func TestPTCPSegmentCodec(t *testing.T) {
 	}
 }
 
-// A full exchange on loopback with real raw sockets (root only): the handshake rides, datagrams flow both
-// ways, and with hop=4 thirty packets spread over several flows, every flow under the ~30-packet cut.
-// recvWithin is Recv with a deadline (the carriers' Recv blocks until a datagram or Close).
-func recvWithin(r interface {
-	Recv() ([]byte, int, net.Addr, error)
-}, d time.Duration) ([]byte, net.Addr, error) {
-	type res struct {
-		p   []byte
-		a   net.Addr
-		err error
-	}
-	ch := make(chan res, 1)
-	go func() { p, _, a, err := r.Recv(); ch <- res{p, a, err} }()
-	select {
-	case x := <-ch:
-		return x.p, x.a, x.err
-	case <-time.After(d):
-		return nil, nil, errTimeout
-	}
+type ptcpGot struct {
+	b   byte
+	src net.Addr
 }
 
+// drain reads a carrier the way a session does, always, and copies out the one-byte datagrams.
+func drain(r interface {
+	Recv() ([]byte, int, net.Addr, error)
+}) chan ptcpGot {
+	ch := make(chan ptcpGot, 1024)
+	go func() {
+		defer close(ch)
+		for {
+			p, _, src, err := r.Recv()
+			if err != nil {
+				return
+			}
+			if len(p) == 1 {
+				ch <- ptcpGot{p[0], src}
+			}
+		}
+	}()
+	return ch
+}
+
+// A full exchange on loopback with real raw sockets (root only): the handshake rides, datagrams flow both
+// ways, and with hop=4 a hundred packets spread over many flows, every flow under the ~30-packet cut.
 func TestPTCPLoopback(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("raw sockets need root")
@@ -114,65 +120,54 @@ func TestPTCPLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cli.Close()
+	up, down := drain(srv), drain(cli)
 
-	// uplink: 30 datagrams, hop budget 4..6 per flow
-	for i := 0; i < 30; i++ {
+	const n = 100 // hop budget 4..6 per flow
+	t0 := time.Now()
+	for i := 0; i < n; i++ {
 		if err := cli.Send([]byte{byte(i)}, 0); err != nil {
 			t.Fatalf("send %d: %v", i, err)
 		}
 	}
+	if d := time.Since(t0); d > 200*time.Millisecond {
+		t.Errorf("%d packets took %v: hops wait for handshakes", n, d)
+	}
 	got := map[byte]bool{}
+	ports := map[int]int{}
 	var dst net.Addr
-	deadline := time.Now().Add(5 * time.Second)
-	for len(got) < 30 && time.Now().Before(deadline) {
-		p, src, err := recvWithin(srv, time.Until(deadline)) // Recv blocks; a lost datagram must fail, not hang the suite
-		if err != nil {
-			break
-		}
-		if dst == nil {
-			dst = src // the newest flow's address is where the downlink goes
-		}
-		if len(p) == 1 {
-			got[p[0]] = true
+	timeout := time.After(5 * time.Second)
+	for len(got) < n {
+		select {
+		case g := <-up:
+			got[g.b], dst = true, g.src // the newest flow, as Session.SetPeer keeps it
+			ports[g.src.(*net.TCPAddr).Port]++
+		case <-timeout:
+			t.Fatalf("server got %d/%d datagrams", len(got), n)
 		}
 	}
-	if len(got) < 30 {
-		t.Fatalf("server got %d/30 datagrams", len(got))
+	for p, k := range ports {
+		if k > 7 { // 4 + 4/2, and one over while no flow is ready
+			t.Errorf("flow :%d carried %d packets with hop=4", p, k)
+		}
+	}
+	if len(ports) < n/7 {
+		t.Errorf("only %d flows for %d packets with hop=4", len(ports), n)
 	}
 
-	// downlink: the server replies down the newest flow's address
 	for i := 0; i < 10; i++ {
 		if err := srv.SendTo([]byte{byte(200 + i)}, 0, dst); err != nil {
 			t.Fatalf("sendto %d: %v", i, err)
 		}
 	}
-	dg := 0
-	deadline = time.Now().Add(5 * time.Second)
-	for dg < 10 && time.Now().Before(deadline) {
-		p, _, err := recvWithin(cli, time.Until(deadline))
-		if err != nil {
-			break
+	timeout = time.After(5 * time.Second)
+	for i := 0; i < 10; i++ {
+		select {
+		case g := <-down:
+			if g.b < 200 {
+				t.Fatalf("downlink datagram %d", g.b)
+			}
+		case <-timeout:
+			t.Fatalf("client got %d/10 downlink datagrams", i)
 		}
-		if len(p) == 1 && p[0] >= 200 {
-			dg++
-		}
 	}
-	if dg < 10 {
-		t.Fatalf("client got %d/10 downlink datagrams", dg)
-	}
-
-	// the hop rule: every flow stayed under 30 packets (the measured cut), several flows were used
-	cli.mu.Lock()
-	n, mx := len(cli.flows), 0
-	for _, f := range cli.flows {
-		mx = max(mx, f.sent)
-	}
-	cli.mu.Unlock()
-	if mx >= 30 {
-		t.Errorf("one flow carried %d packets (the cut is ~30)", mx)
-	}
-	if n < 4 {
-		t.Errorf("only %d flows for 30 packets with hop=4; hopping did not happen", n)
-	}
-	t.Logf("loopback: %d flows, max %d packets per flow, 30 up + 10 down delivered", n, mx)
 }

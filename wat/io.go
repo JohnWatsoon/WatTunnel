@@ -62,33 +62,17 @@ type RawBatchSender interface {
 	SendBatchTo(ps [][]byte, lanes []int, dst net.Addr) error
 }
 
-// batchWanted: WAT_BATCH unset = batching on for ICMP (v1.8.0) and connection-pool carriers (4.6.5), off for UDP
-// unless WAT_BATCH=1; "0" = off everywhere; any other value = on everywhere.
-func batchWanted(pio any) bool { return batchWantedFor(pio, 0) }
+// batchWanted: a carrier that can put several datagrams in one system call does, unless WAT_BATCH=0. Until 4.7.1 only
+// icmp and the pool carriers did by default; udp and the raw carriers paid one system call per datagram.
+func batchWanted() bool { return batchWantedFor(0) }
 
 // batchWantedFor applies an optional per-session Config.Batch override (>0 on, <0 off, 0 = default/WAT_BATCH)
 // without mutating process environment variables (daemon-safe, 4.7.0).
-func batchWantedFor(pio any, mode int) bool {
-	if mode > 0 {
-		return true
+func batchWantedFor(mode int) bool {
+	if mode != 0 {
+		return mode > 0
 	}
-	if mode < 0 {
-		return false
-	}
-	switch os.Getenv("WAT_BATCH") {
-	case "0":
-		return false
-	case "":
-		if s, ok := pio.(*subIO); ok {
-			pio = s.srv.raw
-		}
-		switch pio.(type) {
-		case *ICMPIO, *TCPPoolClient, *TCPPoolServer, *ReverseListenIO, *ReverseDialRaw:
-			return true
-		}
-		return false
-	}
-	return true
+	return os.Getenv("WAT_BATCH") != "0"
 }
 
 // ICMPTypes maps -icmp-type to the request and reply ICMP type numbers.

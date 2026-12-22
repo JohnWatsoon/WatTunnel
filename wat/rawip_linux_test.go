@@ -32,8 +32,8 @@ func TestRawIPFrame(t *testing.T) {
 		if binary.BigEndian.Uint32(b[ih+16:]) != r.in[1] || int(binary.BigEndian.Uint16(b[ih+2:])) != 28+len(p) {
 			t.Fatal("client frame must go to the server's inner address")
 		}
-		got, ok := r.unframe(b)
-		if !ok || !bytes.Equal(got, p) {
+		got := r.unframe(b)
+		if !bytes.Equal(got, p) {
 			t.Fatalf("unframe: %q", got)
 		}
 	}
