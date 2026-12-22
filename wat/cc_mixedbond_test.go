@@ -33,3 +33,19 @@ func TestMixedBondTCPLegDelayIsNotAQueue(t *testing.T) {
 		t.Errorf("a queue on the udp leg did not slow the bond: %.1f against %.1f MB/s", queued/1e6, clean/1e6)
 	}
 }
+
+// While the other direction fills the link, the idle direction of a udp+tcp bond sees that queue. It must keep its rate.
+func TestMixedBondIdleDirectionKeepsRate(t *testing.T) {
+	now := time.Now()
+	c := newCC(8e6, 2e5, 100e6, 8*time.Millisecond)
+	c.anyRel = true
+	c.sample(40*time.Millisecond, now)
+	for i := 0; i < 60; i++ {
+		now = now.Add(50 * time.Millisecond)
+		c.sample(100*time.Millisecond, now) // not limited: nothing of ours is waiting to be sent
+		c.tick(now)
+	}
+	if c.rate < 8e6 {
+		t.Fatalf("idle direction cut to %.2f MB/s", c.rate/1e6)
+	}
+}

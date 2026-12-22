@@ -655,7 +655,9 @@ func (c *cc) tick(now time.Time) {
 			c.lowTicks = relLowTicks
 			c.diag.DeepTrips++
 		}
-		if avg > c.minRTT+slack && ((!c.reliable && !c.spread) || c.limited) {
+		// anyRel (4.7.1): a download's queue also delays the few packets the idle direction sends. Cutting for it left that
+		// direction at the floor, where 16 KB datagrams give too few samples to climb back in under ~5 s.
+		if avg > c.minRTT+slack && ((!c.reliable && !c.spread && !c.anyRel) || c.limited) {
 			if c.rateTune && avg <= prevAvg {
 				// standing queue at a stable size: hold the rate — no cut, and the growth branch below is
 				// skipped too, so the queue cannot be pumped deeper (see the RateTune comment above)
