@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"sync"
@@ -64,7 +65,7 @@ func newUDPRig(t *testing.T, al *allow, idle time.Duration) *udpRig {
 }
 
 func allowUDP(ports ...int) *allow {
-	al := newAllow("", "")
+	al := newAllow(context.Background(), "", "")
 	al.setPorts(nil)
 	al.setUDPPorts(ports)
 	return al
@@ -231,11 +232,11 @@ func TestUDPAllowlistRejectsUnlistedPort(t *testing.T) {
 }
 
 func TestUDPAllowParsing(t *testing.T) {
-	a := newAllow("100,200/udp,300/tcp", "")
+	a := newAllow(t.Context(), "100,200/udp,300/tcp", "")
 	if !a.ok(100, 1, 9) || a.ok(200, 1, 9) || !a.udpOK(200, 1, 9) || a.udpOK(100, 1, 9) {
 		t.Fatal("tcp/udp lists must be separate")
 	}
-	if b := newAllow("", ""); !b.udpOK(500, 1, 1000) || b.udpOK(5000, 1, 1000) {
+	if b := newAllow(t.Context(), "", ""); !b.udpOK(500, 1, 1000) || b.udpOK(5000, 1, 1000) {
 		t.Fatal("no list: the -allow-min/max range applies")
 	}
 	if _, _, err := parseUDPMap("0", "0.0.0.0", 0); err == nil {

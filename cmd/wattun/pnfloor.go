@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"os"
 	"strconv"
@@ -19,9 +20,10 @@ const (
 	pnFloorMargin = 10 * time.Minute
 )
 
-// keepPNFloor loads the mark of the previous run, raises wat's floor above it, saves a new mark now and every minute.
+// keepPNFloor loads the mark of the previous run, raises wat's floor above it, saves a new mark now and every minute
+// until ctx ends (in daemon mode a stopped tunnel must not keep rewriting its file, even after a delete).
 // A missing or unreadable file only means no floor: the wall clock base still applies.
-func keepPNFloor(path string) {
+func keepPNFloor(ctx context.Context, path string) {
 	margin := uint64(pnFloorMargin.Microseconds())
 	var floor uint64
 	if b, err := os.ReadFile(path); err == nil {
@@ -44,7 +46,14 @@ func keepPNFloor(path string) {
 	save()
 	go func() {
 		last := time.Now()
-		for range time.Tick(pnSaveEvery) {
+		tk := time.NewTicker(pnSaveEvery)
+		defer tk.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+			}
 			floor += uint64(time.Since(last).Microseconds()) // the floor never falls behind real elapsed time
 			last = time.Now()
 			save()

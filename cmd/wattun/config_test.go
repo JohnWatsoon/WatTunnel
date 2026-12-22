@@ -81,7 +81,7 @@ func TestAllowFileVsConfigPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	al := newAllow("", afile) // starts the 3 s poller with the file's list
+	al := newAllow(t.Context(), "", afile) // starts the 3 s poller with the file's list
 	if !al.ok(100, 1, 65535) {
 		t.Fatal("file list not applied initially")
 	}
@@ -125,7 +125,7 @@ func TestHotReloadServerAllow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	al := newAllow("", "")
+	al := newAllow(t.Context(), "", "")
 	al.setPorts(c.tcpPorts())
 	w := &cfgWatcher{path: path, known: knownKeys, onPorts: func(c *fileConfig) []error { al.setPorts(c.tcpPorts()); return nil }}
 	w.start(c)
@@ -388,7 +388,7 @@ func TestPortRangeForwarding(t *testing.T) {
 }
 
 func TestAllowListUDPOnlyAndFileRecovery(t *testing.T) {
-	u := newAllow("53/udp", "")
+	u := newAllow(t.Context(), "53/udp", "")
 	if !u.udpOK(53, 1, 65535) || u.ok(80, 1, 65535) || u.ok(53, 1, 65535) || !u.relayFor(53, 1, 65535) {
 		t.Fatalf("53/udp allowlist misclassified tcp/udp/relay: udp53=%v tcp80=%v tcp53=%v relay53=%v",
 			u.udpOK(53, 1, 65535), u.ok(80, 1, 65535), u.ok(53, 1, 65535), u.relayFor(53, 1, 65535))
@@ -406,7 +406,7 @@ func TestAllowListUDPOnlyAndFileRecovery(t *testing.T) {
 	if err := os.WriteFile(afile, []byte("22,8443/udp\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	al := newAllow("", afile)
+	al := newAllow(t.Context(), "", afile)
 	al.setConfigPorts([]int{443}, []int{53})
 	if !al.ok(443, 1, 65535) || al.ok(22, 1, 65535) {
 		t.Fatal("config ports did not override allow-file")

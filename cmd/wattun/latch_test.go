@@ -41,7 +41,7 @@ func TestLatchMonitorArmStandDown(t *testing.T) {
 	}
 	var alive atomic.Bool
 	m := &latchMonitor{pair: pair, scepter: state, alive: func() bool { return alive.Load() },
-		port: 0, lo: 1, hi: 65535, al: newAllow("", ""), logf: func(string, ...any) {}}
+		port: 0, lo: 1, hi: 65535, al: newAllow(t.Context(), "", ""), logf: func(string, ...any) {}}
 	t.Cleanup(m.standDown) // the final re-arm would otherwise leave a parked arm goroutine behind
 	m.arm()                // port 0: an ephemeral loopback-free bind still succeeds (":0")
 	if m.status()["armed"] != true {
@@ -78,7 +78,7 @@ func TestLatchRevokeBlocksArm(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := &latchMonitor{pair: pair, scepter: state, alive: func() bool { return false },
-		port: 0, lo: 1, hi: 65535, al: newAllow("", ""), logf: func(string, ...any) {}}
+		port: 0, lo: 1, hi: 65535, al: newAllow(t.Context(), "", ""), logf: func(string, ...any) {}}
 	m.revoke()
 	m.arm()
 	st := m.status()
@@ -108,7 +108,7 @@ func TestLatchArmCredentialHammer(t *testing.T) {
 	var alive atomic.Bool
 	alive.Store(true)
 	m := &latchMonitor{pair: pair, scepter: state, alive: func() bool { return alive.Load() },
-		port: 0, lo: 1, hi: 65535, al: newAllow("", ""), logf: func(string, ...any) {}}
+		port: 0, lo: 1, hi: 65535, al: newAllow(t.Context(), "", ""), logf: func(string, ...any) {}}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -166,7 +166,7 @@ func TestLatchRePairRevivesAfterRevoke(t *testing.T) {
 	}
 	var alive atomic.Bool
 	m := &latchMonitor{pair: pair, scepter: state, alive: func() bool { return alive.Load() },
-		port: 0, lo: 1, hi: 65535, al: newAllow("", ""), logf: func(string, ...any) {}}
+		port: 0, lo: 1, hi: 65535, al: newAllow(t.Context(), "", ""), logf: func(string, ...any) {}}
 	go m.run()
 	m.revoke()
 	// the loop exits on the next tick; wait for it to be gone
@@ -229,7 +229,7 @@ func TestLatchConsumerExitsOnStandDown(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := &latchMonitor{pair: pair, scepter: state, alive: func() bool { return false },
-		port: 0, lo: 1, hi: 65535, al: newAllow("", ""), logf: func(string, ...any) {}}
+		port: 0, lo: 1, hi: 65535, al: newAllow(t.Context(), "", ""), logf: func(string, ...any) {}}
 	buf := make([]byte, 1<<20)
 	parked := func() int { // arm goroutines parked anywhere in the process (other tests may keep some)
 		n := runtime.Stack(buf, true)
@@ -269,7 +269,7 @@ func TestScepterEndpointIsDoctorOnly(t *testing.T) {
 		t.Fatalf("recent commands: %+v", rec)
 	}
 	mon := &latchMonitor{pair: pair, scepter: state, alive: func() bool { return false }, port: 8443,
-		lo: 1, hi: 65535, al: newAllow("", ""), logf: func(string, ...any) {}}
+		lo: 1, hi: 65535, al: newAllow(t.Context(), "", ""), logf: func(string, ...any) {}}
 	scepterNow.Store(state)
 	latchNow.Store(mon)
 	t.Cleanup(func() { scepterNow.Store(nil); latchNow.Store(nil) }) // the handler reads the live refs
@@ -316,7 +316,7 @@ func TestContactLatchDrill(t *testing.T) {
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
 	m := &latchMonitor{pair: pair, scepter: state, alive: func() bool { return false },
-		port: port, lo: 1, hi: 65535, al: newAllow("", ""), logf: func(string, ...any) {}}
+		port: port, lo: 1, hi: 65535, al: newAllow(t.Context(), "", ""), logf: func(string, ...any) {}}
 	m.arm()
 	if m.status()["armed"] != true {
 		t.Fatalf("latch must be armed for the drill: %v", m.status())
@@ -365,7 +365,7 @@ func TestLatchAutoRevive(t *testing.T) {
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
 	m := &latchMonitor{pair: pair, scepter: state, alive: func() bool { return false },
-		port: port, lo: 1, hi: 65535, al: newAllow("", ""), logf: func(string, ...any) {}}
+		port: port, lo: 1, hi: 65535, al: newAllow(t.Context(), "", ""), logf: func(string, ...any) {}}
 	m.arm()
 	t.Cleanup(m.standDown)
 	go m.run() // re-arms after each contact ends (the revived monitor hands the latch over for contact 2)

@@ -39,7 +39,7 @@ func newTCPRig(t *testing.T) *tcpRig {
 	}
 	srv := wat.NewServer(wat.Config{Key: key}, us)
 	t.Cleanup(srv.Close)
-	al := newAllow("", "")
+	al := newAllow(t.Context(), "", "")
 	al.setPorts([]int{target})
 	go func() {
 		for s := range srv.New {

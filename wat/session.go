@@ -3210,7 +3210,11 @@ var pnFloor atomic.Uint64
 
 // SetPNFloor raises the start of new server sessions' packet numbers to at least floor (microseconds, like the wall
 // clock base). The binary persists a high-water mark across runs, so a clock stepped back never reuses a nonce.
-func SetPNFloor(floor uint64) { pnFloor.Store(floor) }
+// It only ever rises: several server tunnels in one process share it, and one with a lower mark must not undo another's.
+func SetPNFloor(floor uint64) {
+	for old := pnFloor.Load(); floor > old && !pnFloor.CompareAndSwap(old, floor); old = pnFloor.Load() {
+	}
+}
 
 // young: the packet is small, or carries only the first bytes of its streams (handshakes, requests, replies):
 // those are the ones a single random loss would hurt most, so they are sent twice on different lanes.

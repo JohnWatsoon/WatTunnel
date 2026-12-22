@@ -155,7 +155,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	offset := fs.Int("port-offset", 0, "client: add this to every listen port (second slot)")
 	lanes := fs.Int("lanes", 4, "client: ICMP identifiers to stripe over")
 	keepSlow := fs.String("keep-slow", "", "pool carriers: on = never close a pool connection for delivering below its share, off = always run that check, empty = the default (on for reverse and direct tcp|tls, off for ws|wss|h2|h2c|grpc through a CDN); on suits a direct HTTP carrier on a route that cuts flows, where the check can retire the connection that was about to recover (3.0.0)")
-	batch := fs.String("batch", "", "icmp|udp: recvmmsg/sendmmsg batching, on|off (empty = the carrier default: on for icmp, off for udp); the same switch as WAT_BATCH, which this flag overrides (3.0.0)")
+	batch := fs.String("batch", "", "icmp, udp and raw carriers: recvmmsg/sendmmsg batching, on|off (empty = on since 4.7.1; before, off for everything but icmp); the same switch as WAT_BATCH, which this flag overrides (3.0.0)")
 	maxMB := fs.Float64("max-mbps", 0, "pace ceiling, MB/s per direction, per session (0 = the carrier default: 16 for a lone icmp carrier, 1250 (10 Gbit, i.e. no practical cap) otherwise; in a bond only the icmp path is held to 16 (3.2.0, before: the whole bond); 2.4.18, before: 200; 2.3.0, before: 16 for all)")
 	slackMs := fs.Int("slack-ms", 8, "tolerated RTT growth before slowing down, ms")
 	metrics := fs.String("metrics", "", "serve JSON stats on this address (e.g. 127.0.0.1:19700)")
@@ -1246,7 +1246,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			log.Printf("-sessions is a client option, ignored on the server")
 		}
 		if totalsPath != "" { // needs -config, like the other state files: <config>.pn
-			keepPNFloor(strings.TrimSuffix(totalsPath, ".totals.json") + ".pn")
+			keepPNFloor(ctx, strings.TrimSuffix(totalsPath, ".totals.json")+".pn")
 		}
 		srv = wat.NewServer(cfg, raw)
 		srv.MaxSessions = *maxSess
@@ -1679,7 +1679,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	}()
 
 	if server {
-		al := newAllow(*allowList, *allowFile)
+		al := newAllow(ctx, *allowList, *allowFile)
 		if fileCfg != nil && fileCfg.PortsSet { // the config's ports replace -allow-file / -allow-ports
 			al.setConfigPorts(fileCfg.tcpPorts(), fileCfg.udpPorts())
 		}
@@ -2472,7 +2472,7 @@ func (a *allow) reset(list string) {
 	log.Printf("allowed target ports: %d", len(m))
 }
 
-func newAllow(list, file string) *allow {
+func newAllow(ctx context.Context, list, file string) *allow {
 	a := &allow{
 		ports:    parsePorts(list),
 		udp:      parseUDPPorts(list),
@@ -2482,8 +2482,15 @@ func newAllow(list, file string) *allow {
 	if file != "" {
 		a.reload()
 		go func() {
-			for range time.Tick(3 * time.Second) {
-				a.reload()
+			tk := time.NewTicker(3 * time.Second)
+			defer tk.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tk.C:
+					a.reload()
+				}
 			}
 		}()
 	}
