@@ -365,6 +365,15 @@ type multiChunkWriter interface {
 	WriteChunks(chunks [][]byte) (int, error)
 }
 
+// Gathering (4.7.1): over a datagram carrier WriteTo woke for almost every packet, so a download cost one write to the
+// local socket per 1.4 KB, about 40 % of the client's CPU. A stream that is past gatherAfter and wrote less than
+// gatherEvery ago now lets data pile up until then (or to gatherMin). Slower and short streams are written at once.
+const (
+	gatherAfter = 256 << 10
+	gatherMin   = 32 << 10
+	gatherEvery = time.Millisecond
+)
+
 // WriteTo implements io.WriterTo: writes received stream bytes directly from rdQueue's pooled chunks
 // without holding a copy buffer while blocked or copying through an intermediate slice. Pops up to 4 ready chunks
 // per s.mu acquisition to slash mutex contention under bulk load, and reuses s.now (4.6.4 / 4.6.5).
@@ -378,6 +387,7 @@ func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 	var batch [4]popped
 	var iovs [4][]byte
 	mcw, hasMCW := w.(multiChunkWriter)
+	var wroteAt time.Time
 	s.mu.Lock()
 	for {
 		for st.ready.n == 0 && !st.eof && st.err == nil {
@@ -392,6 +402,16 @@ func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 			}
 			s.mu.Unlock()
 			return total, err
+		}
+		if total >= gatherAfter && st.ready.n < gatherMin && !st.eof && st.err == nil {
+			if d := gatherEvery - time.Since(wroteAt); d > 0 {
+				s.mu.Unlock()
+				time.Sleep(d)
+				s.mu.Lock()
+				if st.ready.n == 0 { // reset or closed meanwhile
+					continue
+				}
+			}
 		}
 		k := 0
 		popBytes := 0
@@ -440,6 +460,7 @@ func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 			}
 		}
 
+		wroteAt = time.Now()
 		s.mu.Lock()
 		// Release all detached chunks from rxHeld (dropRxBuffers only counts what remains in st.ready).
 		st.releaseRx(popBytes)

@@ -280,6 +280,7 @@ type Session struct {
 	rxAt         time.Time
 	ackPend      int
 	ackSince     time.Time
+	ackAt        time.Time    // when the newest ack was built (ackDue)
 	lastRecv     time.Time    // cleared after 30 s of silence (the session then counts as dead)
 	srcPort      int          // server: last UDP source port of the peer, for udp-hop detection (3.3.9)
 	srcHops      int          // server: how often that port changed
@@ -1118,6 +1119,16 @@ func (s *Session) nextWake(now time.Time, batchFull bool) time.Duration {
 	return s.nextWakeWork(now, s.hasWork())
 }
 
+// ackDue: enough packets wait for an ack. Above ~12k packets/s an ack every 6 packets is only wakeups and syscalls on
+// both ends (13k acks/s for a 110 MB/s download, a sixth of the receiver's CPU), so the acks are then spaced by
+// ackGap, or 32 packets. At lower rates, ICMP's default ceiling included, nothing changes. Carriers
+// that rotate ports keep every ack: the peer answers to the newest port, so acks are what moves a download on (4.7.1).
+func (s *Session) ackDue(now time.Time) bool {
+	return s.ackPend >= s.ackEvery && (s.ackPend >= 32 || s.chooser != nil || s.cc.spread || now.Sub(s.ackAt) >= ackGap)
+}
+
+const ackGap = 500 * time.Microsecond
+
 // ackDelay bounds how long an unacknowledged packet waits before emitting a pure ACK when no outgoing
 // data piggybacks it. On high-RTT reliable pools (>= 30 ms), scaling to min(srtt/6, 15 ms) coalesces bursts
 // and eliminates the 2 ms delayed-ACK syscall/TLS storm without inflating measured RTT (wire ACK carries delayUs).
@@ -1482,7 +1493,7 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 		}
 	}
 	ad := s.ackDelay()
-	needAck := s.ackPend > 0 && (s.ackPend >= s.ackEvery || now.Sub(s.ackSince) >= ad)
+	needAck := s.ackPend > 0 && (s.ackDue(now) || now.Sub(s.ackSince) >= ad)
 	if !s.held && s.bulkHolder != nil && s.bulkHolder.BulkHeld() {
 		s.held = true
 	}
@@ -1537,7 +1548,7 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 		}
 		delay := uint64(now.Sub(s.rxAt) / time.Microsecond)
 		p = appendAck(p, s.rxRanges, delay, s.ackMax)
-		s.ackPend = 0
+		s.ackPend, s.ackAt = 0, now
 		if len(s.rxLate) > 0 { // more than one frame's worth left: the next ACK goes out within 2 ms
 			s.ackPend, s.ackSince = 1, now
 		}
@@ -2690,7 +2701,7 @@ func (s *Session) applyDecryptedLocked(pn uint64, lane int, src net.Addr, rawLen
 		// Only wake pump when an ACK is immediately due (ackEvery reached) or when pump is sleeping past ackDelay
 		// (so it switches to the delayed-ACK deadline). Waking pump on every packet 1..ackEvery-1 caused pointless
 		// lock contention and timer resets with nothing to emit.
-		if ad := s.ackDelay(); s.ackPend >= s.ackEvery || (s.ackPend == 1 && s.pumpSlow) || now.Sub(s.ackSince) >= ad {
+		if ad := s.ackDelay(); s.ackDue(now) || (s.ackPend == 1 && s.pumpSlow) || now.Sub(s.ackSince) >= ad {
 			s.kick()
 		}
 	}
