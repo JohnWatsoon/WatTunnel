@@ -37,8 +37,8 @@ DAEMON_MODE=0
 PER_UNIT_MODE=0
 MODE=install
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || echo /nonexistent)
-# Local files (dist/ build, offline bundle, wattun-manager) are used only when this script sits in a real checkout or
-# unpacked release, or when wattun-manager update --from points WAT_OFFLINE_DIR at a verified local directory.
+# Local files (dist/ build, offline bundle) are used only when this script sits in a real checkout or
+# unpacked release, or when wattun update --from points WAT_OFFLINE_DIR at a verified local directory.
 if [ -n "${WAT_OFFLINE_DIR:-}" ]; then
   [ "$WAT_OFFLINE_DIR" = "/" ] || WAT_OFFLINE_DIR=${WAT_OFFLINE_DIR%/}
 fi
@@ -313,7 +313,6 @@ Environment:
   WAT_PROXY=https://ghproxy.net/   Proxy prefix for GitHub downloads (when github.com is filtered; trust-on-first-use)
   WAT_CURL_PROXY=socks5h://...     HTTP/SOCKS5 proxy passed to curl -x for GitHub downloads and tag resolution
   WAT_OFFLINE_DIR=/path/to/dir     Directory containing an unpacked offline release bundle
-  WAT_ALLOW_UNSIGNED_MANAGER=1     Install wattun-manager from raw.githubusercontent when the release does not ship it
   WAT_REPO=owner/name              Fork or repository to install from (default: JohnWatsoon/WatTunnel)
   WAT_SIG_PUB=/path/to/pub.pem     Alternative release-signing public key (for custom forks)
   WAT_SKIP_CHECKSUM=1              Install local dist/ binary without a checksum file
@@ -914,7 +913,7 @@ if [ -n "${OLD:-}" ] && [ "$(printf '%s\n%s\n' "$OLD" 3.6.0 | sort -V | head -1)
       hint "Only if a different entry server should manage it: wattun pair-token here, then wattun add-kharej there." ;;
     iran|mixed)
       hint "New: a web panel for this server: wattun panel on"
-      hint "Update the exit server too (wattun-manager update there): your tunnels then link it by themselves, no token to paste." ;;
+      hint "Update the exit server too (wattun update there): your tunnels then link it by themselves, no token to paste." ;;
     *) hint "New: a web panel (wattun panel on on the entry server). Update both ends and the tunnels link the exit server by themselves." ;;
   esac
 fi

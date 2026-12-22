@@ -80,8 +80,8 @@ is expanded in [docs/TECHNICAL.md](docs/TECHNICAL.md), mainly in
   cross-site browser requests (curl and the manager send no cross-site headers and are unaffected) and any request
   whose `Host` is not `localhost` or a loopback IP (DNS rebinding). `/carrier/toggle` changes state and takes POST only.
 - **Supply chain.** `install.sh` verifies the RSA signature over `SHA256SUMS` and the exact hash of the downloaded
-  binary and manager before installing; `wattun-manager update` checks the installer against the signed release before
-  running it as root. `WAT_ALLOW_UNSIGNED_MANAGER=1` and `WAT_ALLOW_UNSIGNED_UPDATE=1` are explicit downgrades, off by
+  binary before installing; `wattun update` checks the installer against the signed release before
+  running it as root. `WAT_ALLOW_UNSIGNED_UPDATE=1` is an explicit downgrade, off by
   default. The installer keeps the previous binary as `wattun.prev` for rollback.
 - **Resource caps (denial-of-service bounds, not isolation).** The server admits 128 sessions per process
   (`-max-sessions`); a pool holds up to 64 connections; a client runs up to 16 sessions; public listeners accept 4096
@@ -165,8 +165,8 @@ Go through this on both servers after setup, and again after any change:
   `NoNewPrivileges` and the `Protect*`/`Private*` options above. Re-run the installer after a manual change, or compare
   `/etc/systemd/system/wattun@.service` with the installed copy; do not replace it with a plain root unit.
 - **Install only what you verified.** Prefer the release asset or a `git clone` over a third-party mirror; the binary
-  and manager are signature-checked, the `install.sh` script you download is trust-on-first-use. Never set
-  `WAT_ALLOW_UNSIGNED_MANAGER` or `WAT_ALLOW_UNSIGNED_UPDATE` on a production host.
+  is signature-checked, the `install.sh` script you download is trust-on-first-use. Never set
+  `WAT_ALLOW_UNSIGNED_UPDATE` on a production host.
 - **Keep `debug` off** in normal operation; it logs every stream.
 - **Update both ends.** Old and new peers interoperate, but a fix helps only a host that runs it; check
   `wattun -version` on both.

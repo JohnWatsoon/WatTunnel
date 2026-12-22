@@ -424,14 +424,14 @@ status` / `wattun daemon reload` / `wattun daemon restart`, or from the web pane
 **Exit servers** views. Enabling single-daemon mode verifies `/v1/health` on `/run/wattun/daemon.sock` within 8 s and
 automatically rolls back to `wattun@*` units on failure.
 
-**Trust model and offline install (3.3.8).** `install.sh` checks the release binary and `wattun-manager` against the
+**Trust model and offline install (3.3.8).** `install.sh` checks the release binary against the
 RSA-signed `SHA256SUMS`; the public key is baked into the script, and a missing or invalid signature aborts the
-install. When `install.sh` finds `wattun-linux-<arch>`, `wattun-manager`, `SHA256SUMS` and `SHA256SUMS.sig` in the same
+install. When `install.sh` finds `wattun-linux-<arch>`, `SHA256SUMS` and `SHA256SUMS.sig` in the same
 folder (or in `WAT_OFFLINE_DIR`), it verifies the RSA signature offline and installs without network access (a local
 `dist/` build without `SHA256SUMS.sig` installs as a local developer build). If GitHub is unreachable during an
 interactive `install.sh` run, it prompts for a proxy/mirror URL (`WAT_PROXY` / `WAT_CURL_PROXY`) or a local offline
 `.tar.gz` bundle/directory and still verifies the RSA signature. On a connected host (for example the exit server),
-`wattun bundle [amd64|arm64] [OUT.tar.gz]` downloads those five files from the latest release, verifies the RSA
+`wattun bundle [amd64|arm64] [OUT.tar.gz]` downloads those files and `install.sh` from the latest release, verifies the RSA
 signature and SHA-256 digests, and packs `wattun-offline-<arch>.tar.gz`. On an entry server where GitHub is blocked,
 extract and run `bash install.sh` for a fresh install, or run `wattun update --from wattun-offline-<arch>.tar.gz` to
 update an existing install. For proxy/mirror updates, Settings → `p` saves `update-proxy` in `/etc/wattun/.manager.conf`
@@ -440,14 +440,13 @@ update an existing install. For proxy/mirror updates, Settings → `p` saves `up
 github.com first and then the public prefix mirrors `https://ghfast.top/`, `https://gh-proxy.com/`,
 `https://ghproxy.net/` and `https://github.moeyy.xyz/` in turn (4.0.5), and hands the one that worked to the
 installer. Every file is still checked against the release's `SHA256SUMS` signed by the pinned key, so a mirror can
-only fail, never change what gets installed. Unsigned installs remain explicit opt-ins (`WAT_ALLOW_UNSIGNED_MANAGER=1`,
-`WAT_ALLOW_UNSIGNED_UPDATE=1`).
+only fail, never change what gets installed. An unsigned update remains an explicit opt-in (`WAT_ALLOW_UNSIGNED_UPDATE=1`).
 
 **Reinstall over kept config (4.1.2).** When `install.sh` runs as a fresh install (no `wattun` binary yet) and
 `/etc/wattun` still holds tunnels from an uninstall that kept the config, it re-enables and starts them ("Started N
 tunnel(s) kept from the last install") and turns the web panel back on at its old address when `panel.conf` is there.
 Hidden helpers (`.link`, `.autoext`, `-r` companions) are not counted as tunnels, and the role question is skipped when
-a link to an exit server is already there. At the end the installer runs the binary (`wattun`), not the bash manager.
+a link to an exit server is already there. At the end the installer runs the binary (`wattun`).
 A tunnel the wizard starts is restarted when its unit was still running from an earlier config with the same name
 (both managers): a running process kept the old peer and listen ports and only logged `restart needed`.
 
@@ -2949,7 +2948,7 @@ unit that carries the cockpit channel.** The contract, in order:
    (`releases/latest/download`, or `releases/download/<tag>` for an explicit `to`; standard proxy
    environment variables honored; 64 MB download cap), verifies the RSA-SHA256 signature of SHA256SUMS
    against the pinned release key (native `crypto/rsa` — the key is a third byte-identical copy of the
-   `SIG_PUB` in install.sh and wattun-manager, pinned by a test against install.sh), verifies the binary's
+   `SIG_PUB` in install.sh and the Go manager, pinned by a test against install.sh), verifies the binary's
    hash line, sanity-runs the staged binary's `-version` (a binary that will not run on this host is a
    failure, not an update) and refuses a "latest" that resolves to the running version. Any failure here
    writes `phase:"failed"` and removes the staging dir — nothing was swapped, the engine stays up, the
@@ -4169,6 +4168,7 @@ tunnel, ships in `dist/` as `wattun-wprobe-<os>-<arch>`, and needs Linux + CAP_N
 Update **both** servers for every release, unless an entry says otherwise. Versions 2.4.9 to 2.4.16 were steps
 toward one fix for CDN tunnels that got slower over time. If you are on any of them, go straight to 2.4.17 or later.
 
+- **4.7.1: correct CPU and connection numbers in the panel, working offline bundle.** Wire-compatible; either end can be updated first. (1) The panel no longer shows false 90-100 % CPU spikes. (2) In single-daemon mode each tunnel counts only its own connections (three tunnels used to report the total three times). (3) `wattun bundle` works again: in 4.7.0 it always stopped with `Checksum mismatch for SHA256SUMS`, because it looked for that file inside its own list. (4) The Go manager reads the anti-censorship presets and shaped-carrier MTU limits from the engine instead of keeping copies.
 - **4.7.0: single-daemon multi-tunnel supervisor (`wattund.service`), native Go manager/heal (bash removed), remote Kharej daemon switching over Scepter & Web Panel, and per-tunnel isolation.** Wire-compatible with older peers (`daemon.mode` returns `unknown_cmd` on pre-4.7.0 servers). Runs all enabled `/etc/wattun/*.yml` tunnels inside one unified `wattun -daemon` process managed over `/run/wattun/daemon.sock` (`internal/daemonctl`), cutting live RAM on a 52-tunnel exit server from 629 MB to 71–84 MB (−87% to −89%) and a 3-tunnel production entry server (617 active streams) from 110 MB to 53 MB, with `wattun heal` running in ~80–105 ms. Fresh installs default to single-daemon mode (`--per-unit` opts out); upgrades keep existing `wattun@*` units running until switched via `wattun daemon enable` (with automatic 8 s health rollback) or the Web Panel's System / Exit servers controls. Removed legacy bash `wattun-manager` and `test-manager.sh` (`install.sh` symlinks `/usr/local/bin/wattun-manager -> /usr/local/bin/wattun`). Fixed `wattun-panel` `SIGTERM` shutdown (`panel.RunContext`), isolated per-tunnel `Batch`/`LossCeiling`/`Governor`/`tcp-cc`/`dns-relay-upstream`/`ScepterState.SetHostInfo`, and added a 60 s idle heap scavenger. Details: `docs/release-notes/v4.7.0.md`.
 - **4.6.3–4.6.6: core CPU/RAM optimization & field hotfixes.** Eliminated the `poolConn.fill` 100% CPU busy-loop, fixed the `Session.outStack` 52× allocation leak and 32 KB/conn TCP copy heap growth, gated the fake-SNI sniffer behind an idle SYN-only BPF filter, unlocked `udp-hop` congestion floor (1.12 → 26.40 MB/s), auto-scaled bonded `-conns`, fixed trim carriers & low speed limits (PR #10), fixed stuck auto carrier-test state and reverse companion backoff, and added idle heap scavenging. Details: `docs/release-notes/v4.6.3.md` through `v4.6.6.md`.
 - **4.6.2: fix false `Ports refused` on multi-tunnel hosts without a `.link` tunnel.** Entry-server panel/manager fix; wire format is unchanged (updating the entry server clears false `Ports refused` badges immediately). When an entry server pairs with an exit host directly over multiple individual tunnels with no `.link` tunnel, each tunnel's `tunnels.list` only returns its own exit unit: (1) `panel_backend.go` (`Kharej`, `askKharejList`) now merges `tunnels.list` across every active tunnel to that host when `k.Link == ""` so each tunnel is port-checked against its own exit unit; (2) `mgr.KharejTwin` stops falling through to `twinByList`'s single-item fallback when `scepter.hello` explicitly named this tunnel's exit unit, preventing unrelated exit units from being cross-matched. Details: `docs/release-notes/v4.6.2.md`.

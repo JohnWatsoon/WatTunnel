@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+
+	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
 // PresetCanonical mirrors preset_canonical(): every alias to its canonical name;
@@ -46,29 +48,27 @@ func IsBuiltinPreset(p string) bool {
 	return false
 }
 
-// preset values: exactly what apply_preset writes per preset (L3324-3339).
+// preset values: what ApplyPreset writes per preset.
 type presetVals struct {
-	fs, fm, ft, rot, rbytes, ech, gov, sess, conns string
+	fs, fm, rot, rbytes, ech, gov, sess, conns string
 }
 
+// presetOf reads the values from the engine's catalog, the same one the exit server applies over the remote control.
 func presetOf(pr string) (presetVals, error) {
-	switch pr {
-	case "cloudflare":
-		return presetVals{fs: "www.cloudflare.com", fm: "rst"}, nil
-	case "rst-fast":
-		return presetVals{fs: "www.cloudflare.com", fm: "rst", rot: "30m", sess: "4", conns: "4"}, nil
-	case "mci":
-		return presetVals{fs: "mci.ir", fm: "rst", rot: "30m", rbytes: "500MB", ech: "ladder", gov: "true"}, nil
-	case "irancell":
-		return presetVals{fs: "irancell.ir", fm: "seq", rot: "20m", rbytes: "300MB", ech: "ladder", gov: "true"}, nil
-	case "blackout":
-		return presetVals{fs: "mci.ir", fm: "rst", rot: "90s", rbytes: "100MB", ech: "ladder", gov: "true"}, nil
-	case "conservative":
-		return presetVals{fs: "mci.ir", fm: "seq", rot: "4h", rbytes: "4GB", ech: "auto", gov: "true"}, nil
-	case "off", "clear", "none":
+	pr = PresetCanonical(pr)
+	if pr == "off" {
 		return presetVals{}, nil
 	}
-	return presetVals{}, fmt.Errorf("Unknown preset '%s'. Available: cloudflare, rst-fast, mci, irancell, blackout, conservative", pr)
+	if !IsBuiltinPreset(pr) {
+		return presetVals{}, fmt.Errorf("Unknown preset '%s'. Available: cloudflare, rst-fast, mci, irancell, blackout, conservative", pr)
+	}
+	name := pr
+	if k := acKharejName[pr]; k != "" {
+		name = k
+	}
+	s := wat.ScepterPresetSet(name)
+	return presetVals{fs: s["fake-sni"], fm: s["fake-mode"], rot: s["pool-rotate"], rbytes: s["pool-rotate-bytes"],
+		ech: s["ech"], gov: s["governor"], sess: s["sessions"], conns: s["conns"]}, nil
 }
 
 // Test seams: the tests stub the binary-version gate and the restart so a
@@ -125,11 +125,7 @@ func ApplyPreset(tun, rawPreset string) bool {
 			changed = true
 			SetValue(tun, "fake-mode", v.fm)
 			changed = true
-			if v.ft != "" {
-				SetValue(tun, "fake-ttl", v.ft)
-			} else {
-				UnsetValue(tun, "fake-ttl")
-			}
+			UnsetValue(tun, "fake-ttl")
 		} else if Cfg(tun, "fake-sni") != "" {
 			UnsetValue(tun, "fake-sni")
 			UnsetValue(tun, "fake-mode")

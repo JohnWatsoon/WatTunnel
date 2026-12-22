@@ -16,8 +16,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1568,10 +1568,8 @@ func TestScepterPresetApply(t *testing.T) {
 	}
 }
 
-// preset.list serves the engine-owned catalog with descriptions, and the catalog itself must keep mirroring
-// the bash manager's anti-censor presets (wattun-manager apply_preset): the cockpit and the bash console
-// must offer the same settings under the same names, or a preset applied from one side is invisible to the
-// other. The extraction is live (reads ../wattun-manager), so a bash-side preset change fails this test.
+// preset.list serves the engine-owned catalog with descriptions, and every shipped preset keeps its exact values:
+// the Go manager writes the same ones (ScepterPresetSet), so a change here reaches both ends.
 func TestScepterPresetCatalog(t *testing.T) {
 	c, _ := newScepterPair(t, CapManage, "", &fakeSource{}) // no ops: the catalog is engine data
 	p, code := c.Call("preset.list", nil)
@@ -1598,145 +1596,45 @@ func TestScepterPresetCatalog(t *testing.T) {
 	if len(seen) != len(scepterPresets) {
 		t.Fatalf("preset.list duplicated names: %v", seen)
 	}
-	// mirror check: every bash anti-censor preset, as the key-patch the engine must hold
-	mirror := map[string]string{"cloudflare": "cf", "conservative": "low-churn",
-		"rst-fast": "rst-fast", "mci": "mci", "irancell": "irancell", "blackout": "blackout", "off": "off"}
-	bash := bashAntiCensorPresets(t)
-	if len(bash) != len(mirror) {
-		t.Fatalf("wattun-manager defines anti-censor presets %v — teach the mirror map and the catalog", keysOf(bash))
+	want := map[string]string{
+		"stealth":   "noise=med shape-data=8",
+		"plain":     "",
+		"cf":        "fake-mode=rst fake-sni=www.cloudflare.com",
+		"rst-fast":  "conns=4 fake-mode=rst fake-sni=www.cloudflare.com pool-rotate=30m sessions=4",
+		"mci":       "ech=ladder fake-mode=rst fake-sni=mci.ir governor=true pool-rotate-bytes=500MB pool-rotate=30m",
+		"irancell":  "ech=ladder fake-mode=seq fake-sni=irancell.ir governor=true pool-rotate-bytes=300MB pool-rotate=20m",
+		"blackout":  "ech=ladder fake-mode=rst fake-sni=mci.ir governor=true pool-rotate-bytes=100MB pool-rotate=90s",
+		"low-churn": "ech=auto fake-mode=seq fake-sni=mci.ir governor=true pool-rotate-bytes=4GB pool-rotate=4h",
+		"off":       "",
 	}
-	for name, want := range bash {
-		ent, known := scepterPresets[mirror[name]]
-		if !known {
-			t.Fatalf("bash preset %q has no engine catalog entry", name)
+	if len(scepterPresets) != len(want) {
+		t.Fatalf("catalog holds %d presets, want %d", len(scepterPresets), len(want))
+	}
+	antiKeys := []string{"fake-sni", "fake-mode", "fake-ttl", "pool-rotate", "pool-rotate-bytes", "ech"}
+	for n, w := range want {
+		set := ScepterPresetSet(n)
+		var kv []string
+		for k, v := range set {
+			kv = append(kv, k+"="+v)
 		}
-		if !sameScepterPatch(ent.patch, want) {
-			t.Fatalf("engine preset %q drifted from the bash definition:\n got %+v\nwant %+v", mirror[name], ent.patch, want)
+		sort.Strings(kv)
+		if got := strings.Join(kv, " "); got != w {
+			t.Errorf("preset %s sets %q, want %q", n, got, w)
 		}
-	}
-	for _, n := range []string{"stealth", "plain", "cf", "rst-fast", "mci", "irancell", "blackout", "low-churn", "off"} {
-		if !seen[n] {
-			t.Fatalf("catalog lost preset %q", n)
-		}
-	}
-	if len(scepterPresets) != len(bash)+2 { // + stealth/plain, the shaping pair the bash has no twin for
-		t.Fatalf("catalog holds %d entries, want %d bash presets + stealth + plain", len(scepterPresets), len(bash)+2)
-	}
-}
-
-func keysOf(m map[string]ScepterPatch) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func sameScepterPatch(got, want ScepterPatch) bool {
-	if len(got.Set) != len(want.Set) {
-		return false
-	}
-	for k, v := range want.Set {
-		if got.Set[k] != v {
-			return false
-		}
-	}
-	gd, wd := append([]string{}, got.Drop...), append([]string{}, want.Drop...)
-	sort.Strings(gd)
-	sort.Strings(wd)
-	if len(gd) != len(wd) {
-		return false
-	}
-	for i := range wd {
-		if gd[i] != wd[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// bashAntiCensorPresets extracts the canonical anti-censor preset definitions from wattun-manager's
-// apply_preset (the `name)` case labels with their fs/fm/rot/… assignments) and renders each as the
-// key-patch the engine catalog must mirror: set when non-empty, drop when empty — the bash's
-// "set_value / unset_value-if-set" per key (a drop of an absent key is a no-op). Governor is the documented
-// asymmetry (see scepterPresets): off drops it (the bash unsets it for icmp carriers; inert on pool
-// carriers), cf/rst-fast leave it alone, exactly like the bash.
-func bashAntiCensorPresets(t *testing.T) map[string]ScepterPatch {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "wattun-manager"))
-	if err != nil { // the shaped-tables precedent: a released binary tree has no repo checkout; checked in CI
-		t.Skipf("no repo checkout (%v); catalog consistency is checked in CI", err)
-	}
-	inCase, cur := false, ""
-	vars := map[string]string{}
-	out := map[string]ScepterPatch{}
-	flush := func() {
-		if cur == "" {
-			return
-		}
-		if cur == "off" {
-			out["off"] = ScepterPatch{Drop: []string{"fake-sni", "fake-mode", "fake-ttl",
-				"pool-rotate", "pool-rotate-bytes", "ech", "governor"}}
-		} else {
-			p := ScepterPatch{Set: map[string]string{}, Drop: []string{"fake-ttl"}}
-			p.Set["fake-sni"], p.Set["fake-mode"] = vars["fs"], vars["fm"]
-			setOrDrop := func(key, v string) {
-				if v != "" {
-					p.Set[key] = v
-				} else {
-					p.Drop = append(p.Drop, key)
-				}
-			}
-			setOrDrop("pool-rotate", vars["rot"])
-			setOrDrop("pool-rotate-bytes", vars["rbytes"])
-			setOrDrop("ech", vars["ech"])
-			if v := vars["gov"]; v != "" {
-				p.Set["governor"] = v
-			}
-			// sessions/conns are only ever SET by the bash (apply_preset's `if [ -n "$sess" ]`), never
-			// unset — only rst-fast carries them
-			if v := vars["sess"]; v != "" {
-				p.Set["sessions"] = v
-			}
-			if v := vars["conns"]; v != "" {
-				p.Set["conns"] = v
-			}
-			out[cur] = p
-		}
-		cur = ""
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if !inCase {
-			if strings.TrimSpace(line) == `case "$pr" in` {
-				inCase = true
-			}
+		if n == "stealth" || n == "plain" {
 			continue
 		}
-		if strings.TrimSpace(line) == "esac" {
-			flush()
-			break
-		}
-		if lbl := strings.TrimSpace(line); strings.HasSuffix(lbl, ")") && !strings.HasPrefix(lbl, "*") {
-			flush()
-			cur = strings.TrimSuffix(lbl, ")")
-			if strings.HasPrefix(cur, "off") {
-				cur = "off" // the bash label is "off|clear|none"
+		// switching presets must leave nothing behind: every anti-censor key is either set or dropped, never both
+		for _, k := range antiKeys {
+			if _, isSet := set[k]; isSet == slices.Contains(scepterPresets[n].patch.Drop, k) {
+				t.Errorf("preset %s: key %s must be either set or dropped", n, k)
 			}
-			vars = map[string]string{}
-			continue
-		}
-		for _, m := range bashPresetVar.FindAllStringSubmatch(line, -1) {
-			vars[m[1]] = m[2]
 		}
 	}
-	if len(out) == 0 {
-		t.Fatal("no presets found in wattun-manager apply_preset — the extraction needs updating")
+	if !slices.Contains(scepterPresets["off"].patch.Drop, "governor") {
+		t.Error("preset off must drop governor")
 	}
-	return out
 }
-
-var bashPresetVar = regexp.MustCompile(`\b(fs|fm|ft|rot|rbytes|ech|gov|sess|conns)="?([A-Za-z0-9./_-]*)"?`)
 
 // tunnel.keyrotate round trip (U0 audit): the ops rewrite yml + key file, the response carries the new key
 // and the token, the event is tunnel_edited {why:keyrotate}, rejections are typed, base_seq rides the

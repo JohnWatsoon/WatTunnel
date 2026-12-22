@@ -1,6 +1,8 @@
 name: ci
 on:
   push:
+    # tags-ignore alone makes GitHub skip every branch push, so branches must be listed too
+    branches: ['**']
     tags-ignore: ['v*']
   pull_request:
 permissions:

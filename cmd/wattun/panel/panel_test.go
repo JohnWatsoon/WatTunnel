@@ -151,7 +151,19 @@ func newTestServer(t *testing.T, totp string) (*Server, *Config) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return New(c, fakeBE{}, dir), c
+	s := New(c, fakeBE{}, dir)
+	t.Cleanup(func() { // a job writes its rc file after the test body: let it end before TempDir is removed
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			s.jobs.mu.Lock()
+			n := len(s.jobs.running)
+			s.jobs.mu.Unlock()
+			if n == 0 {
+				return
+			}
+		}
+		t.Error("a panel job is still running after 10 s")
+	})
+	return s, c
 }
 
 func do(s *Server, method, path, body string, hdr map[string]string, cookies ...*http.Cookie) *httptest.ResponseRecorder {

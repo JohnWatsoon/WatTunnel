@@ -101,7 +101,7 @@ func TestAutoVariantsReverseOnly(t *testing.T) {
 	}
 }
 
-// ni_parse accepts exactly normal|anti|fast|reverse for --test (the bash twin is in test-manager.sh).
+// ni_parse accepts exactly normal|anti|fast|reverse for --test.
 func TestNIParseTestFlag(t *testing.T) {
 	for _, ok := range []string{"normal", "anti", "fast", "reverse"} {
 		niReset()

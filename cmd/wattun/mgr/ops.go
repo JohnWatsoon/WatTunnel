@@ -609,9 +609,9 @@ func bundleCmd(arch, out string) bool {
 	defer os.RemoveAll(bdir)
 	sub := filepath.Join(bdir, "wattun-offline-"+arch)
 	_ = os.MkdirAll(sub, 0o755)
-	files := []string{"install.sh", "wattun-linux-" + arch, "SHA256SUMS", "SHA256SUMS.sig"}
+	listed := []string{"install.sh", "wattun-linux-" + arch} // SHA256SUMS does not list itself
 	if err := spin("Downloading release files for linux/"+arch, func() error {
-		for _, f := range files {
+		for _, f := range append([]string{"SHA256SUMS", "SHA256SUMS.sig"}, listed...) {
 			if err := download(filepath.Join(sub, f), base+"/"+f); err != nil {
 				return err
 			}
@@ -627,7 +627,7 @@ func bundleCmd(arch, out string) bool {
 		Err("Signature check on SHA256SUMS failed; refusing to create an unverified bundle.")
 		return false
 	}
-	for _, f := range files[:3] {
+	for _, f := range listed {
 		if !sumsHas(sums, f, fileSHA(filepath.Join(sub, f))) {
 			Err("Checksum mismatch for " + f + " in SHA256SUMS; aborting.")
 			return false

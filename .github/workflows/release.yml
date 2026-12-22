@@ -91,7 +91,7 @@ jobs:
       - run: sh build.sh
         env:
           WAT_SIGN_KEY: ${{ secrets.WAT_SIGN_KEY }}
-      # wattun-manager update() fetches install.sh from the release and runs it against the signed SHA256SUMS, so the
+      # wattun update fetches install.sh from the release and runs it against the signed SHA256SUMS, so the
       # release must ship the installer and list it in that signed file
       - name: installer is in the signed checksum list
         run: |

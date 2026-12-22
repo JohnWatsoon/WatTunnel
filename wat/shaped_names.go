@@ -18,3 +18,14 @@ func UDPShapedCarrierNames() []string {
 	}
 	return out
 }
+
+// ShapedCarrierMTU returns the largest session datagram a shaped carrier can carry, 0 for any other carrier.
+func ShapedCarrierMTU(name string) int {
+	if s, ok := rawShapeByName(name); ok {
+		return rawShapeMTU(s)
+	}
+	if sh, ok := udpShapeByName(name); ok {
+		return sh.mtu()
+	}
+	return 0
+}

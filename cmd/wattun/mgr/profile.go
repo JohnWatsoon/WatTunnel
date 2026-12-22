@@ -98,7 +98,7 @@ func showBuiltinPreset(name string) {
 			Say("  " + c.desc)
 		}
 	}
-	for _, kv2 := range [][2]string{{"fake-sni", v.fs}, {"fake-mode", v.fm}, {"fake-ttl", v.ft}, {"pool-rotate", v.rot},
+	for _, kv2 := range [][2]string{{"fake-sni", v.fs}, {"fake-mode", v.fm}, {"pool-rotate", v.rot},
 		{"pool-rotate-bytes", v.rbytes}, {"ech", v.ech}, {"governor", v.gov}, {"sessions", v.sess}, {"conns", v.conns}} {
 		if kv2[1] != "" {
 			Say("  " + kv(kv2[0], kv2[1]))

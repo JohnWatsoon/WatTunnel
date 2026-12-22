@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
 // The Advanced page: engine knobs per tunnel, grouped Performance, Shaping & DPI, Safety,
@@ -34,21 +36,8 @@ const (
 func unsetWord(v string) bool { return v == "" || v == "-" || v == "0" || v == "default" }
 
 func shapedMTU(c string, def int) int {
-	switch c {
-	case "dnscrypt-udp":
-		return 1326
-	case "ntp-direct":
-		return 1336
-	case "openvpn-dco", "l2tpv3":
-		return 1396
-	case "srtp-direct":
-		return 1388
-	case "fou-gre", "gue-ipip", "vxlan", "geneve", "xfrm-ipsec":
-		return 1392
-	case "sit", "6to4":
-		return 1360
-	case "etherip":
-		return 1384
+	if m := wat.ShapedCarrierMTU(c); m > 0 {
+		return m
 	}
 	return def
 }

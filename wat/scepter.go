@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -1709,15 +1710,15 @@ type scepterPreset struct {
 	desc  string
 }
 
-// scepterPresets is the preset.apply catalog (plan B.1): the bash manager's anti-censor presets
-// (wattun-manager apply_preset, mirrored 2026-11-23 — TestScepterPresetCatalog pins the mirror) as pure
+// scepterPresets is the preset.apply catalog (plan B.1) and the only copy of the anti-censor preset values: the Go
+// manager reads them through ScepterPresetSet. TestScepterPresetCatalog pins the shipped values. Entries are pure
 // key-patches, plus the shaping pair. Values are long-shipped config keys (flag names) so a preset cannot
 // name a knob an existing unit would fail to parse; a preset goes through the edit path, so a unit that
-// still refuses to come up rolls back like any edit. The bash semantics per key are "set when non-empty,
+// still refuses to come up rolls back like any edit. The semantics per key are "set when non-empty,
 // unset when empty" — a static patch expresses the unset half as an unconditional drop, which is a no-op
-// when the key is absent. Governor is the one asymmetry: the bash touches it only for icmp carriers (and
+// when the key is absent. Governor is the one asymmetry: the manager touches it only for icmp carriers (and
 // always unsets it for off), so "off" drops it (inert on non-icmp carriers) while cf/rst-fast leave it
-// alone, exactly like the bash. rst-fast sets sessions/conns like the bash; the bash skips them on a
+// alone, exactly like the manager. rst-fast sets sessions/conns; the manager skips sessions on a
 // REVERSE tunnel (sessions > 1 is refused there), a static patch cannot — such a unit refuses its restart
 // and the edit path rolls it back, the same protection any bad preset gets.
 var scepterPresets = map[string]scepterPreset{
@@ -1751,6 +1752,11 @@ var scepterPresets = map[string]scepterPreset{
 		desc: "conservative/low-churn: seq, 4h rotation for stable links under mild DPI"},
 	"off": {patch: ScepterPatch{Drop: []string{"fake-sni", "fake-mode", "fake-ttl", "pool-rotate", "pool-rotate-bytes", "ech", "governor"}},
 		desc: "clear every anti-censorship setting (plain dialing)"},
+}
+
+// ScepterPresetSet returns a copy of the config keys preset name writes, nil for an unknown preset.
+func ScepterPresetSet(name string) map[string]string {
+	return maps.Clone(scepterPresets[name].patch.Set)
 }
 
 // cmdTunnelCreate: tunnel.create {name?, carrier, ports, params…, base_seq, ttl_s} (plan B.1).
