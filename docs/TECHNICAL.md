@@ -1601,6 +1601,16 @@ normal wizard continues at port mapping. The token is saved in `/etc/wattun/NAME
 screening run, at most once per 30 minutes). It switches to another working variant only when the current one fails,
 and logs `wattun-heal: switched NAME from X to Y`.
 
+**More presets and your own selection (4.7.2).** Six presets are a part of the Normal and Extended rows: *Quick*
+(`--test quick`: `tcp`, `tls`, `wss`, `udp`, and reverse `tcp` and `tls`), *Direct only* (`direct`), *Cloudflare only*
+(`cdn`, needs a domain in the plan), *Looks like HTTPS* (`web`: `tls`, `wss`, `h2`, `grpc`, direct, reverse and through
+Cloudflare), *Without TCP* (`nontcp`: `icmp`, `udp` and the raw carriers) and *Everything* (`all`). `--carriers K,K...`
+tests only the rows you name, each as `carrier/kind` with the kind `d` (direct), `c` (through Cloudflare) or `r`
+(reverse), such as `tcp/d,tls/r,udp/d/hop`. Rows the exit server's plan does not have are reported (`ATMISS=` in the
+output of a job) and the rest is tested. The console's box has the presets under the keys `s`, `o`, `c`, `w`, `n` and
+`e`; `--carriers` is for the command line and the panel's list. `--use` and `auto-use` take rows of any preset, and a
+Cloudflare row is matched without its number of edges, since a new scan can find another number.
+
 **Test methodology (3.3.0).** Measurement is duration-based, not a fixed size, so slow start cannot decide the winner.
 Screening runs a throw-away client per variant with 8 streams: the probe starts at 8 MB each way and moves to 16 MB
 (the cap) when the measured rate would finish it in under 1.5 s. The top 3 are then measured again with 16 streams
@@ -3877,7 +3887,7 @@ update or restart does not kill it, and the panel shows its end state after it c
 the exit code, or `lost` when it ended without one). `KEY=VALUE` lines in a job's log (`TOKEN=`, `TUNNEL=`) are its
 results; the page never prints a `TOKEN=` line, it offers a Show button.
 
-- **New tunnel.** "Here only, from a token" runs `wattun iran --token T --map M [--name N] [--test PRESET]
+- **New tunnel.** "Here only, from a token" runs `wattun iran --token T --map M [--name N] [--test PRESET | --carriers K,K...]
   [--pick best|bond] [--udp-hop N] --yes`. "On the exit server and here" creates the tunnel on the exit server through a paired tunnel's scepter
   channel, then runs the same command with the token exit server returned. The carrier list has auto, every direct
   carrier (`udp-hop`, `ptcp`, `spray`, `gre` and `ipip` included; `udp-hop` creates `udp` on the exit server and
@@ -3933,8 +3943,10 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   parentheses since 4.0.2 (before, `l2tpv3 (shape only)` failed with `bad carrier label`).
 - **Job logs** show terminal output as plain text (4.0.5): escape sequences and progress-bar glyphs are dropped,
   and a redraw (cursor up) replaces the lines it covers, so a speed bar shows its last value once.
-- **Re-test carriers** asks for the test preset and best or bond, then runs `wattun auto-test NAME --yes [--test
-  PRESET] [--pick best|bond]`. (Before this, `auto-test NAME --yes` still asked the preset and the pick on a
+- **Re-test carriers** asks for the test preset or the carriers to test, then runs `wattun auto-test NAME --yes
+  [--test PRESET | --carriers K,K...] --pick best`. When it ends, every carrier that worked has a checkbox: tick one to
+  switch to it, or several to bond them, direct and reverse together. The token of a tunnel is no longer shown after
+  a job on the entry server, which has no use for it (4.7.2). (Before this, `auto-test NAME --yes` still asked the preset and the pick on a
   terminal and could not finish unattended.)
 - **Bonding.** A tunnel with a `+` carrier list shows a "Carriers together" card on its page: the bond mode (balanced,
   active-backup, replicate; `wattun bond-mode NAME MODE`, restarts the tunnel) and every leg from `/stats` with

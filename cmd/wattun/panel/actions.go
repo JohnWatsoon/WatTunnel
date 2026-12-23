@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -370,13 +371,18 @@ func (s *Server) apiRetest(c *call) {
 		c.fail(http.StatusBadRequest, "Carrier re-tests run on the entry tunnels made from an auto token.")
 		return
 	}
-	var in struct{ Test, Pick string }
-	if c.json(&in) != nil || !testPresets[in.Test] || !picks[in.Pick] {
+	var in struct {
+		Test, Pick string
+		Carriers   []string
+	}
+	if c.json(&in) != nil || !testPresets[in.Test] || !picks[in.Pick] || !carrierKeysOK(in.Carriers) {
 		c.fail(http.StatusBadRequest, "bad request")
 		return
 	}
 	a := []string{"auto-test", t.Name, "--yes"}
-	if in.Test != "" {
+	if len(in.Carriers) > 0 {
+		a = append(a, "--carriers", strings.Join(in.Carriers, ","))
+	} else if in.Test != "" {
 		a = append(a, "--test", in.Test)
 	}
 	if in.Pick != "" {
@@ -413,10 +419,17 @@ func (s *Server) apiTune(c *call) {
 }
 
 var (
-	testPresets = map[string]bool{"": true, "normal": true, "fast": true, "anti": true, "reverse": true, "extended": true}
-	picks       = map[string]bool{"": true, "best": true, "bond": true}
-	labelRe     = regexp.MustCompile(`^[A-Za-z0-9 :./_+()-]{1,64}$`) // "l2tpv3 (shape only)"
+	testPresets = map[string]bool{"": true, "normal": true, "fast": true, "anti": true, "reverse": true, "extended": true,
+		"quick": true, "direct": true, "cdn": true, "web": true, "nontcp": true, "all": true}
+	picks   = map[string]bool{"": true, "best": true, "bond": true}
+	labelRe = regexp.MustCompile(`^[A-Za-z0-9 :./_+()·-]{1,64}$`) // "l2tpv3 (shape only)", "wss · chrome+ech"
+	// one row of a carrier test: carrier/kind, d direct, c through Cloudflare, r reverse (4.7.2)
+	carrierKeyRe = regexp.MustCompile(`^[a-z0-9-]{1,16}/(d|c|r|d/hop)$`)
 )
+
+func carrierKeysOK(l []string) bool {
+	return len(l) <= 64 && !slices.ContainsFunc(l, func(k string) bool { return !carrierKeyRe.MatchString(k) })
+}
 
 // apiUse switches an auto Iran tunnel to rows of a finished carrier test (two or more = a bond), no re-test.
 func (s *Server) apiUse(c *call) {
@@ -763,6 +776,7 @@ func (s *Server) apiNew(c *call) {
 	var in struct {
 		Where, Token, Map, Name, Via, Carrier, Test, Pick, Domain string
 		Use                                                       []string // tested rows of the pairing test: no new test (4.5.1)
+		Carriers                                                  []string // the ticked rows of a test (4.7.2)
 	}
 	if c.json(&in) != nil {
 		c.fail(http.StatusBadRequest, "bad request")
@@ -777,7 +791,7 @@ func (s *Server) apiNew(c *call) {
 		c.fail(http.StatusBadRequest, "Name: letters, digits, - and _, up to 32.")
 		return
 	}
-	if !testPresets[in.Test] || !picks[in.Pick] {
+	if !testPresets[in.Test] || !picks[in.Pick] || !carrierKeysOK(in.Carriers) {
 		c.fail(http.StatusBadRequest, "unknown test preset or pick")
 		return
 	}
@@ -805,7 +819,9 @@ func (s *Server) apiNew(c *call) {
 		if len(in.Use) > 0 {
 			return append(a, "--use", strings.Join(in.Use, ","), "--yes")
 		}
-		if in.Test != "" {
+		if len(in.Carriers) > 0 {
+			a = append(a, "--carriers", strings.Join(in.Carriers, ","))
+		} else if in.Test != "" {
 			a = append(a, "--test", in.Test)
 		}
 		if in.Pick != "" {

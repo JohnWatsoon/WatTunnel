@@ -1932,6 +1932,10 @@ func autoVariants(tok Token) {
 		atPath = "/wat"
 	}
 	atScreenSkipped = ""
+	if sel, ok := atSelects[atPreset]; ok {
+		autoVariantsSelect(tok, sel)
+		return
+	}
 	d, r := planSplitShaped(planPart(tok.Auto, "d"), planPart(tok.Auto, "r"))
 	switch atPreset {
 	case "fast":
@@ -2448,21 +2452,12 @@ func autoTest(tok Token) (done func()) {
 		atKeyFile, atTok = kd.dir+"/key", tok
 		done = func() { atKeyFile = ""; kd.cleanup() }
 	}
-	if (atPreset == "reverse" || atPreset == "normal" || atPreset == "all") && planPart(tok.Auto, "r") != "" {
-		atKickReverse(tok, atPreset == "reverse")
+	if rev, only := atWants("r"); rev && planPart(tok.Auto, "r") != "" {
+		atKickReverse(tok, only)
 	}
 	csLast, ctSNI, ctFull = cdnScanRes{}, tok.SNI, false
-	if tok.SNI != "" && cdnOK() { // one scan for all CDN carriers with a Cloudflare-proxyable port
-		d := planPart(tok.Auto, "d")
-		for _, c := range strings.Fields(autoVarCDN) {
-			if p := planPort(d, c); p != "" && cfPortOK(c, p) {
-				_ = spin("Cloudflare edges", func() error {
-					csLast, _ = cdnScan(tok.SNI, p, orStr(tok.Path, "/wat"), c)
-					return nil
-				})
-				break
-			}
-		}
+	if cdn, _ := atWants("c"); cdn {
+		atScanEdges(tok)
 	}
 	autoVariants(tok)
 	n := len(av)
@@ -2483,6 +2478,7 @@ func autoTest(tok Token) (done func()) {
 	if atScreenSkipped != "" {
 		Warn("Skipped (needs newer wattun): " + atScreenSkipped)
 	}
+	atMissingNote()
 	atPlan = atBudget(n, atScreenCapMB, atFinalMBMax, atTuneProbesMax, atTuneProbeMB)
 	atMB = atScreenMBStart
 	bestRate := 0.0
@@ -3138,7 +3134,9 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 			rows = append(rows, row("x", "Extended", "ptcp, spray & 13 shapes", atEstExt))
 		}
 		rows = append(rows,
-			row("r", "Reverse only", "the exit server dials here", atEstReverse),
+			row("r", "Reverse only", "the exit server dials here", atEstReverse))
+		rows = append(rows, atSelectRows(row)...)
+		rows = append(rows,
 			row("d", "Cloudflare domain", domLbl, ""),
 			row("q", "Cancel", "", ""))
 		Box(Stdout, "Carrier test", rows...)
@@ -3169,6 +3167,12 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 			}
 		case "q", "Q", "esc":
 			return "", fmt.Errorf("cancelled")
+		default:
+			for _, p := range atSelectOrder {
+				if strings.EqualFold(k, atSelects[p].key) {
+					return p, nil
+				}
+			}
 		}
 	}
 	return "", fmt.Errorf("cancelled")
@@ -3270,7 +3274,9 @@ func atPickFromSaved(tok Token, from string, nonInteractive bool, niPick string)
 			byLabel[f[1]] = result{Why: strings.Join(f[2:], "|")}
 		}
 	}
-	atPreset = orStr(savedPreset, "normal")
+	if atPreset = orStr(savedPreset, "normal"); atPreset == "custom" {
+		atPreset = "all" // the ticked rows are not saved; every row it can have is among these
+	}
 	autoVariants(tok)
 	ar = make([]result, len(av))
 	for i := range av {
@@ -3318,53 +3324,44 @@ var atPendingRev []string
 func atUseTested(tok Token, labels string) (atChoice, error) {
 	var c atChoice
 	want := strings.Split(labels, ",")
-	for _, pr := range []string{"normal", "extended", "anti", "fast", "reverse"} {
-		atPreset = pr
-		autoVariants(tok)
-		var dir, rev []int
-		for _, w := range want {
-			for i := range av {
-				if av[i].Label == strings.TrimSpace(w) {
-					if av[i].Kind == "r" {
-						rev = append(rev, i)
-					} else {
-						dir = append(dir, i)
-					}
-					break
-				}
-			}
-		}
-		if len(dir)+len(rev) != len(want) {
-			continue
-		}
-		sel := dir
-		if len(dir) == 0 {
-			sel = rev
-		} else {
-			for _, i := range rev {
-				if !slices.Contains(revLegBases, av[i].Car) {
-					return c, fmt.Errorf("%s cannot share a bond with direct carriers: a reverse leg next to direct ones can be %s", av[i].Label, strings.Join(revLegBases, ", "))
-				}
-				atPendingRev = append(atPendingRev, av[i].Car)
-			}
-		}
-		if len(sel) > 1 {
-			atFallback, _ = atToT(sel[:1])
-		}
-		ch, err := atToT(sel)
-		if err != nil {
-			return c, err
-		}
-		atPicks = append(atPicks[:0], want...)
-		if host, _ := SplitHP(strings.SplitN(tok.Peer, ",", 2)[0]); host != "" {
-			if l := linkTo(host); l != "" {
-				_, _, atDone = AutoResults(l)
-			}
-		}
-		Ok("Using the tested " + strings.Join(want, " + ") + " (no new test)")
-		return ch, nil
+	found, ok := atFindTested(tok, want)
+	if !ok {
+		return c, fmt.Errorf("'%s' is not a carrier of this exit server's plan; test instead", labels)
 	}
-	return c, fmt.Errorf("'%s' is not a carrier of this exit server's plan; test instead", labels)
+	var dir, rev []int
+	for _, i := range found {
+		if av[i].Kind == "r" {
+			rev = append(rev, i)
+		} else {
+			dir = append(dir, i)
+		}
+	}
+	sel := dir
+	if len(dir) == 0 {
+		sel = rev
+	} else {
+		for _, i := range rev {
+			if !slices.Contains(revLegBases, av[i].Car) {
+				return c, fmt.Errorf("%s cannot share a bond with direct carriers: a reverse leg next to direct ones can be %s", av[i].Label, strings.Join(revLegBases, ", "))
+			}
+			atPendingRev = append(atPendingRev, av[i].Car)
+		}
+	}
+	if len(sel) > 1 {
+		atFallback, _ = atToT(sel[:1])
+	}
+	ch, err := atToT(sel)
+	if err != nil {
+		return c, err
+	}
+	atPicks = append(atPicks[:0], want...)
+	if host, _ := SplitHP(strings.SplitN(tok.Peer, ",", 2)[0]); host != "" {
+		if l := linkTo(host); l != "" {
+			_, _, atDone = AutoResults(l)
+		}
+	}
+	Ok("Using the tested " + strings.Join(want, " + ") + " (no new test)")
+	return ch, nil
 }
 
 // auto_refine — re-measure the top 3 with 16 streams and a sustained run, re-rank.
@@ -3891,41 +3888,27 @@ func autoUse(name, labels string) error {
 	}
 	want := strings.Split(labels, ",")
 	atTunnel = name
-	// the labels may come from any test preset; the first preset that has them all wins
-	for _, pr := range []string{"normal", "extended", "anti", "fast", "reverse"} {
-		atPreset = pr
-		autoVariants(tok)
-		var sel []int
-		for _, w := range want {
-			for i := range av {
-				if av[i].Label == strings.TrimSpace(w) {
-					sel = append(sel, i)
-					break
-				}
-			}
-		}
-		if len(sel) != len(want) {
-			continue
-		}
-		var dir, rev []int
-		for _, i := range sel {
-			if av[i].Kind == "r" {
-				rev = append(rev, i)
-			} else {
-				dir = append(dir, i)
-			}
-		}
-		if len(dir) > 0 && len(rev) > 0 {
-			return autoUseMixed(name, dir, rev)
-		}
-		ch, terr := atToT(sel)
-		if terr != nil {
-			return terr
-		}
-		Ok("Switching " + name + " to " + ch.Label)
-		return autoApply(name, ch, nil)
+	sel, ok := atFindTested(tok, want)
+	if !ok {
+		return fmt.Errorf("'%s' is not a variant of this tunnel's auto plan.", labels)
 	}
-	return fmt.Errorf("'%s' is not a variant of this tunnel's auto plan.", labels)
+	var dir, rev []int
+	for _, i := range sel {
+		if av[i].Kind == "r" {
+			rev = append(rev, i)
+		} else {
+			dir = append(dir, i)
+		}
+	}
+	if len(dir) > 0 && len(rev) > 0 {
+		return autoUseMixed(name, dir, rev)
+	}
+	ch, terr := atToT(sel)
+	if terr != nil {
+		return terr
+	}
+	Ok("Switching " + name + " to " + ch.Label)
+	return autoApply(name, ch, nil)
 }
 
 // autoUseMixed bonds direct rows DIR with reverse rows REV (4.5.1): the direct rows become the tunnel's bond as
@@ -4212,6 +4195,9 @@ func atPresetLabel(p string) string {
 		return "Extended"
 	case "reverse":
 		return "Reverse only"
+	}
+	if s, ok := atSelects[p]; ok {
+		return s.label
 	}
 	return "Normal"
 }

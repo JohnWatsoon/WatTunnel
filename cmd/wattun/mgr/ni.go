@@ -117,13 +117,18 @@ func niParse(args []string) error {
 			}
 			NI.PoolBytes = v
 		case "--test":
-			switch v {
-			case "normal", "anti", "fast", "reverse", "extended":
-				NI.Test = v
-			default:
-				Err("--test: use normal, anti, fast, reverse or extended (got '" + v + "')")
+			if !atTestOK(v) {
+				Err("--test: use normal, quick, direct, reverse, cdn, web, nontcp, fast, anti, extended, all or custom (got '" + v + "')")
 				return fmt.Errorf("bad --test %q", v)
 			}
+			NI.Test = v
+		case "--carriers":
+			l, ok := vCarrierKeys(v)
+			if !ok {
+				Err("--carriers: carrier/kind joined with commas, kind d (direct), c (Cloudflare) or r (reverse), such as 'tcp/d,tls/r,udp/d/hop' (got '" + v + "')")
+				return fmt.Errorf("bad --carriers %q", v)
+			}
+			atOnly, NI.Test = l, "custom"
 		case "--use":
 			if !regexp.MustCompile(`^[A-Za-z0-9 :./_+()·-]+(,[A-Za-z0-9 :./_+()·-]+)*$`).MatchString(v) {
 				Err("--use: tested row labels joined with commas, such as 'tls,wss reverse' (got '" + v + "')")

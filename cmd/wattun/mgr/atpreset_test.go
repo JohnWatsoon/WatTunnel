@@ -116,7 +116,7 @@ func TestNIParseTestFlag(t *testing.T) {
 	}
 	niReset()
 	capture(t, func() {
-		if err := niParse([]string{"--test", "quick"}); err == nil {
+		if err := niParse([]string{"--test", "quickest"}); err == nil {
 			t.Error("--test quick accepted")
 		}
 	})
