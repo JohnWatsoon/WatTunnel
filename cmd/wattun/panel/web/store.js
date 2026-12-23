@@ -68,6 +68,8 @@ export function openLive(){if(S.es)S.es.close();const es=S.es=new EventSource('a
   es.onopen=()=>st(true);es.onerror=()=>{st(false);api('me').catch(()=>{})};
   es.onmessage=m=>{let d;try{d=JSON.parse(m.data)}catch(e){return}if(d.refresh)return loadOverview();if(d.ov_seq&&S.ov&&d.ov_seq!==S.ovSeq)loadOverview();if(!d.tunnels)return;const had=JSON.stringify(tunnels().map(statusOf));sample(d);hooks.live(had!==JSON.stringify(tunnels().map(statusOf)));if(!document.hidden)tickLive()}}
 export function closeLive(){if(S.es)S.es.close();S.es=null;S.on=false}
+/* a page kept for the Back button would hold its connection open, and a browser allows six to one server */
+addEventListener('pagehide',()=>{if(S.es)S.es.close()});addEventListener('pageshow',e=>{if(e.persisted&&S.es)openLive()});
 /* ---- jobs: the list, and the full log of the ones that run ---- */
 const subs=new Set();export const onJobs=f=>{subs.add(f);return()=>subs.delete(f)};
 const emit=()=>{subs.forEach(f=>f());hooks.jobs()};

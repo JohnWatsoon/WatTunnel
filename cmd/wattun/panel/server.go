@@ -670,6 +670,22 @@ func (s *Server) pollLive(ctx context.Context) {
 
 func (s *Server) sample(now time.Time) {
 	tun := s.be.Tunnels()
+	// A browser that joins right after a sample gets that sample again: over so short a time a new one has no rate, so
+	// it would report 0 MB/s and drop the bytes in between from the traffic history.
+	s.liveMu.Lock()
+	if d := now.Sub(s.lastAt); d >= 0 && d <= 200*time.Millisecond && len(s.live) > 0 {
+		rows := make([]*liveRow, 0, len(tun))
+		for _, t := range tun {
+			if r := s.live[t.Name]; r != nil {
+				rows = append(rows, r)
+			}
+		}
+		at := s.lastAt
+		s.liveMu.Unlock()
+		s.publishLive(at, rows)
+		return
+	}
+	s.liveMu.Unlock()
 	// Fetch stats before taking liveMu so a slow loopback metrics call never stalls /api/overview or /api/live.
 	type statRes struct {
 		c  Counters
@@ -729,8 +745,12 @@ func (s *Server) sample(now time.Time) {
 	if s.tick++; s.tick%5 == 0 {
 		s.checkAlerts(tun, live, now)
 	}
+	s.publishLive(now, rows)
+}
+
+func (s *Server) publishLive(at time.Time, rows []*liveRow) {
 	if s.hub.count() > 0 {
-		b, _ := json.Marshal(map[string]any{"t": now.Unix(), "ov_seq": s.ovSeq.Load(), "tunnels": rows})
+		b, _ := json.Marshal(map[string]any{"t": at.Unix(), "ov_seq": s.ovSeq.Load(), "tunnels": rows})
 		s.hub.publish(b)
 	}
 }
