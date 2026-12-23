@@ -136,10 +136,13 @@ func TuneLive(name string) error {
 		tuneEmit("TUNECUR=%s|%s|%s", k, kn.orig, auto)
 		vals := liveVals(k, kind, kn.vals, hp, sessions, conns)
 		for _, v := range kn.vals {
-			if !slices.Contains(vals, v) {
+			if slices.Contains(vals, v) {
+				continue
+			}
+			total--
+			if v != auto { // the automatic number is not skipped: it runs as "now"
 				Say(fmt.Sprintf("  %s %s: skipped, all sessions together stay at %d connections or fewer", k, v, wat.MaxAutoConns))
 				tuneEmit("TUNEROW=%s|%s|-1", k, v)
-				total--
 			}
 		}
 		if len(vals) == 0 {

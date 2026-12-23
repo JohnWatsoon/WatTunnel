@@ -1297,6 +1297,9 @@ func wizardIranBuild(tok string, t Token, name string) bool {
 	if NI.UDPHop > 0 && t.Rev != "1" && strings.Contains("+"+t.Carrier+"+", "+udp+") && !extraHas(autoExtra, "udp-hop") {
 		p.Extra = append(p.Extra, "udp-hop: "+strconv.Itoa(NI.UDPHop))
 	}
+	if NI.Sessions > 0 || NI.Conns > 0 { // a flag or preset wins over the tuner, whose two numbers only fit each other
+		autoExtra = slices.DeleteFunc(autoExtra, func(l string) bool { k := yamlKey(l); return k == "sessions" || k == "conns" })
+	}
 	p.Extra = append(p.Extra, autoExtra...)
 	echCachePath := ""
 	if binVerOK("2.2.3") {

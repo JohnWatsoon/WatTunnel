@@ -24,7 +24,9 @@ func TestWizardIranAutoToken(t *testing.T) {
 	P.Conf, P.Run = dir, dir
 	engineVer = func() string { return "9.9.9" }
 	NonInteractive = true
+	var last string
 	envSpawnClient = func(args []string, logFile string) (clientProc, error) {
+		last = strings.Join(args, " ")
 		for i, a := range args {
 			if a == "-carrier" && i+1 < len(args) && args[i+1] == "udp" {
 				return fakeProc{}, nil
@@ -34,12 +36,18 @@ func TestWizardIranAutoToken(t *testing.T) {
 			os.ErrPermission
 	}
 	p1FetchStats = func(addr string) string { return `{"alive":true,"rtt_ms":21.5}` }
-	p1Speedtest = func(int, string) (bool, float64) { return true, 25 }
+	p1Speedtest = func(int, string) (bool, float64) { // the tuner keeps sessions 2
+		if strings.Contains(last, "-sessions=2") {
+			return true, 50
+		}
+		return true, 25
+	}
 	timeSleep = func(int) {}
 	p2WaitLink = func(string, int) bool { return true }
 	tok := MakeToken("auto", "203.0.113.10", "kk", "/api/ab", "", "", "443,8443", "", "d=udp:4443,tcp:4443;r=tcp:24431")
 	niReset()
 	NI.Token, NI.Name, NI.Map, NI.Test, NI.Pick = tok, "iran-auto", "8443:8443/tcp", "normal", "best"
+	NI.Sessions = 4 // wins over the tuner; both in the file is a duplicate key, which the engine refuses
 	defer func() {
 		P, engineVer, NI, NonInteractive = oldP, oldVer, oldNI, oldNon
 		envSpawnClient, p1FetchStats, p1Speedtest, timeSleep, p2WaitLink = oldSpawn, oldFetch, oldSpeed, oldSleep, oldWait
@@ -70,6 +78,9 @@ func TestWizardIranAutoToken(t *testing.T) {
 		if !strings.Contains(yml, w) {
 			t.Errorf("iran auto yml missing %q;\ngot:\n%s", w, yml)
 		}
+	}
+	if !strings.Contains(out, "Tuned: sessions: 2") || strings.Count(yml, "sessions:") != 1 || !strings.Contains(yml, "sessions: 4\n") {
+		t.Errorf("want the given sessions: 4 alone, not the tuned 2;\ngot:\n%s\n%s", yml, out)
 	}
 	for _, bad := range []string{"path:", "sni:", "reverse:", "listen:"} {
 		if strings.Contains(yml, bad) {
