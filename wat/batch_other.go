@@ -16,3 +16,16 @@ func (*udpBatch) recvBatch([]rxItem, func([]byte, net.Addr) ([]byte, int, net.Ad
 }
 
 func (*udpBatch) send([][]byte, net.Addr) error { return net.ErrClosed }
+
+// hopTx: no UDP_SEGMENT here, one write per datagram.
+type hopTx struct{}
+
+func (*hopTx) write(c *net.UDPConn, ps [][]byte) error {
+	var first error
+	for _, p := range ps {
+		if _, err := c.Write(p); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}

@@ -9,6 +9,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"syscall"
 
 	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
@@ -117,7 +118,7 @@ func (r *RawIPIO) me() int {
 	return 0
 }
 
-func attachFilter(c *net.IPConn, ins []bpf.Instruction) error {
+func attachFilter(c syscall.Conn, ins []bpf.Instruction) error {
 	prog, err := bpf.Assemble(ins)
 	if err != nil {
 		return err

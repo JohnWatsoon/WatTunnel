@@ -122,3 +122,56 @@ func TestUDPHopSessionBulk(t *testing.T) {
 		t.Fatalf("download mismatch: err=%v got %d want %d", err, len(got), n)
 	}
 }
+
+// A burst is split at the port's quota and every datagram arrives whole: a port never carries more than 1.5N packets
+// however many the session hands over at once (4.7.2 sends each port's share in one write).
+func TestUDPHopBurst(t *testing.T) {
+	srv, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	srv.SetReadBuffer(4 << 20)
+	u, err := NewUDPClient(srv.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+	const n, bursts, per = 12, 20, 40
+	if err := u.SetHop(n); err != nil {
+		t.Fatal(err)
+	}
+	got, ports, buf := map[uint16]bool{}, map[int]int{}, make([]byte, 2048)
+	for b := 0; b < bursts; b++ {
+		var ps [][]byte
+		for i := 0; i < per; i++ {
+			p := make([]byte, 1400)
+			if i%7 == 6 {
+				p = p[:300]
+			}
+			binary.BigEndian.PutUint16(p, uint16(b*per+i))
+			ps = append(ps, p)
+		}
+		if err := u.SendBatch(ps, nil); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < per; i++ {
+			srv.SetReadDeadline(time.Now().Add(2 * time.Second))
+			k, src, err := srv.ReadFromUDP(buf)
+			if err != nil {
+				t.Fatalf("burst %d: %d of %d datagrams: %v", b, i, per, err)
+			}
+			id := binary.BigEndian.Uint16(buf)
+			if want := len(ps[int(id)%per]); k != want || got[id] {
+				t.Fatalf("datagram %d: %d bytes, want %d (seen before: %v)", id, k, want, got[id])
+			}
+			got[id] = true
+			ports[src.Port]++
+		}
+	}
+	for port, c := range ports {
+		if c > n+n/2 {
+			t.Errorf("port %d carried %d packets, cap %d", port, c, n+n/2)
+		}
+	}
+}

@@ -192,18 +192,16 @@ func sockAddrPort(sa *unix.RawSockaddrInet6) netip.AddrPort {
 	return netip.AddrPortFrom(a, htons(sa.Port))
 }
 
-// groSegment reads the UDP_GRO control message (the size of each coalesced datagram); 0 = none.
+// groSegment reads the UDP_GRO control message (the size of each coalesced datagram); 0 = none. It is the only control
+// message these sockets ask for, and this runs per datagram: unix.ParseSocketControlMessage allocates.
 func groSegment(oob []byte) int {
-	cms, err := unix.ParseSocketControlMessage(oob)
-	if err != nil {
+	if len(oob) < unix.CmsgLen(4) {
 		return 0
 	}
-	for _, c := range cms {
-		if c.Header.Level == unix.SOL_UDP && c.Header.Type == unix.UDP_GRO && len(c.Data) >= 4 {
-			return int(binary.NativeEndian.Uint32(c.Data))
-		}
+	if h := (*unix.Cmsghdr)(unsafe.Pointer(&oob[0])); h.Level != unix.SOL_UDP || h.Type != unix.UDP_GRO {
+		return 0
 	}
-	return 0
+	return int(binary.NativeEndian.Uint32(oob[unix.CmsgLen(0):]))
 }
 
 // frames is a burst of datagrams wrapped in a carrier's own headers, assembled in recycled buffers.
@@ -384,24 +382,104 @@ type udpBatch struct {
 	rx *mmsgRx
 	tx *mmsgTx
 
-	c    *net.UDPConn
-	gso  atomic.Bool // UDP_SEGMENT sends (WAT_GSO=1) until the kernel refuses one
-	gbuf []byte      // GSO assembly buffer, under tx.mu
-	oob  []byte      // the UDP_SEGMENT control message, under tx.mu
+	c   *net.UDPConn
+	gso gsoTx
 }
 
-// WAT_GSO=1 (3.0.0, opt-in, needs batching on): UDP generic segmentation and receive offload. A run of equal-size
-// datagrams to one peer leaves in one sendmsg with UDP_SEGMENT, and the kernel splits it (in the NIC when it can);
-// with UDP_GRO the kernel hands several received datagrams over in one buffer. Fewer system calls than
-// sendmmsg/recvmmsg for the same burst. Datagrams of mixed sizes (the DNS shape's random names) fall back to sendmmsg
-// run by run. A kernel or NIC that refuses UDP_SEGMENT turns it off for the socket, logged once.
-var gsoWanted = os.Getenv("WAT_GSO") == "1"
+// UDP generic segmentation and receive offload (3.0.0 behind WAT_GSO=1, on by default since 4.7.2, WAT_GSO=0 turns it
+// off): a run of equal-size datagrams to one peer leaves in one sendmsg with UDP_SEGMENT and the kernel splits it (in the
+// NIC when it can); with UDP_GRO the kernel hands several received datagrams over in one buffer. Bench 2026-12-23: 38-47 %
+// less CPU per byte than sendmmsg/recvmmsg, ceiling 390 -> 965 MB/s. Datagrams of mixed sizes (the DNS shape's random
+// names) go through sendmmsg. The packets on the wire are the same either way.
+var gsoWanted = os.Getenv("WAT_GSO") != "0"
 
 const (
 	gsoMaxSegs  = 64    // the kernel's UDP_MAX_SEGMENTS
 	gsoMaxBytes = 65000 // one UDP datagram (65507) with room for the headers
 	groBufSz    = 65536
+	groBatch    = 16 // messages per recvmmsg with UDP_GRO: each holds up to 64 datagrams, and 1 MB per socket is enough
 )
+
+// gsoTx packs bursts for UDP_SEGMENT writes. The zero value is ready; the caller serializes pack and its write.
+type gsoTx struct {
+	off atomic.Bool // the kernel refused one: this socket (or carrier) uses plain sends from then on
+	buf []byte
+	oob []byte
+}
+
+func (g *gsoTx) on() bool { return gsoWanted && !g.off.Load() }
+
+// gsoRun is the length and size of the run ps starts with that fits one UDP_SEGMENT write: equal sizes, then at most one
+// shorter datagram.
+func gsoRun(ps [][]byte) (n, total int) {
+	seg := len(ps[0])
+	n, total = 1, seg
+	for n < len(ps) && n < gsoMaxSegs && len(ps[n]) <= seg && total+len(ps[n]) <= gsoMaxBytes {
+		total += len(ps[n])
+		n++
+		if len(ps[n-1]) < seg {
+			break
+		}
+	}
+	return n, total
+}
+
+// pack joins a run and returns it with its control message; src, when set, is the source address the kernel must use.
+func (g *gsoTx) pack(ps [][]byte, src net.IP) (buf, oob []byte) {
+	if g.buf == nil {
+		g.buf = make([]byte, 0, gsoMaxBytes)
+		g.oob = make([]byte, unix.CmsgSpace(2)+unix.CmsgSpace(unix.SizeofInet4Pktinfo))
+		h := (*unix.Cmsghdr)(unsafe.Pointer(&g.oob[0]))
+		h.Level, h.Type = unix.SOL_UDP, unix.UDP_SEGMENT
+		h.SetLen(unix.CmsgLen(2))
+		h = (*unix.Cmsghdr)(unsafe.Pointer(&g.oob[unix.CmsgSpace(2)]))
+		h.Level, h.Type = unix.IPPROTO_IP, unix.IP_PKTINFO
+		h.SetLen(unix.CmsgLen(unix.SizeofInet4Pktinfo))
+	}
+	g.buf = g.buf[:0]
+	for _, p := range ps {
+		g.buf = append(g.buf, p...)
+	}
+	binary.NativeEndian.PutUint16(g.oob[unix.CmsgLen(0):], uint16(len(ps[0])))
+	if src == nil {
+		return g.buf, g.oob[:unix.CmsgSpace(2)]
+	}
+	pi := (*unix.Inet4Pktinfo)(unsafe.Pointer(&g.oob[unix.CmsgSpace(2)+unix.CmsgLen(0)]))
+	copy(pi.Spec_dst[:], src.To4())
+	return g.buf, g.oob
+}
+
+// refused reports whether err means "no UDP_SEGMENT here" and turns it off. EMSGSIZE is the answer of newer kernels when
+// a segment does not fit the path MTU (older ones say EINVAL); a plain send is fragmented there instead.
+// shortcut: one path with a small MTU turns it off for every client of a server socket, per destination if that matters.
+func (g *gsoTx) refused(err error) bool {
+	if !errors.Is(err, unix.EIO) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EMSGSIZE) &&
+		!errors.Is(err, unix.ENOPROTOOPT) && !errors.Is(err, unix.EOPNOTSUPP) {
+		return false
+	}
+	if !g.off.Swap(true) {
+		note("wat: udp burst sending refused by the kernel or NIC (%v); using single datagrams", err)
+	}
+	return true
+}
+
+// write sends a run on c (dst invalid: connected socket). sent is false when the kernel refused the burst and the caller
+// has to send the datagrams itself.
+func (g *gsoTx) write(c *net.UDPConn, ps [][]byte, dst netip.AddrPort, src net.IP) (sent bool, err error) {
+	buf, oob := g.pack(ps, src)
+	send := func() error {
+		if dst.IsValid() {
+			_, _, err := c.WriteMsgUDPAddrPort(buf, oob, dst)
+			return err
+		}
+		_, _, err := c.WriteMsgUDP(buf, oob, nil)
+		return err
+	}
+	if err = send(); errors.Is(err, unix.ECONNREFUSED) { // the error of an earlier datagram, reported here: send again
+		err = send()
+	}
+	return err == nil || !g.refused(err), err
+}
 
 func newUDPBatch(c *net.UDPConn) *udpBatch {
 	if batchDisabled() {
@@ -411,17 +489,16 @@ func newUDPBatch(c *net.UDPConn) *udpBatch {
 	if b.rx == nil || b.tx == nil {
 		return nil
 	}
-	if gsoWanted {
-		b.gso.Store(true)
-		if setUDPOpt(c, unix.UDP_GRO, 1) == nil {
-			b.rx.gro = true
-			b.rx.oob = make([][]byte, rxBatch)
-			for i := range b.rx.hdrs {
-				b.rx.setBuf(i, make([]byte, groBufSz))
-				b.rx.oob[i] = make([]byte, unix.CmsgSpace(4))
-				b.rx.hdrs[i].hdr.Control = &b.rx.oob[i][0]
-				b.rx.reset(i)
-			}
+	if gsoWanted && setUDPOpt(c, unix.UDP_GRO, 1) == nil {
+		b.rx.gro = true
+		b.rx.hdrs = b.rx.hdrs[:groBatch]
+		b.rx.oob = make([][]byte, groBatch)
+		all := make([]byte, groBatch*groBufSz)
+		for i := range b.rx.hdrs {
+			b.rx.setBuf(i, all[i*groBufSz:(i+1)*groBufSz:(i+1)*groBufSz])
+			b.rx.oob[i] = make([]byte, unix.CmsgSpace(4))
+			b.rx.hdrs[i].hdr.Control = &b.rx.oob[i][0]
+			b.rx.reset(i)
 		}
 	}
 	return b
@@ -447,16 +524,13 @@ func (b *udpBatch) recvBatch(dst []rxItem, unwrap func([]byte, net.Addr) ([]byte
 
 // send writes the datagrams; dst is nil on a connected socket.
 func (b *udpBatch) send(ps [][]byte, dst net.Addr) error {
-	if b.gso.Load() && len(ps) > 1 {
+	if len(ps) > 1 && b.gso.on() {
 		return b.sendGSO(ps, dst)
 	}
-	return b.sendMMsg(ps, dst)
+	return b.tx.write(ps, dst)
 }
 
-func (b *udpBatch) sendMMsg(ps [][]byte, dst net.Addr) error { return b.tx.write(ps, dst) }
-
-// sendGSO sends every run of 2+ equal-size datagrams (plus one shorter tail) as one UDP_SEGMENT write and the
-// datagrams in between with sendmmsg, in order.
+// sendGSO sends every run of 2+ datagrams as one UDP_SEGMENT write and the datagrams in between with sendmmsg, in order.
 func (b *udpBatch) sendGSO(ps [][]byte, dst net.Addr) error {
 	var first error
 	keep := func(err error) {
@@ -464,58 +538,58 @@ func (b *udpBatch) sendGSO(ps [][]byte, dst net.Addr) error {
 			first = err
 		}
 	}
+	var ap netip.AddrPort
+	if ua, ok := dst.(*net.UDPAddr); ok {
+		ap = ua.AddrPort()
+	}
 	single := 0 // ps[single:i] are waiting for sendmmsg
 	for i := 0; i < len(ps); {
-		seg, total, j := len(ps[i]), len(ps[i]), i+1
-		for j < len(ps) && j-i < gsoMaxSegs && len(ps[j]) == seg && total+seg <= gsoMaxBytes {
-			total += seg
-			j++
-		}
-		if j < len(ps) && j-i < gsoMaxSegs && len(ps[j]) < seg && total+len(ps[j]) <= gsoMaxBytes {
-			total += len(ps[j])
-			j++
-		}
-		if j-i < 2 || !b.gso.Load() {
-			i = j
+		n, _ := gsoRun(ps[i:])
+		if n < 2 || !b.gso.on() {
+			i += n
 			continue
 		}
-		keep(b.sendMMsg(ps[single:i], dst))
-		if err := b.writeGSO(ps[i:j], seg, total, dst); err != nil {
-			if !b.gso.Load() { // refused: this run goes the old way
-				keep(b.sendMMsg(ps[i:j], dst))
-			} else {
-				keep(err)
-			}
+		keep(b.tx.write(ps[single:i], dst))
+		b.tx.mu.Lock()
+		sent, err := b.gso.write(b.c, ps[i:i+n], ap, nil)
+		b.tx.mu.Unlock()
+		if sent {
+			keep(err)
+		} else {
+			keep(b.tx.write(ps[i:i+n], dst))
 		}
-		i, single = j, j
+		i += n
+		single = i
 	}
-	keep(b.sendMMsg(ps[single:], dst))
+	keep(b.tx.write(ps[single:], dst))
 	return first
 }
 
-func (b *udpBatch) writeGSO(ps [][]byte, seg, total int, dst net.Addr) error {
-	b.tx.mu.Lock()
-	defer b.tx.mu.Unlock()
-	if cap(b.gbuf) < total {
-		b.gbuf = make([]byte, 0, gsoMaxBytes)
-	}
-	buf := b.gbuf[:0]
-	for _, p := range ps {
-		buf = append(buf, p...)
-	}
-	if b.oob == nil {
-		b.oob = make([]byte, unix.CmsgSpace(2))
-		h := (*unix.Cmsghdr)(unsafe.Pointer(&b.oob[0]))
-		h.Level, h.Type = unix.SOL_UDP, unix.UDP_SEGMENT
-		h.SetLen(unix.CmsgLen(2))
-	}
-	binary.NativeEndian.PutUint16(b.oob[unix.CmsgLen(0):], uint16(seg))
-	ua, _ := dst.(*net.UDPAddr)
-	_, _, err := b.c.WriteMsgUDP(buf, b.oob, ua)
-	if err != nil && (errors.Is(err, unix.EIO) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOPROTOOPT) || errors.Is(err, unix.EOPNOTSUPP)) {
-		if b.gso.Swap(false) {
-			note("wat: udp GSO refused by the kernel or NIC (%v); this socket falls back to sendmmsg", err)
+// hopTx sends the bursts of a udp-hop socket (udpHop.writeBatch).
+type hopTx struct {
+	mu  sync.Mutex
+	gso gsoTx
+}
+
+func (h *hopTx) write(c *net.UDPConn, ps [][]byte) error {
+	var first error
+	for len(ps) > 0 {
+		n, _ := gsoRun(ps)
+		var err error
+		sent := false
+		if n > 1 && h.gso.on() {
+			h.mu.Lock()
+			sent, err = h.gso.write(c, ps[:n], netip.AddrPort{}, nil)
+			h.mu.Unlock()
 		}
+		if !sent {
+			n = 1
+			_, err = c.Write(ps[0])
+		}
+		if err != nil && first == nil {
+			first = err
+		}
+		ps = ps[n:]
 	}
-	return err
+	return first
 }

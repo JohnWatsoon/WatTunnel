@@ -62,6 +62,7 @@ type udpHop struct {
 	once   sync.Once
 	prev   *[4096]byte
 	pool   sync.Pool
+	tx     hopTx
 }
 
 const hopGrace = 500 * time.Millisecond // > the path RTT (~40-100 ms): replies to the old port still land
@@ -92,9 +93,10 @@ func (u *UDPClient) SetHop(n int) error {
 		done:   make(chan struct{}),
 	}
 	h.pool.New = func() any { return new([4096]byte) } // > udpProfile MTU plus DNS framing; pointer avoids interface boxing
-	// sendmmsg/recvmmsg are per socket; a hop socket lives for a few packets
+	// recvmmsg state is per socket; a hop socket lives for a few packets. Each one sends its share of a burst in one
+	// UDP_SEGMENT write (4.7.2): 12 packets, 12 system calls before.
 	u.bx = nil
-	h.c = u.c // left 0: the first Send moves to a fresh plain socket (u.c may carry WAT_GSO's UDP_GRO) and retires this one
+	h.c = u.c // left 0: the first Send moves to a fresh plain socket (u.c carries UDP_GRO, which h.read does not split) and retires this one
 	u.hop = h
 	go h.reapLoop()
 	return nil
@@ -228,10 +230,8 @@ func (h *udpHop) writeBatch(ps [][]byte) error {
 	var first error
 	for len(ps) > 0 {
 		c, n, _ := h.take(len(ps))
-		for i := 0; i < n; i++ {
-			if _, err := c.Write(ps[i]); err != nil && first == nil {
-				first = err
-			}
+		if err := h.tx.write(c, ps[:n]); err != nil && first == nil {
+			first = err
 		}
 		ps = ps[n:]
 	}

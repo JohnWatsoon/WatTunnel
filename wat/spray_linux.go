@@ -5,8 +5,8 @@ package wat
 // spray (3.4.3): raw-UDP 5-tuple rotation. One SOCK_RAW/IPPROTO_UDP socket per end (the kernel builds the
 // IPv4 header, we write the 8-byte UDP header with a real checksum — the field probe sent checksum 0, legal
 // on IPv4, but a verifying middlebox drops a wrong one and ours costs one pass over ~1400 B). The client
-// rotates BOTH ports: a fresh (sport, dport) tuple every N..1.5N packets (-spray-hop, default 16), sports in
-// 61000-64999 (above the ephemeral range, like ptcp), dports inside the server's range. The rotation itself
+// rotates BOTH ports: a fresh (sport, dport) tuple every N..1.5N packets (-spray-hop, default 16), sports picked by the
+// kernel (4.7.2; 61000-64999, above the ephemeral range, when it sends hand-made packets), dports inside the server's range. The rotation itself
 // is field-proven (2026-11-20, PLAN-carriers.md: 98.7-98.8% delivery at 5-100 MB/s targets, no tuple over
 // 20 packets, no block over 15k tuples); the carrier around it is not field-measured yet.
 //
@@ -172,8 +172,20 @@ type SprayClient struct {
 	srvPort uint16 // the server's fixed downlink source port (the range's low end)
 	mu      sync.Mutex
 	rot     *sprayRot
-	live    [sprayCHi - sprayCLo + 1]atomic.Int64 // per sport: unix ns of its last packet, either way
-	one     [1]rxItem                             // Recv goroutine only
+	live    [1 << 16]atomic.Int64 // per sport: unix ns of its last packet, either way
+	one     [1]rxItem             // Recv goroutine only
+
+	// Bursts (4.7.2): each tuple is a short-lived kernel UDP socket, so its share of a burst leaves in one UDP_SEGMENT
+	// write instead of one hand-made packet per datagram (bench 2026-12-23, sender only: 522 -> 1792 MB/s per core).
+	// Replies still arrive on the raw socket. All under mu.
+	gso    gsoTx
+	flow   int // the tuple's socket, -1 = none
+	fport  uint16
+	closed bool
+	// noBurst: with -src-ip only bind() picks a source address before the port is known, and that takes 10+ ms per socket;
+	// and a peer on this machine gets the burst unsplit on its raw socket.
+	// shortcut: two VMs on one host whose virtio cards pass UDP bursts through unsplit have the same problem, WAT_GSO=0 there
+	noBurst bool
 }
 
 // NewSprayClient opens the client carrier. peer is "host", "host:port" or "host:lo-hi" (default port
@@ -215,7 +227,7 @@ func NewSprayClient(peer, srcIP string, hop int) (*SprayClient, error) {
 		hop = sprayDefHop
 	}
 	return &SprayClient{raw: raw, peer: pip, local: local, dst: &net.IPAddr{IP: pip}, srvPort: srv,
-		rot: &sprayRot{dLo: uint16(lo), dHi: uint16(hi), n: hop}}, nil
+		rot: &sprayRot{dLo: uint16(lo), dHi: uint16(hi), n: hop}, flow: -1, noBurst: srcIP != "" || pip.Equal(local)}, nil
 }
 
 func (c *SprayClient) Profile() Profile { return sprayProfile }
@@ -230,10 +242,10 @@ func (c *SprayClient) recvBatch(dst []rxItem) (int, error) { return c.raw.rx.eac
 // unwrap accepts the peer's datagrams for a source port of ours that is still in use.
 func (c *SprayClient) unwrap(b []byte, src net.Addr) ([]byte, int, net.Addr) {
 	p, sport, dport, ok := sprayUnwrap(b)
-	if !ok || sport != c.srvPort || dport < sprayCLo || dport > sprayCHi || !net.IP(b[12:16]).Equal(c.peer) {
+	if !ok || sport != c.srvPort || !net.IP(b[12:16]).Equal(c.peer) {
 		return nil, 0, nil
 	}
-	last, now := &c.live[dport-sprayCLo], time.Now().UnixNano()
+	last, now := &c.live[dport], time.Now().UnixNano()
 	if at := last.Load(); at == 0 || now-at > int64(hopGrace) {
 		return nil, 0, nil
 	}
@@ -262,23 +274,108 @@ func (c *SprayClient) SendBatch(ps [][]byte, _ []int) error {
 			return errors.New("wat: spray datagram exceeds the packet size")
 		}
 	}
-	fs := getFrames(len(ps))
 	now := time.Now().UnixNano()
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	var first error
+	for len(ps) > 0 && !c.closed && !c.noBurst && !batchDisabled() && c.gso.on() {
+		n, err := c.sendFlow(ps, now)
+		if n == 0 {
+			break // no socket or no UDP_SEGMENT: hand-made packets below
+		}
+		if err != nil && first == nil {
+			first = err
+		}
+		ps = ps[n:]
+	}
+	if len(ps) == 0 {
+		return first
+	}
+	fs := getFrames(len(ps))
 	for i, p := range ps {
 		sport, dport, _ := c.rot.next()
-		c.live[sport-sprayCLo].Store(now)
+		c.live[sport].Store(now)
 		fs.set(i, sprayPacket(fs.buf(i), c.local, c.peer, sport, dport, p))
 	}
-	c.mu.Unlock()
 	err := c.raw.tx.write(fs.ps, c.dst)
 	fs.put()
+	if first == nil {
+		first = err
+	}
+	return first
+}
+
+// sendFlow sends as much of ps as the current tuple still takes, as one write, and returns how much that was. 0 = the
+// caller has to send ps itself.
+func (c *SprayClient) sendFlow(ps [][]byte, now int64) (int, error) {
+	if c.flow < 0 || c.rot.left <= 0 {
+		c.closeFlow()
+		if err := c.openFlow(); err != nil {
+			return 0, err
+		}
+	}
+	n, _ := gsoRun(ps[:min(len(ps), c.rot.left)])
+	c.live[c.fport].Store(now) // before the write: on a short path the reply can be back first
+	send := func() (err error) {
+		if n == 1 {
+			_, err = unix.Write(c.flow, ps[0])
+			return err
+		}
+		buf, oob := c.gso.pack(ps[:n], nil)
+		_, err = unix.SendmsgN(c.flow, buf, oob, nil, 0)
+		return err
+	}
+	err := send()
+	if errors.Is(err, unix.ECONNREFUSED) { // an ICMP error for an earlier datagram, reported here: send again
+		err = send()
+	}
+	if err != nil && n > 1 && c.gso.refused(err) {
+		c.closeFlow()
+		return 0, err
+	}
+	c.rot.left -= n
+	c.rot.cur += n
+	return n, err
+}
+
+// openFlow starts a fresh tuple: connect() picks a free source port in microseconds, bind() waits for an RCU grace period.
+func (c *SprayClient) openFlow() error {
+	c.rot.left = 0
+	_, dport, _ := c.rot.next()
+	c.rot.left, c.rot.cur = c.rot.left+1, 0 // next counted a packet that sendFlow counts itself
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, 0) // replies are read from the raw socket
+	if err = unix.Connect(fd, &unix.SockaddrInet4{Port: int(dport), Addr: [4]byte(c.peer)}); err == nil {
+		var sa unix.Sockaddr
+		if sa, err = unix.Getsockname(fd); err == nil {
+			c.fport = uint16(sa.(*unix.SockaddrInet4).Port)
+			c.flow = fd
+			return nil
+		}
+	}
+	unix.Close(fd)
 	return err
+}
+
+func (c *SprayClient) closeFlow() {
+	if c.flow >= 0 {
+		unix.Close(c.flow)
+		c.flow = -1
+	}
 }
 
 func (c *SprayClient) CopiesOnSend() bool { return true }
 func (c *SprayClient) SetPeer(net.Addr)   {}
-func (c *SprayClient) Close() error       { return c.raw.c.Close() }
+func (c *SprayClient) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	c.closeFlow()
+	c.mu.Unlock()
+	return c.raw.c.Close()
+}
 
 // SprayServer is the server RawIO: one raw socket, BPF-filtered to the dport range, payload delivered after the headers.
 // Replies go to the address SendTo names, which the session keeps at its newest authenticated source port. (A table of
@@ -290,6 +387,10 @@ type SprayServer struct {
 	addrs    addrCache // Recv goroutine only
 	one      [1]rxItem // Recv goroutine only
 	locals   localAddrs
+
+	down   *net.UDPConn // owns the downlink source port (dLo) and sends bursts from it; nil = hand-made packets only
+	downMu sync.Mutex
+	gso    gsoTx
 }
 
 // localAddrs remembers which address of ours each client talks to: the checksum of a reply covers it.
@@ -341,7 +442,18 @@ func NewSprayServer(spec string) (*SprayServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &SprayServer{raw: raw, dLo: uint16(lo), dHi: uint16(hi)}, nil
+	s := &SprayServer{raw: raw, dLo: uint16(lo), dHi: uint16(hi)}
+	if gsoWanted && !batchDisabled() {
+		if c, err := net.ListenUDP("udp4", &net.UDPAddr{Port: lo}); err == nil { // taken by another program: raw packets
+			c.SetWriteBuffer(8 << 20)
+			if attachFilter(c, []bpf.Instruction{bpf.RetConstant{Val: 0}}) != nil { // the raw socket receives
+				c.Close()
+			} else {
+				s.down = c
+			}
+		}
+	}
+	return s, nil
 }
 
 func (s *SprayServer) Profile() Profile { return sprayProfile }
@@ -378,14 +490,42 @@ func (s *SprayServer) SendBatchTo(ps [][]byte, _ []int, dst net.Addr) error {
 	}
 	peer := ua.IP.To4()
 	local := s.locals.get(peer)
+	var first error
+	for s.down != nil && len(ps) > 1 && s.gso.on() && !local.Equal(peer) { // see SprayClient.noBurst
+		n, _ := gsoRun(ps)
+		if n < 2 {
+			break
+		}
+		s.downMu.Lock()
+		sent, err := s.gso.write(s.down, ps[:n], netip.AddrPortFrom(netip.AddrFrom4([4]byte(peer)), uint16(ua.Port)), local)
+		s.downMu.Unlock()
+		if !sent {
+			break
+		}
+		if err != nil && first == nil {
+			first = err
+		}
+		ps = ps[n:]
+	}
+	if len(ps) == 0 {
+		return first
+	}
 	fs := getFrames(len(ps))
 	for i, p := range ps {
 		fs.set(i, sprayPacket(fs.buf(i), local, peer, s.dLo, uint16(ua.Port), p))
 	}
 	err := s.raw.tx.write(fs.ps, dst)
 	fs.put()
-	return err
+	if first == nil {
+		first = err
+	}
+	return first
 }
 
 func (s *SprayServer) CopiesOnSend() bool { return true }
-func (s *SprayServer) Close() error       { return s.raw.c.Close() }
+func (s *SprayServer) Close() error {
+	if s.down != nil {
+		s.down.Close()
+	}
+	return s.raw.c.Close()
+}

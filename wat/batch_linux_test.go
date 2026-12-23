@@ -7,17 +7,15 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
+	"slices"
 	"testing"
 	"time"
 )
 
 // TestUDPGSORoundTrip: a GSO batch (runs of equal sizes, a shorter tail, a lone odd size) arrives as the same
-// datagrams, in order, through a GRO receiver (3.0.0, WAT_GSO=1).
+// datagrams, in order, through a GRO receiver.
 func TestUDPGSORoundTrip(t *testing.T) {
-	t.Setenv("WAT_BATCH", "1")
-	old := gsoWanted
-	gsoWanted = true
-	defer func() { gsoWanted = old }()
 	rc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +32,7 @@ func TestUDPGSORoundTrip(t *testing.T) {
 		ps = append(ps, bytes.Repeat([]byte{byte(i + 1)}, n))
 	}
 	if err := tx.send(ps, nil); err != nil {
-		t.Fatalf("send: %v (gso still on: %v)", err, tx.gso.Load())
+		t.Fatalf("send: %v (gso still on: %v)", err, tx.gso.on())
 	}
 	rc.SetReadDeadline(time.Now().Add(3 * time.Second))
 	for i, want := range ps {
@@ -46,7 +44,68 @@ func TestUDPGSORoundTrip(t *testing.T) {
 			t.Fatalf("datagram %d: %d bytes of %d, want %d bytes of %d", i, len(got), got[0], len(want), want[0])
 		}
 	}
-	t.Logf("gso on after the batch: %v, gro: %v", tx.gso.Load(), rx.rx.gro)
+	if !tx.gso.on() || !rx.rx.gro {
+		t.Errorf("gso on after the batch: %v, gro: %v (kernel 5.0+ has both)", tx.gso.on(), rx.rx.gro)
+	}
+}
+
+func TestGSORun(t *testing.T) {
+	for _, c := range []struct {
+		sizes    []int
+		n, total int
+	}{
+		{[]int{1400}, 1, 1400},
+		{[]int{1400, 1400, 900, 1400}, 3, 3700},
+		{[]int{900, 1400}, 1, 900},
+		{[]int{1400, 100, 100}, 2, 1500},
+		{slices.Repeat([]int{1400}, 80), 46, 64400}, // 65000 bytes
+		{slices.Repeat([]int{100}, 80), 64, 6400},   // 64 segments
+	} {
+		var ps [][]byte
+		for _, k := range c.sizes {
+			ps = append(ps, make([]byte, k))
+		}
+		if n, total := gsoRun(ps); n != c.n || total != c.total {
+			t.Errorf("%v: run of %d, %d bytes, want %d, %d", c.sizes, n, total, c.n, c.total)
+		}
+	}
+}
+
+// A path whose MTU is below the segment refuses UDP_SEGMENT (EMSGSIZE or EINVAL by kernel). The burst must still leave,
+// fragmented like any datagram, and not be reported as sent.
+func TestGSOFallsBackOnSmallMTU(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	ip := func(a ...string) error { return exec.Command("ip", a...).Run() }
+	if ip("route", "add", "local", "127.77.0.1/32", "dev", "lo", "table", "local", "mtu", "1300") != nil {
+		t.Skip("cannot set a route MTU here")
+	}
+	defer ip("route", "del", "local", "127.77.0.1/32", "dev", "lo", "table", "local")
+	rc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 77, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	sc, err := net.ListenUDP("udp4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	tx, rx := newUDPBatch(sc), newUDPBatch(rc)
+	ps := [][]byte{bytes.Repeat([]byte{1}, 1400), bytes.Repeat([]byte{2}, 1400), bytes.Repeat([]byte{3}, 1400)}
+	if err := tx.send(ps, rc.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	if tx.gso.on() {
+		t.Error("the kernel took a segment larger than the path MTU: this test proves nothing here")
+	}
+	rc.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for i := range ps {
+		if got, _, err := rx.recv(); err != nil || !bytes.Equal(got, ps[i]) {
+			t.Fatalf("datagram %d: %d bytes, %v", i, len(got), err)
+		}
+	}
 }
 
 // An oversized datagram used to surface as an error, which put the receive loop to sleep: junk anybody can send.
@@ -71,6 +130,9 @@ func TestBatchSkipsOversizedDatagram(t *testing.T) {
 		rc.SetReadDeadline(time.Now().Add(3 * time.Second))
 		for _, want := range []string{"a", "b"} {
 			got, src, err := rx.recv()
+			for err == nil && len(got) == 3000 { // 64 KB buffers (UDP_GRO): it gets as far as the session, which refuses it
+				got, src, err = rx.recv()
+			}
 			if err != nil || string(got) != want {
 				t.Fatalf("%s: got %q err %v, want %q", network, got, err, want)
 			}

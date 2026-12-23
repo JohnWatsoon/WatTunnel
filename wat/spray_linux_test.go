@@ -7,10 +7,15 @@ package wat
 
 import (
 	"encoding/binary"
+	"fmt"
 	"net"
 	"os"
+	"os/exec"
+	"runtime"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // A built packet's checksum must verify: the ones-complement sum over pseudo-header (proto 17) + packet
@@ -194,4 +199,122 @@ func TestSprayLoopback(t *testing.T) {
 	if tuples < 10 {
 		t.Fatalf("client used only %d tuples", tuples)
 	}
+}
+
+// testNetns gives a second network namespace joined to this one by a veth pair (10.78.0.1 here, 10.78.0.2 there) that splits
+// UDP bursts like a real card, and a function that runs f inside it. A socket stays in the namespace it was made in.
+func testNetns(t *testing.T) (run func(f func())) {
+	if os.Geteuid() != 0 {
+		t.Skip("network namespaces need root")
+	}
+	jobs, tid := make(chan func()), make(chan int)
+	go func() {
+		runtime.LockOSThread() // never unlocked: the thread, and with it the namespace, ends with this goroutine
+		if err := unix.Unshare(unix.CLONE_NEWNET); err != nil {
+			t.Log(err)
+			close(tid)
+			return
+		}
+		tid <- unix.Gettid()
+		for f := range jobs {
+			f()
+		}
+	}()
+	id, ok := <-tid
+	if !ok {
+		t.Skip("cannot make a network namespace here")
+	}
+	run = func(f func()) {
+		done := make(chan struct{})
+		jobs <- func() { defer close(done); f() }
+		<-done
+	}
+	sh := func(c string) {
+		if out, err := exec.Command("sh", "-c", c).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v %s", c, err, out)
+		}
+	}
+	t.Cleanup(func() { exec.Command("ip", "link", "del", "wtA").Run(); close(jobs) })
+	sh(fmt.Sprintf("ip link add wtA gso_max_segs 1 type veth peer name wtB netns %d && ip addr add 10.78.0.1/24 dev wtA && ip link set wtA up", id))
+	run(func() {
+		sh("ip link set wtB gso_max_segs 1; ip addr add 10.78.0.2/24 dev wtB && ip link set wtB up && ip link set lo up")
+	})
+	return run
+}
+
+// Bursts both ways: every datagram arrives whole and once, and no tuple carries more than 1.5 x hop packets.
+func TestSprayBurst(t *testing.T) {
+	run := testNetns(t)
+	const hop, bursts, per = 16, 30, 50
+	var srv *SprayServer
+	var err error
+	run(func() { srv, err = NewSprayServer("43500-43599") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	cli, err := NewSprayClient("10.78.0.2:43500-43599", "", hop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	mk := func(b int) (ps [][]byte) {
+		for i := 0; i < per; i++ {
+			p := make([]byte, sprayMTU)
+			if i%11 == 10 {
+				p = p[:200]
+			}
+			binary.BigEndian.PutUint16(p, uint16(b*per+i))
+			ps = append(ps, p)
+		}
+		return ps
+	}
+	check := func(got map[uint16]bool, p []byte) {
+		id := binary.BigEndian.Uint16(p)
+		want := sprayMTU
+		if int(id)%per%11 == 10 {
+			want = 200
+		}
+		if len(p) != want || got[id] {
+			t.Fatalf("datagram %d: %d bytes, want %d (seen before: %v)", id, len(p), want, got[id])
+		}
+		got[id] = true
+	}
+	up, down := map[uint16]bool{}, map[uint16]bool{}
+	tuples, cur, last := 0, 0, "" // the server sees only the source port, so a tuple is a run of packets from one port
+	for b := 0; b < bursts; b++ {
+		if err := cli.SendBatch(mk(b), nil); err != nil {
+			t.Fatal(err)
+		}
+		var src net.Addr
+		srv.raw.c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		for i := 0; i < per; i++ {
+			var p []byte
+			if p, _, src, err = srv.Recv(); err != nil {
+				t.Fatalf("burst %d: %d of %d datagrams up: %v", b, i, per, err)
+			}
+			check(up, p)
+			if a := src.String(); a != last {
+				tuples, cur, last = tuples+1, 0, a
+			}
+			if cur++; cur > hop+hop/2 {
+				t.Fatalf("tuple %s carried %d packets, cap %d", last, cur, hop+hop/2)
+			}
+		}
+		if err := srv.SendBatchTo(mk(b), nil, src); err != nil {
+			t.Fatal(err)
+		}
+		cli.raw.c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		for i := 0; i < per; i++ {
+			p, _, _, err := cli.Recv()
+			if err != nil {
+				t.Fatalf("burst %d: %d of %d datagrams down: %v", b, i, per, err)
+			}
+			check(down, p)
+		}
+	}
+	if !cli.gso.on() || !srv.gso.on() || srv.down == nil || cli.gso.buf == nil || srv.gso.buf == nil {
+		t.Errorf("no bursts were used: client %v, server %v", cli.gso.on(), srv.gso.on())
+	}
+	t.Logf("%d datagrams each way over %d tuples", bursts*per, tuples)
 }

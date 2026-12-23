@@ -3714,8 +3714,15 @@ Measured 2026-10-10 on the real entry server <-> The exit server path (only ICMP
 - **Batching is on by default on Linux** (sendmmsg / recvmmsg) for icmp, udp, the raw carriers and the shaped
   ones (4.7.1; before, only for icmp): one icmp flow went from 15 to 25 MB/s and CPU per MB from 0.043 to 0.026 on
   the real path. `WAT_BATCH=0` forces it off. Since 3.0.0 the `batch: on|off` key does the same from the config, and reverse
-  udp batches its sends too. `WAT_GSO=1` (udp, Linux, opt-in) sends runs of equal-size datagrams as one UDP GSO
-  write and turns GRO on for receive; a kernel or NIC that refuses it falls back to sendmmsg on that socket.
+  udp batches its sends too.
+- **Burst sending is on by default on Linux since 4.7.2** for `udp`, `udp-hop` and `spray` (`udp` had it since 3.0.0 as
+  an opt-in). A run of equal-size datagrams leaves as one UDP GSO write and arrives through GRO; the packets on the
+  wire are the same, so the other end can be older. `udp-hop` and `spray` send each port's share as one write and never put
+  more packets on a port than before. A kernel, card or path MTU that refuses a burst switches that socket back to single
+  datagrams, logged once. Bench 2026-12-23 (two kernels, 40 ms, 60 MB/s), CPU per GB on the sending side: `udp` -33 % up
+  and -43 % down, `udp-hop: 12` -26 % up, `spray` -47 % up and -45 % down. At 4 MB/s `udp-hop` saves nothing on
+  upload, because a burst is one or two packets there. `spray` keeps hand-made packets with `src-ip` and between two
+  programs on one machine. `WAT_GSO=0` turns bursts off for a comparison.
 - **`icmp-type`** picks the ICMP message type the tunnel hides in: `echo` (8 request / 0 reply, the default),
   `timestamp` (13/14), `info` (15/16) or `mask` (17/18). The client sends the request type, the server answers with
   the matching reply. The kernel BPF filter accepts only that pair (and the tunnel's identifier range), so other
@@ -4316,7 +4323,7 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
   are refused with `-reverse`; the marker wait follows the RTT and the marker is resent once (see Fake-SNI). (9) Pool
   carriers: byte-bounded queues, an express lane for interactive packets, bulk detection that decays, no lost
   datagrams while the first connection dials, and pool slots after the first dial with a 50-250 ms stagger. (10) New
-  keys `batch` and `keep-slow`; `WAT_GSO=1` for udp; `WAT_GRPC_MSG` sets the grpc message size (default 32 KB).
+  keys `batch` and `keep-slow`; `WAT_GSO=1` for udp (on by default since 4.7.2); `WAT_GRPC_MSG` sets the grpc message size (default 32 KB).
   (11) Manager: `rst-fast` preset, `rst` as the fake-mode default, `synrst` selectable. Kernel echo copies are
   now also rate-limited on **the exit server** for normal ICMP tunnels (before, only on the entry server in reverse): the exit server then answers
   at most 10 ordinary pings per second per sender (see Reverse ICMP).
