@@ -756,7 +756,7 @@ func bondingMenu(n string) {
 			nc := ReplyV
 			switch {
 			case !CarrierOK(nc):
-				Err("Unknown carrier '" + nc + "' (use icmp, udp, tcp, tls, ws, wss, h2, h2c, grpc, gre, ipip or an F19 shape).")
+				Err("Unknown carrier '" + nc + "' (use icmp, udp, tcp, tls, ws, wss, h2, h2c, grpc, gre or ipip).")
 			case !CanBond(nc):
 				Err(nc + " works as a single carrier only (the engine refuses it in a '+'-bond).")
 			case strings.Contains("+"+cr+"+", "+"+nc+"+"):

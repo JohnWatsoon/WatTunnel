@@ -66,7 +66,7 @@ func TunnelOptions(n string) []Option {
 	g := "Performance"
 	add(true, Option{Key: "max-mbps", Label: "Speed limit", Group: g, Help: "A ceiling per direction and session (synced to the exit server when paired; applies live within ~3 s on 4.6.3+).",
 		Choices: optNums("MB/s", "no limit", "5", "10", "25", "50", "100"), Custom: &OptRange{Min: 0.1, Max: 9999, Float: true, Unit: "MB/s"}})
-	single := strings.Contains(" udp tcp tls ws wss h2 h2c grpc ", " "+cr+" ")
+	single := strings.Contains(" udp tcp tls ws wss h2 h2c grpc gre-tcp ipip-tcp ", " "+cr+" ")
 	add(r == "Iran" && !rev && single, Option{Key: "sessions", Label: "Sessions", Group: g,
 		Help:    "Parallel encrypted sessions. More can pass a route that slows each flow; one is enough on a clean path.",
 		Choices: optNums("", "auto", "1", "2", "4", "8"), Custom: &OptRange{Min: 1, Max: engMaxSessions}})

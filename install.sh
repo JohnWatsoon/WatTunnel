@@ -696,6 +696,9 @@ RuntimeDirectory=wattun
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 ReadWritePaths=/etc/wattun /run/wattun
+# iptables before 1.8 (Debian 10, Ubuntu 20.04) locks this file and does nothing when it cannot (ptcp, gre-tcp, ipip-tcp)
+ExecStartPre=+-/usr/bin/touch /run/xtables.lock
+ReadWritePaths=-/run/xtables.lock
 
 [Install]
 WantedBy=multi-user.target
@@ -738,12 +741,15 @@ RuntimeDirectory=wattun
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 ReadWritePaths=/etc/wattun /run/wattun
+# iptables before 1.8 (Debian 10, Ubuntu 20.04) locks this file and does nothing when it cannot (ptcp, gre-tcp, ipip-tcp)
+ExecStartPre=+-/usr/bin/touch /run/xtables.lock
+ReadWritePaths=-/run/xtables.lock
 
 [Install]
 WantedBy=multi-user.target
 EOF
   sed -i "s|^ExecStart=.*|ExecStart=$BIN -daemon -conf-dir $CONF -run-dir $RUN -sock $RUN/daemon.sock|" "$TMP/daemon_unit"
-  sed -i "s|^ReadWritePaths=.*|ReadWritePaths=$CONF $RUN|" "$TMP/daemon_unit"
+  sed -i "s|^ReadWritePaths=/.*|ReadWritePaths=$CONF $RUN|" "$TMP/daemon_unit"
   if ! cmp -s "$TMP/daemon_unit" "$DAEMON_UNIT" 2>/dev/null; then
     install -m 644 "$TMP/daemon_unit" "$DAEMON_UNIT" || { ERRMSG="cannot write $DAEMON_UNIT"; return 1; }
   fi

@@ -98,7 +98,7 @@ jobs:
       # is the only end-to-end test of the raw shaped carriers (H9 in the 2026-11-04 audit). TestLatchDrill is
       # the Scepter latch drill (3.5.0, plan A.5: kill all units -> latch up -> authenticated cockpit contact ->
       # latch down); it needs no raw socket, it just lives in this job so the drill always runs in CI.
-      - run: sudo -E env "PATH=$PATH" go test -count=1 -timeout 15m -run 'TestICMP|TestRawIP|TestRawIPShapedLoopback|TestPTCP|TestSpray|TestLatchDrill' ./wat/
+      - run: sudo -E env "PATH=$PATH" go test -count=1 -timeout 15m -run 'TestICMP|TestRawIP|TestRawIPShapedLoopback|TestPTCP|TestSpray|TestKernTun|TestLatchDrill' ./wat/
   race:
     runs-on: ubuntu-latest
     timeout-minutes: 20

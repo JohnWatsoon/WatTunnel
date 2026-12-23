@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -870,15 +871,12 @@ func (srv *Server) sourceAllowed(src net.Addr) bool {
 		return true
 	}
 	ip, ok := sourceIP(src)
-	if !ok {
-		return false
-	}
-	for _, p := range srv.allow {
-		if p.Contains(ip) {
-			return true
-		}
-	}
-	return false
+	return ok && addrAllowed(srv.allow, ip)
+}
+
+// addrAllowed: an empty list allows every address.
+func addrAllowed(list []netip.Prefix, ip netip.Addr) bool {
+	return len(list) == 0 || slices.ContainsFunc(list, func(p netip.Prefix) bool { return p.Contains(ip) })
 }
 
 // noteDenied logs a rejected source at most once per denyEvery (run goroutine). Drops between two lines are counted

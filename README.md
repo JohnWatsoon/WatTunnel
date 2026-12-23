@@ -83,7 +83,7 @@ Save a mirror/proxy once in `wattun` → `s` → `p` so future `wattun update` r
 
 ## Key Features
 
-- **25+ transports & shapes:** `icmp`, `udp` (`udp-hop` / `udp-dns`), `tcp`, `tls`, `ws`, `wss`, `h2`, `h2c`, `grpc`, `gre`, `ipip`, Cloudflare CDN with ECH, `ptcp`, `spray`, 13 shaped carriers (`l2tpv3`, `vxlan`, `ntp-direct`, …), and **reverse mode** for all of them.
+- **25+ transports & shapes:** `icmp`, `udp` (`udp-hop` / `udp-dns`), `tcp`, `tls`, `ws`, `wss`, `h2`, `h2c`, `grpc`, `gre`, `ipip`, `gre-tcp`, `ipip-tcp`, Cloudflare CDN with ECH, `ptcp`, `spray`, 13 shaped carriers (`l2tpv3`, `vxlan`, `ntp-direct`, …), and **reverse mode** for all of them.
 - **Direct + Reverse bonding without drops:** combine direct and reverse legs in a single session (`balanced`, `adaptive`, `active-backup`, `replicate`, or split `:up`/`:down`). Switching legs drops zero active connections.
 - **Built-in anti-censorship:** fake-SNI desync, `tcp-mimic`, `udp-hop`, DNS-shaped UDP, uTLS fingerprints, ECH, zero fixed header bytes, nginx 404 / decoy responses, and delay-based pacing (packet loss does not tank throughput).
 - **Web panel & SSH-free exit control:** manage multiple exit servers through the encrypted tunnel itself (Scepter) — live throughput & speed-test charts, 24 h outage watchdog, per-port stats/quotas, remote carrier tests, encrypted backups, one-click updates with auto-rollback, and 2FA.

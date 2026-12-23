@@ -88,7 +88,8 @@ Usage: $SELF [command]
 Unattended mode (no tty, nothing is asked; --yes turns it on, and so does any --flag when stdin is not a tty;
 or NONINTERACTIVE=1). Plain output, errors on stderr, exit code 0 = done, 1 = failed:
   kharej --carrier C --name NAME [--listen PORT] [--path /wat] [--addr HOST] [--udp-dns]
-         C = wss|grpc|tcp|tls|ws|h2|h2c|udp|icmp|auto, or one F19 shaped carrier (single carrier only, no + bond):
+         C = wss|grpc|tcp|tls|ws|h2|h2c|udp|icmp|gre|ipip|auto, gre-tcp|ipip-tcp (tcp inside a GRE or IPIP tunnel that
+         Linux builds: bare-IP peer, no listen port, one entry server, 4.7.2 on both ends, single carrier only), or one F19 shaped carrier (single carrier only, no + bond):
          sit|6to4|xfrm-ipsec|etherip|l2tpv3 (raw tier: bare-IP peer, Linux + root, no listen port, no reverse) and
          fou-gre|gue-ipip|vxlan|geneve|dnscrypt-udp|ntp-direct|openvpn-dco|srtp-direct (UDP tier: conventional port
          5555/6080/4789/6081/443/123/1194/5004 unless --listen gives one). F19 shapes are wattun-internal: both ends
@@ -108,11 +109,11 @@ or NONINTERACTIVE=1). Plain output, errors on stderr, exit code 0 = done, 1 = fa
          are skipped with a hint and never written into the config.
          --test picks the preset (default normal): normal = direct+CDN+reverse; fast = rst/synrst against
          mci.ir/irancell.ir/cloudflare.com on every direct pool carrier (best row applied); anti = the full
-         fake-SNI/fp grid; reverse = only the plan's r= carriers; extended = the 13 shaped carriers, ptcp and spray;
+         fake-SNI/fp grid; reverse = only the plan's r= carriers; extended = the 13 shaped carriers, ptcp, spray, gre-tcp and ipip-tcp;
          quick = tcp, tls, wss, udp and reverse tcp, tls; direct; cdn; web = tls, wss, h2, grpc both ways;
          nontcp = icmp, udp and raw carriers; all = normal + extended.
          --carriers tests only the rows you name, carrier/kind with d direct, c Cloudflare, r reverse: tcp/d,tls/r,udp/d/hop.
-         --sessions N writes "sessions: N", 1-16 (only with wattun 2.3.0 or newer and one udp/tcp/tls/ws/wss/h2/h2c/grpc
+         --sessions N writes "sessions: N", 1-16 (only with wattun 2.3.0 or newer and one udp/tcp/tls/ws/wss/h2/h2c/grpc/gre-tcp/ipip-tcp
          carrier: the engine refuses it on icmp/gre/ipip, the F19 shapes, bonds and reverse; otherwise it is ignored with a warning)
          --preset rst-fast|mci|irancell|blackout|conservative applies an operator-tailored anti-censorship preset
           --fake-sni NAME [--fake-mode MODE] [--fake-ttl 0-255] enables the fake-SNI desync on a

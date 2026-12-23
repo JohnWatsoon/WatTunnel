@@ -678,8 +678,9 @@ func isShapedUDP(c string) bool { return shapedUDP[c] }
 // IsShapedCarrier mirrors is_shaped_carrier.
 func IsShapedCarrier(c string) bool { return isShapedRaw(c) || isShapedUDP(c) }
 
-// noBondHop: the hopping raw-socket carriers (engine main.go hopCarrier). Single carrier only, like the shapes.
-var noBondHop = map[string]bool{"ptcp": true, "spray": true}
+// noBondHop: the hopping raw-socket carriers (engine main.go hopCarrier) and the tcp pool inside a Linux tunnel device
+// (kernTunCarrier). Single carrier only, like the shapes.
+var noBondHop = map[string]bool{"ptcp": true, "spray": true, "gre-tcp": true, "ipip-tcp": true}
 
 // CanBond reports whether carrier c may be a leg of a '+'-bond. It is the one rule every bond pick uses and
 // mirrors the engine's refusal (main.go shapedBondCarrier); TestBondRuleMatchesEngine keeps the two equal. Before
@@ -731,7 +732,7 @@ func CarrierOK(c string) bool {
 		c = c[:strings.LastIndex(c, ":")]
 	}
 	switch c {
-	case "icmp", "udp", "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre", "ipip", "ptcp", "spray",
+	case "icmp", "udp", "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre", "ipip", "gre-tcp", "ipip-tcp", "ptcp", "spray",
 		"tcp-rev", "tls-rev", "ws-rev", "wss-rev", "h2-rev", "h2c-rev", "grpc-rev": // -rev: one reverse leg in a bond (4.1.2)
 		return true
 	}
@@ -773,7 +774,7 @@ func VCarrierList(v string) bool {
 	for _, c := range strings.Split(v, "+") {
 		base := CarrierLegBase(c)
 		if !CarrierOK(base) {
-			Err(fmt.Sprintf("Unknown carrier '%s' (use icmp, udp, tcp, tls, ws, wss, h2, h2c, grpc, gre, ipip, ptcp, spray, sit, 6to4, xfrm-ipsec, etherip, l2tpv3, fou-gre, gue-ipip, vxlan, geneve, dnscrypt-udp, ntp-direct, openvpn-dco, srtp-direct; join several with + to bond; a bond leg may end in :up or :down, 3.3.9 on both ends).", c))
+			Err(fmt.Sprintf("Unknown carrier '%s' (use icmp, udp, tcp, tls, ws, wss, h2, h2c, grpc, gre, ipip, gre-tcp, ipip-tcp, ptcp, spray, sit, 6to4, xfrm-ipsec, etherip, l2tpv3, fou-gre, gue-ipip, vxlan, geneve, dnscrypt-udp, ntp-direct, openvpn-dco, srtp-direct; join several with + to bond; a bond leg may end in :up or :down, 3.3.9 on both ends).", c))
 			return false
 		}
 		switch CarrierLegDir(c) {
@@ -831,14 +832,14 @@ func cfgFileExists(name string) bool {
 	return fileExists(filepath.Join(P.Conf, name+".yml"))
 }
 
-// IsRawCarrier: icmp/gre/ipip and the raw shaped tier.
+// IsRawCarrier: the carriers with a bare IPv4 peer and no port: icmp/gre/ipip, gre-tcp/ipip-tcp and the raw shaped tier.
 func IsRawCarrier(c string) bool {
-	switch c {
-	case "icmp", "gre", "ipip":
-		return true
-	}
-	return shapedRaw[c]
+	return c == "icmp" || c == "gre" || c == "ipip" || isKernTun(c) || shapedRaw[c]
 }
+
+// isKernTun (4.7.2): the tcp pool inside a GRE or IPIP device that Linux builds (engine main.go kernTunCarrier). It takes
+// sessions and conns like tcp.
+func isKernTun(c string) bool { return c == "gre-tcp" || c == "ipip-tcp" }
 
 // confDir is the config directory accessor the screens use (P.Conf).
 func confDir() string { return P.Conf }

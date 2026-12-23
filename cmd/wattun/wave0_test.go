@@ -51,6 +51,7 @@ func TestShapedBondCarrier(t *testing.T) {
 		{[]string{"ptcp"}, ""},
 		{[]string{"udp", "spray"}, "spray"},
 		{[]string{"ptcp", "tcp"}, "ptcp"},
+		{[]string{"tcp", "gre-tcp"}, "gre-tcp"},
 	} {
 		if got := shapedBondCarrier(c.names); got != c.want {
 			t.Errorf("shapedBondCarrier(%v) = %q, want %q", c.names, got, c.want)

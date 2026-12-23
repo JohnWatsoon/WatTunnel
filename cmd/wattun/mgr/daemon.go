@@ -49,6 +49,8 @@ RuntimeDirectory=%s
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 ReadWritePaths=%s %s
+ExecStartPre=+-/usr/bin/touch /run/xtables.lock
+ReadWritePaths=-/run/xtables.lock
 
 [Install]
 WantedBy=multi-user.target

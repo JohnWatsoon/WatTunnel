@@ -106,9 +106,9 @@ func isShapedCarrierName(c string) bool {
 }
 
 // isExtCarrier: a plan entry Kharej runs as a hidden single-carrier helper (NAME-e-<c>), never a bond leg:
-// the 13 shapes, and ptcp/spray (4.0.2), which the engine refuses to bond.
+// the 13 shapes, ptcp/spray (4.0.2) and gre-tcp/ipip-tcp (4.7.2), which the engine refuses to bond.
 func isExtCarrier(c string) bool {
-	return isShapedRaw(c) || isShapedUDP(c) || c == "ptcp" || c == "spray"
+	return IsShapedCarrier(c) || noBondHop[c]
 }
 
 func binVerOK(min string) bool { return verGE(engineVer(), min) }
@@ -122,6 +122,8 @@ func carrierMinVer(c string) string {
 		return "4.1.2"
 	case strings.HasSuffix(c, ":up") || strings.HasSuffix(c, ":down"):
 		return "3.3.9"
+	case isKernTun(c):
+		return "4.7.2"
 	case c == "ptcp" || c == "spray":
 		return "3.4.3"
 	case c == "gre" || c == "ipip":
@@ -536,6 +538,11 @@ func autoExtPlanEntries(excl []string) (entries, note string) {
 			out = append(out, fmt.Sprintf("spray:%d", q))
 		} else {
 			note += "  spray: no free range of 1000 UDP ports, skipped.\n"
+		}
+	}
+	for _, c := range []string{"gre-tcp", "ipip-tcp"} {
+		if carrierOkHere(c) {
+			out = append(out, c)
 		}
 	}
 	return strings.Join(out, ","), note
@@ -2003,7 +2010,7 @@ func autoVariants(tok Token) {
 				continue
 			}
 			if isExtCarrier(name) {
-				continue // shaped carriers, ptcp and spray belong to the Extended preset (4.5.7)
+				continue // the single-only carriers belong to the Extended preset (4.5.7)
 			}
 			if p != "" {
 				avAdd(name, name, "d", JoinHP(atAddr, p), "", "", "", "", "", "", "", "")
@@ -2311,7 +2318,7 @@ func atRows(rank []int, spec string) ([]int, error) {
 	}
 	for c := range cars { // B4: a shaped row cannot be joined
 		if isExtCarrier(c) {
-			return nil, fmt.Errorf("Cannot join: shaped, ptcp and spray carriers are single-carrier only.")
+			return nil, fmt.Errorf("Cannot join: shaped, ptcp, spray, gre-tcp and ipip-tcp carriers are single-carrier only.")
 		}
 	}
 	return sel, nil
@@ -2339,7 +2346,7 @@ func atTuneKnobs(kind, carrier string) string {
 		return autoTuneBondPool
 	case "reverse":
 		return autoTuneReverse
-	case "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc":
+	case "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre-tcp", "ipip-tcp":
 		return autoTunePool
 	}
 	return ""

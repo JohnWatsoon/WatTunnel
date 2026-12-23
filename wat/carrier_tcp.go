@@ -1129,6 +1129,9 @@ type TCPPoolClient struct {
 	failing    bool          // a failure was logged and no connection came up since
 	deaths     atomic.Uint64 // this pool's own connection deaths (ConnDeaths)
 
+	outerIP string // gre-tcp / ipip-tcp: the server's address outside the device, shown instead of the inner one
+	onClose func() // runs at the end of Close
+
 	obf    atomic.Pointer[obfsCfg] // SetObfs: hello v2 parameters (nil: the plain 8-byte pool id)
 	v2     atomic.Bool             // the next connections open with hello v2 (flipped by mimicWatch against an older listener)
 	lastRx atomic.Int64            // unix ns of the last packet received (mimicWatch)
@@ -1492,6 +1495,9 @@ func (c *TCPPoolClient) slotLoop(i int) {
 		} else if conn.RemoteAddr() != nil {
 			rip = addrIP(conn.RemoteAddr())
 		}
+		if c.outerIP != "" {
+			rip = c.outerIP
+		}
 		if rip != "" {
 			if prev, _ := c.remIP.Load().(string); prev != rip {
 				c.remIP.Store(rip)
@@ -1780,7 +1786,7 @@ func (c *TCPPoolClient) Clone(slotOffset int) (*TCPPoolClient, error) {
 	return newSlotPoolClientInit(func(ctx context.Context, slot int) (net.Conn, error) {
 		return c.dial(ctx, slot+slotOffset)
 	}, len(c.slots), func(n *TCPPoolClient) {
-		n.ps, n.tlsFn, n.noDirect = c.ps, c.tlsFn, c.noDirect
+		n.ps, n.tlsFn, n.noDirect, n.outerIP = c.ps, c.tlsFn, c.noDirect, c.outerIP
 		n.hook.Store(c.hook.Load()) // the fake-SNI wrapper rides along, like every other dial-path setting
 		if o := c.obf.Load(); o != nil {
 			n.setObfs(o) // -tcp-mimic: the clone's connections must look like TLS too
@@ -1889,6 +1895,9 @@ func (c *TCPPoolClient) Close() error {
 			}
 		}
 		c.wg.Wait()
+		if c.onClose != nil {
+			c.onClose()
+		}
 		for {
 			select {
 			case r := <-c.rx:
@@ -1924,6 +1933,8 @@ type TCPPoolServer struct {
 	lnClosed  atomic.Bool            // StopListen (3.5.0): listener closed on purpose; acceptLoop exits, conns live
 	obfKey    atomic.Pointer[[]byte] // SetObfs: PSK that lets the listener recognise hello v2 (nil: only the plain pool id)
 	noDirect  bool                   // HTTP carrier: keep 4 KB MTU unless wrapped in ReverseListenIO (3.3.8)
+	outerIP   atomic.Pointer[string] // gre-tcp / ipip-tcp: the client's address outside the device, shown instead of the inner one
+	onClose   func()                 // runs at the end of Close
 
 	// Reverse merge mode: source IPs whose connections delivered a packet the session authenticated. SendTo only
 	// writes to those, so an unauthenticated dialer can neither receive the tunnel's packets nor hold it hostage.
@@ -2175,6 +2186,9 @@ func (s *TCPPoolServer) handle(c net.Conn) {
 	if !s.add(key, pc) {
 		pc.fail()
 		return
+	}
+	if o := s.outerIP.Load(); o != nil {
+		ip = *o
 	}
 	var src net.Addr = poolAddr{key: key, ip: ip}
 	pc.serve(&s.wg, func(p []byte, slab *rxSlab) bool {
@@ -2457,6 +2471,9 @@ func (s *TCPPoolServer) Close() error {
 		}
 		s.mu.Unlock()
 		s.wg.Wait()
+		if s.onClose != nil {
+			s.onClose()
+		}
 		for {
 			select {
 			case r := <-s.rx:

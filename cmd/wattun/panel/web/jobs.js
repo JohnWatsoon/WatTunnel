@@ -56,7 +56,7 @@ export function speedView(b,j,o={}){const g=dial(),num=h('b.n'),unit=h('span.u',
     if(!run&&p.down){const x=us?Math.round((p.down[0]/us-1)*100):null;foot.textContent=x==null?'':Math.abs(x)<6?'About what '+nm()+' usually does.':Math.abs(x)+' % '+(x>0?'faster':'slower')+' than '+nm()+' usually is ('+us.toFixed(1)+' MB/s).'}}}
 /* ================= the carrier test: a live board, sorted by speed, with the answer on top ================= */
 /* carriers that never join a bond; bondrule_test.go holds this list to the engine's */
-export const SOLO=new Set(['ptcp','spray','sit','6to4','xfrm-ipsec','etherip','l2tpv3','fou-gre','gue-ipip','vxlan','geneve','dnscrypt-udp','ntp-direct','openvpn-dco','srtp-direct']),REVCAP=new Set(['tcp','tls','ws','wss','h2','h2c','grpc']);
+export const SOLO=new Set(['ptcp','spray','gre-tcp','ipip-tcp','sit','6to4','xfrm-ipsec','etherip','l2tpv3','fou-gre','gue-ipip','vxlan','geneve','dnscrypt-udp','ntp-direct','openvpn-dco','srtp-direct']),REVCAP=new Set(['tcp','tls','ws','wss','h2','h2c','grpc']);
 const rowKind=l=>/ reverse$/.test(l)?'reverse':/via CDN| · chrome\+ech/.test(l)?'CDN':'direct';
 const joinable=l=>rowKind(l)!=='direct'?!SOLO.has(l.split(' ')[0]):(/^[a-z0-9]+$/.test(l)&&!SOLO.has(l))||l==='udp hop';
 const side=l=>rowKind(l)==='reverse'?'r':'d';

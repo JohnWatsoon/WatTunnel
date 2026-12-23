@@ -221,21 +221,23 @@ const (
 // fwRules installs and removes iptables rules idempotently. Each rule is [args...] under -I/-D.
 type fwRules struct {
 	bin   string
+	tag   string // the rules' comment
 	rules [][]string
 }
 
-func (f *fwRules) add(rule ...string) {
+func (f *fwRules) add(rule ...string) bool {
 	// every rule carries the comment tag (P4, 2026-11-21): doctor/orphan hunting by tag; -m comment is
 	// standard on every distro's iptables. -w waits for the xtables lock so a boot-time insert cannot race
 	// another iptables user (systemd, ufw); the -D carries the identical spec or it would not match.
-	rule = append(rule, "-m", "comment", "--comment", "wattun-ptcp")
+	rule = append(rule, "-m", "comment", "--comment", f.tag)
 	_ = exec.Command(f.bin, append([]string{"-w", "-D"}, rule...)...).Run() // stale copy from a crashed run
 	if out, err := exec.Command(f.bin, append([]string{"-w", "-I"}, rule...)...).CombinedOutput(); err != nil {
-		log.Printf("ptcp: %s -I %s: %v %s (RSTs may leak; install iptables or ignore)",
-			f.bin, strings.Join(rule, " "), err, strings.TrimSpace(string(out)))
-		return
+		log.Printf("%s: %s -I %s: %v %s (install iptables, or ignore this on a server without a firewall)",
+			f.tag, f.bin, strings.Join(rule, " "), err, strings.TrimSpace(string(out)))
+		return false
 	}
 	f.rules = append(f.rules, rule)
+	return true
 }
 
 func (f *fwRules) clear() {
@@ -243,6 +245,18 @@ func (f *fwRules) clear() {
 		_ = exec.Command(f.bin, append([]string{"-w", "-D"}, r...)...).Run()
 	}
 	f.rules = nil
+}
+
+// sweep removes every rule with the tag, whoever added it: a crashed run may have used other ports.
+func (f *fwRules) sweep() {
+	f.rules = nil
+	out, _ := exec.Command(f.bin, "-w", "-S").Output()
+	for _, l := range strings.Split(string(out), "\n") {
+		if a := strings.Fields(l); len(a) > 2 && a[0] == "-A" && slices.Contains(a, f.tag) {
+			a[0] = "-D"
+			_ = exec.Command(f.bin, append([]string{"-w"}, a...)...).Run()
+		}
+	}
 }
 
 func localAddrFor(peer net.IP) (net.IP, error) {
@@ -292,7 +306,7 @@ func NewPTCPClient(peer, srcIP, sni string, hop int) (*PTCPClient, error) {
 	p := &PTCPClient{raw: r, peer: pip, local: local.To4(), dst: &net.IPAddr{IP: pip}, port: uint16(port), sni: sni, hopN: hop,
 		addr: &net.TCPAddr{IP: pip, Port: port}, est: make(chan struct{}, 1), done: make(chan struct{}),
 		flows: map[uint16]*ptcpFlow{}, want: 2}
-	p.fw = &fwRules{bin: "iptables"}
+	p.fw = &fwRules{bin: "iptables", tag: "wattun-ptcp"}
 	// both rules are pinned to the peer and our source-port range: a bare "--sport 443 -j ACCEPT" would let any
 	// host in by sending from port 443
 	rng, peer := fmt.Sprintf("%d:%d", ptcpLo, ptcpHi), p.peer.String()
@@ -553,7 +567,7 @@ func NewPTCPServer(port int) (*PTCPServer, error) {
 		return nil, err
 	}
 	s := &PTCPServer{raw: r, port: uint16(port), flows: map[netip.AddrPort]*ptcpSess{}, done: make(chan struct{})}
-	s.fw = &fwRules{bin: "iptables"}
+	s.fw = &fwRules{bin: "iptables", tag: "wattun-ptcp"}
 	s.fw.add("OUTPUT", "-p", "tcp", "--sport", fmt.Sprint(port), "--tcp-flags", "RST", "RST", "-j", "DROP")
 	s.fw.add("INPUT", "-p", "tcp", "--dport", fmt.Sprint(port), "-j", "ACCEPT")
 	return s, nil

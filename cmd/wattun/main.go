@@ -52,7 +52,7 @@ func nameSet(names []string) map[string]bool {
 // carrierNames is every -carrier name in a stable order (base carriers first, then the F19 shaped tables). The shaped
 // names come from wat, not a copy, so a shape the engine ships cannot stay rejected here (audit L6/F15).
 var carrierNames = append(append([]string{
-	"icmp", "udp", "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre", "ipip", "ptcp", "spray",
+	"icmp", "udp", "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre", "ipip", "gre-tcp", "ipip-tcp", "ptcp", "spray",
 	"tcp-rev", "tls-rev", "ws-rev", "wss-rev", "h2-rev", "h2c-rev", "grpc-rev",
 }, wat.RawShapedCarrierNames()...), wat.UDPShapedCarrierNames()...)
 
@@ -75,6 +75,10 @@ var hopCarrier = nameSet([]string{"ptcp", "spray"})
 // rawIPCarrier: the carriers on a raw IP socket, which take a bare IP and run one session.
 var rawIPCarrier = nameSet(append([]string{"icmp", "gre", "ipip"}, wat.RawShapedCarrierNames()...))
 
+// kernTunCarrier (4.7.2): the tcp pool inside a GRE or IPIP device built by Linux (wat/kerntun.go). They take a bare IP like
+// the raw IP carriers and pool connections like tcp; single carrier only, not reverse.
+var kernTunCarrier = nameSet([]string{"gre-tcp", "ipip-tcp"})
+
 // shapedUDPCarrier: F19 phase-2 (3.3.0) wattun-internal UDP shapes: the udp carrier with a fixed per-protocol header
 // and conventional port. Both ends must run 3.3.0 and pick the same name; they do not talk to the real protocol.
 var shapedUDPCarrier = nameSet(wat.UDPShapedCarrierNames())
@@ -96,8 +100,8 @@ var poolCarriers = map[string]bool{"tcp": true, "tls": true, "ws": true, "wss": 
 var httpCarrier = nameSet([]string{"ws", "wss", "h2", "h2c", "grpc"})
 
 // carrierNoListen: carriers with no -listen / -listen-NAME (raw sockets bind the whole protocol; icmp is a raw socket
-// that only answers). The raw set is exactly rawIPCarrier.
-var carrierNoListen = rawIPCarrier
+// that only answers; gre-tcp and ipip-tcp listen inside their own device).
+var carrierNoListen = nameSet(append([]string{"icmp", "gre", "ipip", "gre-tcp", "ipip-tcp"}, wat.RawShapedCarrierNames()...))
 
 type tunnelExitError struct {
 	code int
@@ -196,7 +200,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	pingEvery := fs.Int("ping-every", 2, "idle keepalive interval, seconds (raise on paths whose filter rate-limits steady periodic packets into a penalty box: live 2026-10-22 saw 30 echo req/min collapse to 95% loss until a ~5 min cooldown; both ends use their own value)")
 	dnsUpstream := fs.String("dns-relay-upstream", "8.8.8.8:53", "The exit server recursive resolver used by the internal DNS relay (port 53, -ech ladder); empty = 8.8.8.8:53")
 	icmpType := fs.String("icmp-type", "echo", "icmp carrier: echo|timestamp - the ICMP request type the client sends (the server answers with the matching reply: 8/0, 13/14); both ends must use the same. info|mask are accepted, but the Linux kernel does not answer them")
-	carrier := fs.String("carrier", "icmp", "icmp|udp|tcp|tls|ws|wss|h2|h2c|grpc|gre|ipip|sit|6to4|xfrm-ipsec|etherip|l2tpv3|fou-gre|gue-ipip|vxlan|geneve|dnscrypt-udp|ntp-direct|openvpn-dco|srtp-direct (gre/ipip: IP protocol 47/4 on a raw socket, root and Linux, -peer is a bare IP like icmp, 3.2.0 on both ends; sit/6to4/xfrm-ipsec/etherip/l2tpv3: F19 raw-tier shaped carriers, IP protocol 41/41/50/97/115 on a raw socket, root and Linux, bare-IP -peer, 3.3.0 on both ends; fou-gre/gue-ipip/vxlan/geneve/dnscrypt-udp/ntp-direct/openvpn-dco/srtp-direct: F19 UDP-shaped carriers, the udp carrier with a fixed per-protocol header and conventional port (5555/6080/4789/6081/443/123/1194/5004, an explicit port wins), client dials -peer host:port, server listens on -listen, 3.3.0 on both ends; F19 shapes are wattun-internal: both ends must use the same name, they do not talk to the real protocol; all but icmp/gre/ipip and the F19 raw shapes: client dials -peer host:port, server listens on -listen; h2 through Cloudflare: not supported, use grpc or wss); join several with '+' (icmp+udp+tcp) to bond them into ONE session that survives any one being blocked; then -peer / -listen are the defaults and -peer-NAME / -listen-NAME (e.g. -peer-udp, -listen-tcp, also keys in the config file) override them per carrier; fortress = alias the manager writes for blackout mode (icmp+tcp+tls+wss+udp on ports 80/443/8443/53)")
+	carrier := fs.String("carrier", "icmp", "icmp|udp|tcp|tls|ws|wss|h2|h2c|grpc|gre|ipip|gre-tcp|ipip-tcp|sit|6to4|xfrm-ipsec|etherip|l2tpv3|fou-gre|gue-ipip|vxlan|geneve|dnscrypt-udp|ntp-direct|openvpn-dco|srtp-direct (gre-tcp/ipip-tcp: the tcp pool inside a GRE/IPIP device that Linux builds, 4.7.2 both ends; gre/ipip: IP protocol 47/4 on a raw socket, root and Linux, -peer is a bare IP like icmp, 3.2.0 on both ends; sit/6to4/xfrm-ipsec/etherip/l2tpv3: F19 raw-tier shaped carriers, IP protocol 41/41/50/97/115 on a raw socket, root and Linux, bare-IP -peer, 3.3.0 on both ends; fou-gre/gue-ipip/vxlan/geneve/dnscrypt-udp/ntp-direct/openvpn-dco/srtp-direct: F19 UDP-shaped carriers, the udp carrier with a fixed per-protocol header and conventional port (5555/6080/4789/6081/443/123/1194/5004, an explicit port wins), client dials -peer host:port, server listens on -listen, 3.3.0 on both ends; F19 shapes are wattun-internal: both ends must use the same name, they do not talk to the real protocol; all but icmp/gre/ipip and the F19 raw shapes: client dials -peer host:port, server listens on -listen; h2 through Cloudflare: not supported, use grpc or wss); join several with '+' (icmp+udp+tcp) to bond them into ONE session that survives any one being blocked; then -peer / -listen are the defaults and -peer-NAME / -listen-NAME (e.g. -peer-udp, -listen-tcp, also keys in the config file) override them per carrier; fortress = alias the manager writes for blackout mode (icmp+tcp+tls+wss+udp on ports 80/443/8443/53)")
 	udpListen := fs.String("listen", ":4443", "server, udp carrier: address to listen on (the F19 UDP-shaped carriers listen on their conventional port when this is not set)")
 	conns := fs.Int("conns", 0, "client, tcp/tls carrier: connections in the pool (0 = auto-tuned from host hardware: 8 on lean VPS, 16 on 2-CPU/2GB+, 24-32 on 4+ cores)")
 	poolRotate := fs.String("pool-rotate", "0", "client, pool carriers (tcp|tls|ws|wss|h2|grpc): recycle each healthy pool connection after this long, so no flow shows a months-stable lifetime; accepts 30m, 4h or seconds; jittered +/-40% per connection so the redials never line up; 0 = off (2.8.0; a -reverse server dials too, so it honours it since 3.0.2)")
@@ -535,7 +539,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	for i, n := range names {
 		base, _ := wat.LegDirection(n)
 		if !validCarrier[base] || seen[base] {
-			return tunnelExitError{code: 2, msg: "unknown -carrier (icmp|udp|tcp|tls|ws|wss|h2|h2c|grpc|gre|ipip|ptcp|spray|sit|6to4|xfrm-ipsec|etherip|l2tpv3|fou-gre|gue-ipip|vxlan|geneve|dnscrypt-udp|ntp-direct|openvpn-dco|srtp-direct, joined with + to bond; each at most once; a bond leg may carry an :up/:down suffix)"}
+			return tunnelExitError{code: 2, msg: "unknown -carrier (icmp|udp|tcp|tls|ws|wss|h2|h2c|grpc|gre|ipip|gre-tcp|ipip-tcp|ptcp|spray|sit|6to4|xfrm-ipsec|etherip|l2tpv3|fou-gre|gue-ipip|vxlan|geneve|dnscrypt-udp|ntp-direct|openvpn-dco|srtp-direct, joined with + to bond; each at most once; a bond leg may carry an :up/:down suffix)"}
 		}
 		seen[base] = true
 		bases[i] = base
@@ -638,7 +642,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	}
 	if *nSess <= 0 {
 		// only the carriers the -sessions clone loop below supports; ptcp and spray got 2+ here and exited (4.0.6)
-		if !server && !*reverse && len(names) == 1 && (poolCarriers[bases[0]] || bases[0] == "udp") {
+		if !server && !*reverse && len(names) == 1 && (poolCarriers[bases[0]] || kernTunCarrier[bases[0]] || bases[0] == "udp") {
 			*nSess = hp.DefaultSessions
 		} else {
 			*nSess = 1
@@ -652,7 +656,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		case *nSess < 1 || *nSess > maxSessions:
 			return tunnelExitError{code: 2, msg: fmt.Sprintf("-sessions must be 1..%d, got %d", maxSessions, *nSess)}
 		case len(names) > 1 || rawIPCarrier[names[0]] || shapedUDPCarrier[names[0]]:
-			return tunnelExitError{code: 2, msg: fmt.Sprintf("-sessions > 1 works with one udp|tcp|tls|ws|wss|h2|h2c|grpc carrier, not %q", *carrier)}
+			return tunnelExitError{code: 2, msg: fmt.Sprintf("-sessions > 1 works with one udp|tcp|tls|ws|wss|h2|h2c|grpc|gre-tcp|ipip-tcp carrier, not %q", *carrier)}
 		case anyRev:
 			return tunnelExitError{code: 2, msg: "-sessions > 1 does not work with -reverse or a -rev carrier (the server dials one pool)"}
 		}
@@ -814,7 +818,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				return nil, nil, fmt.Errorf("%s carrier: invalid -src-ip %q", carrier, src)
 			}
 		}
-		if (rawIPCarrier[carrier] || carrier == "udp" || shapedUDPCarrier[carrier]) && strings.Contains(peer, ",") {
+		if (rawIPCarrier[carrier] || kernTunCarrier[carrier] || carrier == "udp" || shapedUDPCarrier[carrier]) && strings.Contains(peer, ",") {
 			return nil, nil, fmt.Errorf("%s carrier: -peer takes exactly one address, got %q (several comma separated addresses work with tcp|tls|ws|wss|h2|h2c|grpc)", carrier, peer)
 		}
 		lis := server != (rev && poolCarriers[carrier]) // which side listens: the server, or the client when -reverse
@@ -847,6 +851,16 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				return nil, nil, fmt.Errorf("%s socket: %v", carrier, err)
 			}
 			pio, raw = r, r
+		case "gre-tcp", "ipip-tcp":
+			gre := carrier == "gre-tcp"
+			if server {
+				ps, err = wat.NewKernTunServer(gre, src, k, allowClientPrefixes)
+			} else {
+				pc, err = wat.NewKernTunClient(gre, peer, src, k, *conns)
+			}
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s carrier: %v", carrier, err)
+			}
 		case "ptcp":
 			// Phantom (3.4.3): the engine's datagrams as fake-TCP segments on a raw socket, hopping the source
 			// port and handshake every -ptcp-hop packets. Linux + root, IPv4, both ends 3.4.3. Not reverse: the
@@ -1103,7 +1117,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			}
 		}
 		// 3.3.8: bonded direct/reverse pool legs keep slow connections too; tearing them down mid-transfer stalls the bond.
-		keep := rev || carrier == "tcp" || carrier == "tls" // direct path (Config.Direct)
+		keep := rev || carrier == "tcp" || carrier == "tls" || kernTunCarrier[carrier] // direct path (Config.Direct)
 		switch *keepSlow {
 		case "on", "true":
 			keep = true
@@ -1530,7 +1544,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				hasPool := false
 				for _, cn := range names {
 					base, _ := revLeg(cn)
-					if poolCarriers[base] {
+					if poolCarriers[base] || kernTunCarrier[base] {
 						hasPool = true
 						break
 					}
@@ -2736,7 +2750,7 @@ func allReliableDirect(names []string, reverse bool) bool {
 				return false
 			}
 		} else {
-			if n != "tcp" && n != "tls" {
+			if n != "tcp" && n != "tls" && !kernTunCarrier[n] {
 				return false
 			}
 		}
@@ -2780,7 +2794,7 @@ func shapedBondCarrier(names []string) string {
 		return ""
 	}
 	for _, n := range names {
-		if shapedRawCarrier[n] || shapedUDPCarrier[n] || hopCarrier[n] {
+		if shapedRawCarrier[n] || shapedUDPCarrier[n] || hopCarrier[n] || kernTunCarrier[n] {
 			return n
 		}
 	}

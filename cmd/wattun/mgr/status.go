@@ -678,7 +678,7 @@ func roleName(name string) string {
 // has_dgram(): every carrier in the list is non-pool -> loss_pct is wire loss.
 func hasDgram(carriers string) bool {
 	for _, c := range strings.Split(carriers, "+") {
-		if IsPool(c) {
+		if IsPool(c) || isKernTun(c) {
 			return false
 		}
 	}

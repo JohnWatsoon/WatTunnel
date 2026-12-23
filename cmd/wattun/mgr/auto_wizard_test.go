@@ -117,6 +117,14 @@ func TestWizardKharejAutoEndToEnd(t *testing.T) {
 			t.Errorf("no %s helper: %v", c, err)
 		}
 	}
+	for _, c := range []string{"gre-tcp", "ipip-tcp"} { // 4.7.2: the same, without a port
+		if !planHas(planPart(tok.Auto, "d"), c) || strings.Contains(yml, "+"+c) {
+			t.Errorf("plan = %q, main yml:\n%s\nwant %s as a helper only", tok.Auto, yml, c)
+		}
+		if h, _ := os.ReadFile(filepath.Join(dir, "ci1-e-"+c+".yml")); !strings.Contains(string(h), "carrier: "+c+"\n") || strings.Contains(string(h), "listen:") {
+			t.Errorf("%s helper:\n%s", c, h)
+		}
+	}
 	var tcp, rng bool
 	for _, f := range fw {
 		tcp = tcp || strings.HasSuffix(f, "/tcp")
