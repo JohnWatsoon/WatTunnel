@@ -41,6 +41,24 @@ func TestDNSServfail(t *testing.T) {
 	}
 }
 
+// startDNSBoth returns a listener with UDP and TCP on one port. The port is a random free UDP one, so TCP may be taken
+// there; the listener then runs on UDP alone.
+func startDNSBoth(t *testing.T) *dnsListenerCloser {
+	t.Helper()
+	for range 50 {
+		l, err := startDNSListener("127.0.0.1:0", func() *tunnel { return nil }, nil)
+		if err != nil {
+			t.Fatalf("startDNSListener failed: %v", err)
+		}
+		if c := l.(*dnsListenerCloser); c.ln != nil {
+			return c
+		}
+		l.Close()
+	}
+	t.Fatal("no port that is free for both UDP and TCP in 50 tries")
+	return nil
+}
+
 func TestDNSListenerServfailWhenTunnelDown(t *testing.T) {
 	// Listener points to a getTun that returns nil (tunnel down)
 	l, err := startDNSListener("127.0.0.1:0", func() *tunnel { return nil }, nil)
@@ -122,16 +140,8 @@ func TestDNSListenerSemaphoreBoundsConcurrency(t *testing.T) {
 }
 
 func TestDNSListenerTCP(t *testing.T) {
-	l, err := startDNSListener("127.0.0.1:0", func() *tunnel { return nil }, nil)
-	if err != nil {
-		t.Fatalf("startDNSListener failed: %v", err)
-	}
-	defer l.Close()
-
-	closer := l.(*dnsListenerCloser)
-	if closer.ln == nil {
-		t.Fatal("expected TCP listener to be active")
-	}
+	closer := startDNSBoth(t)
+	defer closer.Close()
 	addr := closer.ln.Addr().String()
 
 	conn, err := net.Dial("tcp", addr)
@@ -228,13 +238,8 @@ func TestDNSListenerTCP(t *testing.T) {
 }
 
 func TestDNSListenerLargeEDNS0Query(t *testing.T) {
-	l, err := startDNSListener("127.0.0.1:0", func() *tunnel { return nil }, nil)
-	if err != nil {
-		t.Fatalf("startDNSListener failed: %v", err)
-	}
-	defer l.Close()
-
-	closer := l.(*dnsListenerCloser)
+	closer := startDNSBoth(t)
+	defer closer.Close()
 	addr := closer.ln.Addr().String()
 
 	conn, err := net.Dial("tcp", addr)
@@ -290,12 +295,7 @@ func TestDNSListenerLargeEDNS0Query(t *testing.T) {
 }
 
 func TestDNSListenerImmediateCloseWithActiveTCPConns(t *testing.T) {
-	l, err := startDNSListener("127.0.0.1:0", func() *tunnel { return nil }, nil)
-	if err != nil {
-		t.Fatalf("startDNSListener failed: %v", err)
-	}
-
-	closer := l.(*dnsListenerCloser)
+	closer := startDNSBoth(t)
 	addr := closer.ln.Addr().String()
 
 	// Connect 5 persistent TCP clients that remain idle
@@ -313,7 +313,7 @@ func TestDNSListenerImmediateCloseWithActiveTCPConns(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 
 	start := time.Now()
-	if err := l.Close(); err != nil {
+	if err := closer.Close(); err != nil {
 		t.Fatalf("l.Close() failed: %v", err)
 	}
 	elapsed := time.Since(start)

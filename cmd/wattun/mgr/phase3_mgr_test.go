@@ -111,6 +111,8 @@ func (m *mockDaemonAPI) Logs(name string, n int) ([]string, error) {
 }
 
 func TestPhase3PathsNoBashManager(t *testing.T) {
+	old := P
+	t.Cleanup(func() { P = old }) // later tests must not find the real paths
 	t.Setenv("WAT_PREFIX", "wattun")
 	t.Setenv("WAT_BIN", "/usr/local/bin/wattun")
 	t.Setenv("WAT_ENGINE_BIN", "")

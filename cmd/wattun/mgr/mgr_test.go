@@ -111,6 +111,8 @@ func TestPosSkipsFlags(t *testing.T) {
 }
 
 func TestInitPaths(t *testing.T) {
+	old := P
+	t.Cleanup(func() { P = old }) // later tests must not find the real paths
 	t.Setenv("WAT_PREFIX", "wattest")
 	t.Setenv("WAT_CONF", "")
 	t.Setenv("WAT_BIN", "")

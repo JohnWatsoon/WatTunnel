@@ -28,10 +28,14 @@ var (
 	cfHTTPPorts  = []int{2052, 2082, 2086, 2095, 8880, 8080}
 )
 
-// wireSystem swaps the inert adapter defaults for the live probes.
 // WireSystem is wireSystem for the web panel's process, which never runs Run.
 func WireSystem() { wireSystem() }
 
+// wireLive is what Run calls. A var: a test that goes through Run would leave the real port check and firewall in place
+// for every test after it.
+var wireLive = wireSystem
+
+// wireSystem swaps the inert adapter defaults for the live probes.
 func wireSystem() {
 	p2FWOpen, envFWOpen = fwOpen, fwOpen
 	p2FWClose, envFWClose = fwClose, fwClose

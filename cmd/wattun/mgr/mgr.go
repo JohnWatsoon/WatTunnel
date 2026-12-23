@@ -44,7 +44,7 @@ func Run(args []string) int {
 		fmt.Fprintf(Stderr, "%s\n", err)
 		return 1
 	}
-	wireSystem()
+	wireLive()
 	if runtime.GOOS != "linux" {
 		_ = os.Getenv("LC_ALL") // the bash forces C.UTF-8; Go handles UTF-8 natively
 	}

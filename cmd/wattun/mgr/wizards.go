@@ -1024,7 +1024,7 @@ func wizardIranBuild(tok string, t Token, name string) bool {
 		lv, lproto, _ := strings.Cut(it, "/")
 		// listeners only: the carrier test's reverse probe just closed on this port, and Kharej's dial-ins leave
 		// ownerless ESTAB/SYN-RECV/TIME-WAIT sockets there for a moment that never block our listener (3.6.1)
-		if portBusy(atoi(lv), lproto, false) || tunnelUsingListen(lv, "") != "" || tunnelUsingPublic(lv, lproto, "") != "" || tunnelUsingMisc(lv, "") != "" {
+		if p2PortBusy(atoi(lv), lproto) || tunnelUsingListen(lv, "") != "" || tunnelUsingPublic(lv, lproto, "") != "" || tunnelUsingMisc(lv, "") != "" {
 			Err("Port " + lv + "/" + lproto + " is already in use here by " + listenConflictDesc(lproto, lv) + ". Reverse needs it free: pick another carrier port on the exit server and make a new token.")
 			return false
 		}

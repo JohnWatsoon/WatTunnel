@@ -126,7 +126,9 @@ func TestNIParseTestFlag(t *testing.T) {
 // The panel's "Re-test carriers" runs `auto-test NAME --yes --test reverse`: the preset must reach NI.Test
 // (it was parsed only for kharej/iran, so every re-test ran the normal grid).
 func TestAutoTestTakesTestFlag(t *testing.T) {
-	t.Cleanup(func() { NI = niOpts{} })
+	oldP, oldNI, oldWire := P, NonInteractive, wireLive
+	wireLive = func() {}
+	t.Cleanup(func() { NI, P, NonInteractive, wireLive = niOpts{}, oldP, oldNI, oldWire })
 	t.Setenv("WAT_CONF", t.TempDir())
 	Run([]string{"auto-test", "no-such-tunnel", "--yes", "--test", "reverse", "--pick", "bond"})
 	if NI.Test != "reverse" || NI.Pick != "bond" {
