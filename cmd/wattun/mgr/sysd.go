@@ -121,7 +121,7 @@ func daemonSystemctl(args []string) (bool, error) {
 		if err != nil {
 			return true, err
 		}
-		if st, exists := ts[name]; exists && st.State == "active" {
+		if st, exists := ts[name]; exists && (st.State == "active" || st.State == "starting") {
 			return true, nil
 		}
 		return true, fmt.Errorf("inactive")

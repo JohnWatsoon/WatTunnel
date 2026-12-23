@@ -66,6 +66,10 @@ func TuneLive(name string) error {
 	Say(fmt.Sprintf("  now: %.1f MB/s down+up", base))
 	tuneEmit("TUNEBASE=%.1f", base)
 	var changed []string
+	chosenSessions := atoi(Cfg(name, "sessions"))
+	if chosenSessions < 1 {
+		chosenSessions = 1
+	}
 	for _, kv := range strings.Fields(knobs) {
 		k, vals, _ := strings.Cut(kv, ":")
 		orig := Cfg(name, k) // "" for a reverse tunnel (Kharej holds it) or an engine default
@@ -73,6 +77,9 @@ func TuneLive(name string) error {
 		tuneEmit("TUNECUR=%s|%s", k, orig)
 		for _, v := range strings.Split(vals, ",") {
 			if v == orig {
+				continue
+			}
+			if k == "conns" && atTuneSkipConn(chosenSessions, atoi(v)) {
 				continue
 			}
 			tuneEmit("TUNENOW=%s|%s", k, v)
@@ -89,6 +96,11 @@ func TuneLive(name string) error {
 			}
 		}
 		tuneEmit("TUNEKEEP=%s|%s|%.1f", k, keep, best)
+		if k == "sessions" && keep != "" {
+			if n := atoi(keep); n >= 1 {
+				chosenSessions = n
+			}
+		}
 		switch {
 		case keep != "":
 			changed = append(changed, k+" "+keep)

@@ -197,7 +197,7 @@ func newFileScepterOps(conf, self string, known func(string) bool, logf func(str
 		active: func(name string) bool {
 			if sup := activeSupervisor(); sup != nil {
 				st, ok := sup.Tunnels()[name]
-				return ok && st.State == "active"
+				return ok && (st.State == "active" || st.State == "starting")
 			}
 			return exec.Command("systemctl", "is-active", "--quiet", unitPrefix()+"@"+name).Run() == nil
 		},

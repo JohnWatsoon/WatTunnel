@@ -68,6 +68,14 @@ const autoTuneBondPool = "conns:4,8,32,64"
 const autoTuneReverse = "conns:4,8,32" // -sessions is refused in reverse mode
 const autoTunePool = "sessions:1,2,4,8,16 conns:4,8,32,64"
 
+// autoTuneMaxPoolConns caps sessions*conns during multi-session tuning at half the server's
+// poolMaxPerIP (128), keeping restart/handover headroom so a tuned tunnel cannot lock itself out.
+const autoTuneMaxPoolConns = 64
+
+func atTuneSkipConn(sessions, conns int) bool {
+	return sessions > 1 && sessions*conns > autoTuneMaxPoolConns
+}
+
 const autoVarDirect = "icmp udp tcp tls wss h2 grpc ws h2c gre ipip" // bash AUTO_VAR_DIRECT (3.3.9-4.0.2 lost wss h2 grpc)
 const autoVarCDN = "wss grpc"
 const autoVarReverse = "icmp udp tcp tls ws wss h2 h2c grpc" // 4.5.7: includes udp reverse
@@ -3753,11 +3761,15 @@ func atTune(sel []int) (tune string, keys []string, mb int) {
 	}
 	best := atScore(target)
 	var extra []string
+	chosenSessions := 1
 	for _, kv := range strings.Fields(knobs) {
 		k := strings.SplitN(kv, ":", 2)[0]
 		keys = append(keys, k)
 		kept := ""
 		for _, v := range strings.Split(strings.SplitN(kv, ":", 2)[1], ",") {
+			if k == "conns" && atTuneSkipConn(chosenSessions, atoi(v)) {
+				continue
+			}
 			// one synthetic probe variant per value, cloned from the target
 			avAdd(k+" "+v, av[target].Car, av[target].Kind, av[target].Peer, av[target].Port,
 				av[target].SNI, av[target].FP, av[target].ECH, av[target].Frag, av[target].FS, av[target].FM,
@@ -3768,6 +3780,11 @@ func atTune(sel []int) (tune string, keys []string, mb int) {
 			if ar[i].OK && atScore(i) > best*1.1 {
 				best = atScore(i)
 				kept = v
+			}
+		}
+		if k == "sessions" && kept != "" {
+			if n := atoi(kept); n >= 1 {
+				chosenSessions = n
 			}
 		}
 		if kept != "" {

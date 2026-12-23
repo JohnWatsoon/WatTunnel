@@ -180,6 +180,8 @@ func TestDaemonRoutingAndBatchedHeal(t *testing.T) {
 		tunnels: map[string]daemonctl.TunnelStatus{
 			"ir-1": {Name: "ir-1", State: "active", Enabled: true, Uptime: "1h 5m", UptimeSec: 3900, Restarts: 2},
 			"ir-2": {Name: "ir-2", State: "inactive", Enabled: true, UptimeSec: 0},
+			"ir-3": {Name: "ir-3", State: "starting", Enabled: true, UptimeSec: 0},
+			"ir-4": {Name: "ir-4", State: "failed", Enabled: true, UptimeSec: 0},
 		},
 	}
 	ts := httptest.NewServer(daemonctl.NewHandler(mock))
@@ -194,8 +196,8 @@ func TestDaemonRoutingAndBatchedHeal(t *testing.T) {
 		return fmt.Errorf("should not call systemctl for tunnel units")
 	}
 
-	if !IsActive(Unit("ir-1")) || IsActive(Unit("ir-2")) {
-		t.Fatal("IsActive did not reflect daemon state")
+	if !IsActive(Unit("ir-1")) || IsActive(Unit("ir-2")) || !IsActive(Unit("ir-3")) || IsActive(Unit("ir-4")) {
+		t.Fatal("IsActive did not reflect daemon state (active/starting=true, inactive/failed=false)")
 	}
 	if !IsEnabled(Unit("ir-1")) {
 		t.Fatal("IsEnabled did not reflect daemon state")
@@ -321,5 +323,25 @@ func TestRestartStaleDaemonMode(t *testing.T) {
 	}
 	if len(sysdCalls) != 0 {
 		t.Fatalf("unexpected systemctl calls: %v", sysdCalls)
+	}
+}
+
+func TestAtTuneSkipConn(t *testing.T) {
+	cases := []struct {
+		sessions int
+		conns    int
+		skip     bool
+	}{
+		{1, 64, false},
+		{16, 4, false},
+		{16, 8, true},
+		{16, 64, true},
+		{8, 8, false},
+		{8, 32, true},
+	}
+	for _, tc := range cases {
+		if got := atTuneSkipConn(tc.sessions, tc.conns); got != tc.skip {
+			t.Errorf("atTuneSkipConn(%d, %d) = %v, want %v", tc.sessions, tc.conns, got, tc.skip)
+		}
 	}
 }
