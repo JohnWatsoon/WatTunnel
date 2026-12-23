@@ -81,6 +81,8 @@ func TestCarrierKeys(t *testing.T) {
 		} else {
 			seen[k] = true
 		}
+	}
+	for p := range atSelects { // also the ones no menu shows: scripts and older panels name them
 		if !atTestOK(p) {
 			t.Errorf("--test %s is refused", p)
 		}

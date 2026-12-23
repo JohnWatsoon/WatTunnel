@@ -3123,8 +3123,8 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 		Hint("Carrier test: " + atPresetLabel(p) + ", as for the pairing")
 		return p, nil
 	}
-	// Interactive box (Test mode): [Enter] Standard / [f] Anti-censor fast / [a] + Anti-censor / [x] + Extended /
-	// [r] Reverse only / [d] domain / [q] Cancel.
+	// Interactive box: [Enter] Normal / [s] Quick / [o] Direct only / [r] Reverse only / [f] Anti-censor /
+	// [a] Anti-censor full / [x] Extended / [d] domain / [q] Cancel. The panel shows the same list.
 	domLbl := avTok.SNI
 	if domLbl == "" {
 		domLbl = "none (optional)"
@@ -3135,16 +3135,14 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 		row := func(k, label, desc, est string) string {
 			return keyLabel(k) + strings.Repeat(" ", 7-len(k)) + fmt.Sprintf("%-20s", label) + GRY + fmt.Sprintf("%-28s", desc) + est + RST
 		}
-		rows := []string{
-			row("Enter", "Normal", "direct, CDN & reverse", atEstNormal),
-			row("f", "Anti-censor", "rst/synrst on tcp/tls/wss", atEstFast),
-			row("a", "Anti-censor full", "all modes + TLS frag/fp", atEstAnti)}
-		if hasExt { // a pairing token never carries them: no row that can only refuse (field report 2026-12-04)
-			rows = append(rows, row("x", "Extended", "ptcp, spray & 13 shapes", atEstExt))
-		}
+		rows := append([]string{row("Enter", "Normal", "direct, CDN & reverse", atEstNormal)}, atSelectRows(row)...)
 		rows = append(rows,
-			row("r", "Reverse only", "the exit server dials here", atEstReverse))
-		rows = append(rows, atSelectRows(row)...)
+			row("r", "Reverse only", "the exit server dials here", atEstReverse),
+			row("f", "Anti-censor", "rst/synrst on tcp/tls/wss", atEstFast),
+			row("a", "Anti-censor full", "all modes + TLS frag/fp", atEstAnti))
+		if hasExt { // a pairing token never carries them: no row that can only refuse (field report 2026-12-04)
+			rows = append(rows, row("x", "Extended", "raw carriers & 13 shapes", atEstExt))
+		}
 		rows = append(rows,
 			row("d", "Cloudflare domain", domLbl, ""),
 			row("q", "Cancel", "", ""))
@@ -4211,7 +4209,7 @@ var atPresetSticky string
 func atPresetLabel(p string) string {
 	switch p {
 	case "fast":
-		return "Anti-censor quick"
+		return "Anti-censor"
 	case "anti":
 		return "Anti-censor full"
 	case "extended":

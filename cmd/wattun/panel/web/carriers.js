@@ -1,6 +1,6 @@
 // The carriers in plain words, the carrier-test presets, and the two ways to choose: one carrier for a tunnel, or the
 // rows of a test. A row is carrier/kind: d direct, c through Cloudflare, r reverse (the manager's own keys).
-import {h,ico,btn,seg} from './ui.js';
+import {h,ico,btn,seg,RM} from './ui.js';
 /* key, name, what it is, group, kinds it can run as */
 export const CAR=[
   ['tcp','TCP','fastest if it passes','Everyday','dr'],['tls','TLS','like a secure site','Everyday','dr'],['udp','UDP','quick, no handshake','Everyday','dr'],['icmp','Ping','if only ping passes','Everyday','dr'],
@@ -11,16 +11,18 @@ const SHAPES=['sit','6to4','xfrm-ipsec','etherip','l2tpv3','fou-gre','gue-ipip',
 const GROUPS=[['Everyday','the first ones to try'],['Web','looks like browsing'],['Raw','for routes that block ordinary traffic']];
 export const carLabel=k=>(CAR.find(c=>c[0]===k)||[k,k])[1];
 /* name, what is tested, how long */
-export const PRESETS={normal:['Standard','Common ones, both ways','1 to 3 min'],quick:['Quick','The six that win most often','1 min'],direct:['Direct only','This server connects out','1 to 2 min'],reverse:['Reverse only','The exit server connects in','1 to 2 min'],web:['Looks like HTTPS','TLS, HTTP/2, gRPC','1 to 2 min'],nontcp:['Without TCP','Ping, UDP and raw carriers','2 to 4 min'],cdn:['Cloudflare only','Through your domain','1 min'],fast:['Anti-censor','Fake names on TCP and TLS','1 to 3 min'],anti:['Anti-censor, all','Every disguise there is','6 to 12 min'],extended:['Raw and shaped','Raw TCP, spray, GRE + TCP, 13 disguises','2 to 3 min'],all:['Everything','Every carrier, both ways','3 to 6 min']};
+export const PRESETS={normal:['Normal','Direct, CDN and reverse carriers','1-3 min'],quick:['Quick','tcp, tls, wss and udp, plus reverse tcp and tls','1 min'],direct:['Direct only','This server dials the exit server','1-2 min'],reverse:['Reverse only','The exit server dials here (incl. icmp & udp)','1-2 min'],fast:['Anti-censor','rst/synrst on tcp, tls, wss × 3 SNIs','1-3 min'],anti:['Anti-censor full','All working desync modes + TLS frag & fingerprints','6-12 min'],extended:['Extended','ptcp, spray, gre-tcp, ipip-tcp and 13 shaped carriers','2-3 min'],
+  web:['Looks like HTTPS'],nontcp:['Without TCP'],cdn:['Cloudflare only'],all:['Everything']}; /* these four: only as --test NAME, named here for their jobs */
 export const presetName=p=>p==='custom'?'your selection':PRESETS[p]?PRESETS[p][0].toLowerCase()+' test':'';
+const OWN='See them all, direct and reverse, and tick your own';
 const mins=n=>n?Math.max(1,Math.round(n/3))+' min':'';
-/* testPick({ext: raw and shaped too, rev, cdn, on}): the presets as tiles, and "Choose carriers" which opens the full list.
+/* testPick({ext: raw and shaped too, rev, cdn, on}): the presets as a list, one line each, and "Choose carriers" which opens the full table.
    .value() is the body of the request: {test} or {carriers} */
 export function testPick(o={}){const ext=o.ext!==false;let cur=o.cur||'normal';const sel=new Set(['tcp/d','tls/d','udp/d','tcp/r','tls/r']),g=h('div.tps',{role:'group','aria-label':'Which test'}),more=h('div.cpw',{hidden:true}),box=h('div.tpk',null,g,more);let built=false;
-  const ids=Object.keys(PRESETS).filter(k=>(ext||k!=='extended'&&k!=='all')&&!(o.rev===false&&k==='reverse')),T=new Map();
-  const cnt=()=>{const e=T.get('custom');e.lastChild.textContent=cur==='custom'?sel.size+' ticked, about '+(mins(sel.size)||'0 min'):'Tick them yourself';if(o.on)o.on(cur)};
-  const tile=(k,a,b,t)=>{const e=h('button.opt',{type:'button','aria-pressed':k===cur,onclick:()=>{cur=k;T.forEach((x,i)=>x.setAttribute('aria-pressed',i===k));if(k==='custom'&&!built){built=true;more.append(list())}more.hidden=k!=='custom';cnt()}},h('b',null,a,t&&h('em.n',null,t)),h('span',null,b));T.set(k,e);return e};
-  g.append(...ids.map(k=>tile(k,...PRESETS[k])),tile('custom','Choose carriers','Tick them yourself'));
+  const ids=Object.keys(PRESETS).filter(k=>PRESETS[k][1]&&(ext||k!=='extended')&&!(o.rev===false&&k==='reverse')),T=new Map();
+  const cnt=()=>{const [,s,t]=T.get('custom').children,on=cur==='custom';s.textContent=on?sel.size+' ticked':OWN;t.textContent=on?mins(sel.size):'';if(o.on)o.on(cur)};
+  const tile=(k,a,b,t)=>{const e=h('button.opt',{type:'button','aria-pressed':k===cur,onclick:()=>{cur=k;T.forEach((x,i)=>x.setAttribute('aria-pressed',i===k));if(k==='custom'&&!built){built=true;more.append(list())}more.hidden=k!=='custom';cnt();if(k==='custom')more.scrollIntoView({block:'nearest',behavior:RM?'auto':'smooth'})}},h('b',null,a),h('span',null,b),h('em',null,t),h('i.tk',null,ico('check')));T.set(k,e);return e};
+  g.append(...ids.map(k=>tile(k,...PRESETS[k])),tile('custom','Choose carriers',OWN,''));
   function list(){const cells=[],mk=(k,l)=>{const c=h('button.ckb',{type:'button',role:'checkbox','aria-checked':sel.has(k),'aria-label':l,onclick:()=>{sel.has(k)?sel.delete(k):sel.add(k);paint()}},ico('check'));cells.push([k,c]);return c};
     const paint=()=>{cells.forEach(([k,c])=>c.setAttribute('aria-checked',sel.has(k)));cnt()};
     const col=(kind,l)=>h('button.lk',{type:'button','aria-label':'Tick or clear the column '+l,onclick:()=>{const ks=cells.map(c=>c[0]).filter(k=>k.split('/')[1]===kind),all=ks.every(k=>sel.has(k));ks.forEach(k=>all?sel.delete(k):sel.add(k));paint()}},l);
@@ -28,7 +30,7 @@ export function testPick(o={}){const ext=o.ext!==false;let cur=o.cur||'normal';c
     const rows=CAR.filter(c=>ext||!['ptcp','spray','gre-tcp','ipip-tcp'].includes(c[0])).map(line);if(ext)rows.push(h('div.cpr.cph',null,h('span.mut',null,'Disguises'),h('i'),h('i'),h('i')),...SHAPES.map(k=>line([k,k,'','','d'])));
     return h('div.cpl',null,h('div.cpr.cph.top',null,h('span.mut',null,'Carrier'),col('d','Direct'),o.rev===false?h('i'):col('r','Reverse'),col('c','Cloudflare')),h('div.cps',null,rows))}
   cnt();box.value=()=>cur==='custom'?{carriers:[...sel]}:{test:cur};box.name=()=>cur;
-  box.wrong=()=>cur==='custom'&&!sel.size?'Tick at least one carrier to test':'';box.needsDomain=()=>cur==='cdn'||cur==='custom'&&[...sel].every(k=>k.endsWith('/c'));return box}
+  box.wrong=()=>cur==='custom'&&!sel.size?'Tick at least one carrier to test':'';box.needsDomain=()=>cur==='custom'&&[...sel].every(k=>k.endsWith('/c'));return box}
 /* carrierPick({rev, car, here, far, on(rev, car)}): the direction as two drawings, then the carriers by what they look like */
 export function carrierPick(o){let rev=!!o.rev,car=o.car||'tls';const dirs=h('div.dirs',{role:'group','aria-label':'Direction'}),say=h('p.hint'),list=h('div.cgs');
   const can=c=>!rev||c[4].includes('r')&&c[0]!=='icmp'; /* the panel cannot create a reverse ping tunnel, only test it */

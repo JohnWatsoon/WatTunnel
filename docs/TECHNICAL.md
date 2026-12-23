@@ -1630,15 +1630,17 @@ normal wizard continues at port mapping. The token is saved in `/etc/wattun/NAME
 screening run, at most once per 30 minutes). It switches to another working variant only when the current one fails,
 and logs `wattun-heal: switched NAME from X to Y`.
 
-**More presets and your own selection (5.0.0).** Six presets are a part of the Normal and Extended rows: *Quick*
-(`--test quick`: `tcp`, `tls`, `wss`, `udp`, and reverse `tcp` and `tls`), *Direct only* (`direct`), *Cloudflare only*
-(`cdn`, needs a domain in the plan), *Looks like HTTPS* (`web`: `tls`, `wss`, `h2`, `grpc`, direct, reverse and through
-Cloudflare), *Without TCP* (`nontcp`: `icmp`, `udp` and the raw carriers) and *Everything* (`all`). `--carriers K,K...`
-tests only the rows you name, each as `carrier/kind` with the kind `d` (direct), `c` (through Cloudflare) or `r`
-(reverse), such as `tcp/d,tls/r,udp/d/hop`. Rows the exit server's plan does not have are reported (`ATMISS=` in the
-output of a job) and the rest is tested. The console's box has the presets under the keys `s`, `o`, `c`, `w`, `n` and
-`e`; `--carriers` is for the command line and the panel's list. `--use` and `auto-use` take rows of any preset, and a
-Cloudflare row is matched without its number of edges, since a new scan can find another number.
+**More presets and your own selection (5.0.0).** The panel and the console show the same list: *Normal*, *Quick*
+(`--test quick`, key `s`: `tcp`, `tls`, `wss`, `udp`, and reverse `tcp` and `tls`), *Direct only* (`direct`, key `o`),
+*Reverse only*, *Anti-censor*, *Anti-censor full* and *Extended* (since 5.0.0 also `gre-tcp` and `ipip-tcp`). The panel adds
+*Choose carriers*: a table of all carriers, direct, reverse and through Cloudflare, where you tick your own. Four more
+selections exist only on the command line, because they overlap with the list: `cdn` (needs a domain in the plan), `web`
+(`tls`, `wss`, `h2`, `grpc`, direct, reverse and through Cloudflare), `nontcp` (`icmp`, `udp` and the raw carriers) and `all`
+(the Normal and Extended rows together, without the anti-censor variants). `--carriers K,K...` tests only the rows you name,
+each as `carrier/kind` with the kind `d` (direct), `c` (through Cloudflare) or `r` (reverse), such as
+`tcp/d,tls/r,udp/d/hop`. Rows the exit server's plan does not have are reported (`ATMISS=` in the output of a job) and the rest
+is tested. `--use` and `auto-use` take rows of any preset, and a Cloudflare row is matched without its number of edges,
+since a new scan can find another number.
 
 **Test methodology (3.3.0).** Measurement is duration-based, not a fixed size, so slow start cannot decide the winner.
 Screening runs a throw-away client per variant with 8 streams: the probe starts at 8 MB each way and moves to 16 MB
@@ -2659,7 +2661,7 @@ by the Go manager never paired. 3.6.1 makes the pairing a thing of its own:
   to it that answers within 6 s is reused), then asks the ports (`--map` without a terminal, duplicate target ports
   deduplicated), creates the tunnel on the exit server through the pairing (`tunnel.create`, carrier `auto`, the map's
   target ports; if the default name is taken there, the exit server picks a free one) and builds this side from the
-  token that returns. When this run just tested the route for pairing (Normal, Anti-censor quick or full), those
+  token that returns. When this run just tested the route for pairing (Normal, Anti-censor or Anti-censor full), those
   measurements are reused on the new tunnel — showing the ranked pick table in the console (with `s`/`q` skip keys
   during the test) and honouring `--pick bond` in the panel and CLI — so the route is tested once. Choosing Extended
   pairs on Normal first and then runs the Extended test against the new tunnel's full auto plan (which carries the

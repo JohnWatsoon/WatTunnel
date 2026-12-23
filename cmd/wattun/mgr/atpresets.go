@@ -10,25 +10,26 @@ import (
 // The test presets that are a selection of the Normal and Extended rows (5.0.0). A preset names rows by avKey
 // (carrier/kind: d direct, c through Cloudflare, r reverse), so it keeps working when labels change.
 type atSelect struct {
-	label, desc, est, key string // key: the letter in the console's box
+	label, desc, est, key string // key: the letter in the console's box; the ones without are only --test NAME
 	keep                  func(v variant) bool
 }
 
-var atSelectOrder = []string{"quick", "direct", "cdn", "web", "nontcp", "all"}
+// the selections the console offers. The others overlap with these and only made the menu long (owner, 2026-12-23).
+var atSelectOrder = []string{"quick", "direct"}
 
 var atSelects = map[string]atSelect{
 	"quick": {"Quick", "the usual winners only", "~1 min", "s", func(v variant) bool {
 		return slices.Contains([]string{"tcp/d", "tls/d", "wss/d", "udp/d", "tcp/r", "tls/r"}, avKey(v))
 	}},
 	"direct": {"Direct only", "this server dials out", "~1-2 min", "o", func(v variant) bool { return v.Kind == "d" && !isExtCarrier(v.Car) }},
-	"cdn":    {"Cloudflare only", "wss and grpc, needs a domain", "~1 min", "c", func(v variant) bool { return v.Kind == "c" }},
-	"web": {"Looks like HTTPS", "tls, wss, h2, grpc, both ways", "~1-2 min", "w", func(v variant) bool {
+	"cdn":    {"Cloudflare only", "", "", "", func(v variant) bool { return v.Kind == "c" }},
+	"web": {"Looks like HTTPS", "", "", "", func(v variant) bool {
 		return slices.Contains([]string{"tls", "wss", "h2", "grpc"}, v.Car)
 	}},
-	"nontcp": {"Without TCP", "ping, udp and raw carriers", "~2-4 min", "n", func(v variant) bool {
+	"nontcp": {"Without TCP", "", "", "", func(v variant) bool {
 		return v.Car == "udp" || v.Car == "icmp" || IsRawCarrier(v.Car) || isExtCarrier(v.Car) && v.Car != "ptcp"
 	}},
-	"all": {"Everything", "every carrier, both ways", "~3-6 min", "e", func(variant) bool { return true }},
+	"all": {"Everything", "", "", "", func(variant) bool { return true }},
 	// custom keeps the rows named with --carriers
 	"custom": {"Your selection", "", "", "", func(v variant) bool { return slices.Contains(atOnly, avKey(v)) }},
 }
