@@ -263,6 +263,12 @@ func scepterApplyLocalCarrier(name, carrier string, params map[string]string, li
 	if err := SetValue(name, "carrier", carrier); err != nil {
 		return err
 	}
+	if params["sessions"] == "" && (!sessionsCarrierOK(carrier) || IsReverse(name)) {
+		_ = UnsetValue(name, "sessions")
+	}
+	if params["conns"] == "" && !IsPoolList(carrier) {
+		_ = UnsetValue(name, "conns")
+	}
 	if listenPort > 0 {
 		if host := scepterPeerHost(name); host != "" {
 			if err := SetValue(name, "peer", JoinHP(host, strconv.Itoa(listenPort))); err != nil {

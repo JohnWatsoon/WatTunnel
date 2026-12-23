@@ -3632,7 +3632,7 @@ func autoApply(name string, ch atChoice, tuneKeys []string) error {
 	// strip the variant keys, then write the new ones
 	drop := map[string]bool{"carrier": true, "peer": true, "path": true, "sni": true,
 		"host": true, "reverse": true, "listen": true, "fp": true, "ech": true,
-		"ech-cache": true, "tls-frag": true, "udp-hop": true}
+		"ech-cache": true, "tls-frag": true, "udp-hop": true, "sessions": true, "conns": true}
 	var out []string
 	for _, l := range strings.Split(mustRead(f), "\n") {
 		k := yamlKey(l)

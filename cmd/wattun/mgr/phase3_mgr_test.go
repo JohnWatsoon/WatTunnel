@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -343,5 +344,39 @@ func TestAtTuneSkipConn(t *testing.T) {
 		if got := atTuneSkipConn(tc.sessions, tc.conns); got != tc.skip {
 			t.Errorf("atTuneSkipConn(%d, %d) = %v, want %v", tc.sessions, tc.conns, got, tc.skip)
 		}
+	}
+}
+
+func TestAutoApplyDropsStaleSessionsForShapedAndReverse(t *testing.T) {
+	oldP, oldQ, oldV, oldE, oldR := P, atQuiet, atVerify, engineVer, sysdRun
+	P.Conf, P.Run = t.TempDir(), t.TempDir()
+	atQuiet, atVerify, engineVer = true, false, func() string { return "9.9.9" }
+	sysdRun = func(args ...string) error { return nil }
+	defer func() { P, atQuiet, atVerify, engineVer, sysdRun = oldP, oldQ, oldV, oldE, oldR }()
+
+	f := filepath.Join(P.Conf, "t.yml")
+
+	// Case 1: direct multi-session tcp -> shaped raw carrier (xfrm-ipsec) must drop sessions and conns.
+	if err := os.WriteFile(f, []byte("mode: client\ncarrier: tcp\npeer: 198.51.100.7:443\nsessions: 8\nconns: 16\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := autoApply("t", atChoice{Carrier: "xfrm-ipsec", Peer: "198.51.100.7", Label: "xfrm-ipsec (shape only)"}, nil); err != nil {
+		t.Fatalf("autoApply shaped: %v", err)
+	}
+	got := mustRead(f)
+	if !strings.Contains(got, "carrier: xfrm-ipsec") || strings.Contains(got, "sessions:") || strings.Contains(got, "conns:") {
+		t.Fatalf("shaped switch left stale keys:\n%s", got)
+	}
+
+	// Case 2: direct multi-session tcp -> reverse tls with newly tuned conns must drop sessions and keep conns.
+	if err := os.WriteFile(f, []byte("mode: client\ncarrier: tcp\npeer: 198.51.100.7:443\nsessions: 8\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := autoApply("t", atChoice{Carrier: "tls", Peer: "198.51.100.7:17344", Rev: "1", Extra: "conns: 8", Label: "tls reverse"}, []string{"conns"}); err != nil {
+		t.Fatalf("autoApply reverse: %v", err)
+	}
+	got = mustRead(f)
+	if !strings.Contains(got, "reverse: true") || !strings.Contains(got, "conns: 8") || strings.Contains(got, "sessions:") {
+		t.Fatalf("reverse switch left stale sessions or dropped conns:\n%s", got)
 	}
 }

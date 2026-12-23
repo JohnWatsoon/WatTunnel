@@ -1184,6 +1184,12 @@ func changeKey(n string) {
 	if !keepres {
 		drop = append(drop, "fake-sni", "fake-mode", "fake-ttl", "pool-rotate", "pool-rotate-bytes", "fp", "ech", "tls-frag")
 	}
+	if !sessionsCarrierOK(t.Carrier) || t.Rev == "1" {
+		drop = append(drop, "sessions")
+	}
+	if !IsPoolList(t.Carrier) {
+		drop = append(drop, "conns")
+	}
 	dropStaleKeys(n, drop)
 	_ = SetValue(n, "carrier", t.Carrier)
 	_ = SetValue(n, "peer", t.Peer)
