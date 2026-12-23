@@ -766,7 +766,7 @@ func iranYML(p iranParams) string {
 		} else if p.Rev {
 			Warn("--sessions ignored: not supported in reverse mode")
 		} else if !sessionsCarrierOK(p.Carrier) {
-			Warn("--sessions ignored: not supported with carrier '" + p.Carrier + "' (needs one udp/tcp/tls/ws/wss/h2/h2c/grpc carrier)")
+			Warn("--sessions ignored: not supported with carrier '" + p.Carrier + "' (needs one udp/tcp/tls/ws/wss/h2/h2c/grpc/gre-tcp/ipip-tcp carrier)")
 		} else {
 			n := p.Sessions
 			if n > engMaxSessions {
@@ -1425,16 +1425,28 @@ func ipPrivateStr(s string) bool {
 }
 
 // sessions_carrier_ok: the engine accepts -sessions > 1 only for one
-// udp/tcp/tls/ws/wss/h2/h2c/grpc carrier (not a bond).
+// udp/tcp/tls/ws/wss/h2/h2c/grpc/gre-tcp/ipip-tcp carrier (not a bond).
 func sessionsCarrierOK(c string) bool {
 	if strings.Contains(c, "+") {
 		return false
 	}
 	switch c {
-	case "udp", "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc":
+	case "udp", "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre-tcp", "ipip-tcp":
 		return true
 	}
 	return false
+}
+
+// dropUnusableCounts takes sessions and conns out of NAME's config when its carrier or direction cannot use them. The
+// engine exits on a left-over sessions > 1, so call it after every change of carrier or reverse.
+func dropUnusableCounts(name string) {
+	car := Cfg(name, "carrier")
+	if IsReverse(name) || !sessionsCarrierOK(car) {
+		_ = UnsetValue(name, "sessions")
+	}
+	if !IsPoolList(car) && !isKernTun(car) {
+		_ = UnsetValue(name, "conns")
+	}
 }
 
 // p2LastPort: the port of the token peer's first endpoint.

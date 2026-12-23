@@ -202,7 +202,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	icmpType := fs.String("icmp-type", "echo", "icmp carrier: echo|timestamp - the ICMP request type the client sends (the server answers with the matching reply: 8/0, 13/14); both ends must use the same. info|mask are accepted, but the Linux kernel does not answer them")
 	carrier := fs.String("carrier", "icmp", "icmp|udp|tcp|tls|ws|wss|h2|h2c|grpc|gre|ipip|gre-tcp|ipip-tcp|sit|6to4|xfrm-ipsec|etherip|l2tpv3|fou-gre|gue-ipip|vxlan|geneve|dnscrypt-udp|ntp-direct|openvpn-dco|srtp-direct (gre-tcp/ipip-tcp: the tcp pool inside a GRE/IPIP device that Linux builds, 4.7.2 both ends; gre/ipip: IP protocol 47/4 on a raw socket, root and Linux, -peer is a bare IP like icmp, 3.2.0 on both ends; sit/6to4/xfrm-ipsec/etherip/l2tpv3: F19 raw-tier shaped carriers, IP protocol 41/41/50/97/115 on a raw socket, root and Linux, bare-IP -peer, 3.3.0 on both ends; fou-gre/gue-ipip/vxlan/geneve/dnscrypt-udp/ntp-direct/openvpn-dco/srtp-direct: F19 UDP-shaped carriers, the udp carrier with a fixed per-protocol header and conventional port (5555/6080/4789/6081/443/123/1194/5004, an explicit port wins), client dials -peer host:port, server listens on -listen, 3.3.0 on both ends; F19 shapes are wattun-internal: both ends must use the same name, they do not talk to the real protocol; all but icmp/gre/ipip and the F19 raw shapes: client dials -peer host:port, server listens on -listen; h2 through Cloudflare: not supported, use grpc or wss); join several with '+' (icmp+udp+tcp) to bond them into ONE session that survives any one being blocked; then -peer / -listen are the defaults and -peer-NAME / -listen-NAME (e.g. -peer-udp, -listen-tcp, also keys in the config file) override them per carrier; fortress = alias the manager writes for blackout mode (icmp+tcp+tls+wss+udp on ports 80/443/8443/53)")
 	udpListen := fs.String("listen", ":4443", "server, udp carrier: address to listen on (the F19 UDP-shaped carriers listen on their conventional port when this is not set)")
-	conns := fs.Int("conns", 0, "client, tcp/tls carrier: connections in the pool (0 = auto-tuned from host hardware: 8 on lean VPS, 16 on 2-CPU/2GB+, 24-32 on 4+ cores)")
+	conns := fs.Int("conns", 0, "client, tcp/tls carrier: connections in each session's pool (0 = auto-tuned from host hardware: 8 on lean VPS, 16 on 2-CPU/2GB+, 24-32 on 4+ cores; 64 at most over all sessions)")
 	poolRotate := fs.String("pool-rotate", "0", "client, pool carriers (tcp|tls|ws|wss|h2|grpc): recycle each healthy pool connection after this long, so no flow shows a months-stable lifetime; accepts 30m, 4h or seconds; jittered +/-40% per connection so the redials never line up; 0 = off (2.8.0; a -reverse server dials too, so it honours it since 3.0.2)")
 	poolRotateBytes := fs.String("pool-rotate-bytes", "0", "client, pool carriers, with -pool-rotate or alone: also recycle each healthy pool connection after this many bytes handed to its socket (500MB, 4GB, 300k; 1MB = 1e6); jittered +/-25% like the time axis; whichever limit hits first recycles (2.8.1; a -reverse server honours it since 3.0.2)")
 	tcpCC := fs.String("tcp-cc", wat.PoolTCPCC, "tcp|tls|ws|wss|h2|h2c|grpc: TCP congestion control set on every pool socket, Linux (bbr ignores random loss, the kernel default cubic halves the window on it; 'system' keeps the kernel default; 2.4.18, before: system)")
@@ -622,7 +622,8 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	if !opts.daemonMode && nTun > 1 && hp.TotalRAMMB > 0 && (*memBudget <= 0 || os.Getenv("GOMEMLIMIT") == "") {
 		log.Printf("%d tunnel configs in %s: memory defaults split %d ways (limit %d MB, mem-budget %d MB unless set)", nTun, filepath.Dir(*cfgPath), nTun, memLim>>20, memBud>>20)
 	}
-	if *conns <= 0 {
+	autoConns := *conns <= 0
+	if autoConns {
 		*conns = hp.DefaultPoolConns
 		nPool := 0
 		for _, b := range bases {
@@ -648,6 +649,9 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		} else {
 			*nSess = 1
 		}
+	}
+	if autoConns && *nSess > 1 { // every session has its own pool, and the server counts them all against one address
+		*conns = hp.ConnsFor(*nSess)
 	}
 	if *reverse && !anyPool && !seen["icmp"] && !seen["udp"] {
 		return tunnelExitError{code: 2, msg: fmt.Sprintf("-reverse needs icmp, udp or a connection-pool carrier (tcp|tls|ws|wss|h2|h2c|grpc), not %q", *carrier)}

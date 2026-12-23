@@ -24,6 +24,15 @@ type HardwareProfile struct {
 	PoolLowat        int
 }
 
+// MaxAutoConns is the most connections all sessions of one client open together when wattun picks the numbers (engine
+// defaults and Auto tune): half of poolMaxPerIP, because a restart or a handover holds the old and the new pool at once.
+const MaxAutoConns = 64
+
+// ConnsFor is the pool size of each of N sessions when -conns is not set.
+func (p HardwareProfile) ConnsFor(sessions int) int {
+	return min(p.DefaultPoolConns, max(1, MaxAutoConns/max(1, sessions)))
+}
+
 var (
 	hostProfileOnce sync.Once
 	hostProfile     HardwareProfile

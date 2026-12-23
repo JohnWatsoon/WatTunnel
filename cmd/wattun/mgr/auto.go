@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
 // =====================================================================================
@@ -3629,6 +3631,10 @@ func autoApply(name string, ch atChoice, tuneKeys []string) error {
 	drop := map[string]bool{"carrier": true, "peer": true, "path": true, "sni": true,
 		"host": true, "reverse": true, "listen": true, "fp": true, "ech": true,
 		"ech-cache": true, "tls-frag": true, "udp-hop": true}
+	// tuned for the old type; the engine exits when sessions > 1 meets a carrier or direction without them (PR 13)
+	if Cfg(name, "carrier") != ch.Carrier || IsReverse(name) != (ch.Rev == "1") {
+		drop["sessions"], drop["conns"] = true, true
+	}
 	var out []string
 	for _, l := range strings.Split(mustRead(f), "\n") {
 		k := yamlKey(l)
@@ -3757,11 +3763,18 @@ func atTune(sel []int) (tune string, keys []string, mb int) {
 	}
 	best := atScore(target)
 	var extra []string
+	sessions := 1
+	if strings.Contains(knobs, "sessions:") {
+		sessions = wat.HostProfile().DefaultSessions // what the engine runs until a value is kept
+	}
 	for _, kv := range strings.Fields(knobs) {
 		k := strings.SplitN(kv, ":", 2)[0]
 		keys = append(keys, k)
 		kept := ""
 		for _, v := range strings.Split(strings.SplitN(kv, ":", 2)[1], ",") {
+			if k == "conns" && sessions*atoi(v) > wat.MaxAutoConns {
+				continue
+			}
 			// one synthetic probe variant per value, cloned from the target
 			avAdd(k+" "+v, av[target].Car, av[target].Kind, av[target].Peer, av[target].Port,
 				av[target].SNI, av[target].FP, av[target].ECH, av[target].Frag, av[target].FS, av[target].FM,
@@ -3775,6 +3788,9 @@ func atTune(sel []int) (tune string, keys []string, mb int) {
 			}
 		}
 		if kept != "" {
+			if k == "sessions" {
+				sessions = atoi(kept)
+			}
 			extra = append(extra, "-"+k+"="+kept)
 			tune += k + ": " + kept + "\n"
 		}

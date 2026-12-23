@@ -81,3 +81,21 @@ func TestProfileForResources(t *testing.T) {
 		})
 	}
 }
+
+// All sessions of a client share the server's limit per address; the hosts' normal pairs stay as they were.
+func TestConnsForFitsServerLimit(t *testing.T) {
+	if 2*MaxAutoConns > poolMaxPerIP {
+		t.Fatalf("a restart holds two pools for a moment: 2 x %d does not fit in %d", MaxAutoConns, poolMaxPerIP)
+	}
+	for _, r := range [][2]int{{1, 1024}, {2, 2048}, {2, 4096}, {8, 16384}} {
+		p := profileForResources(r[0], r[1])
+		if got := p.ConnsFor(p.DefaultSessions); got != p.DefaultPoolConns {
+			t.Errorf("%d CPU, %d MB: the normal %d connections became %d", r[0], r[1], p.DefaultPoolConns, got)
+		}
+		for n := 1; n <= 16; n++ {
+			if c := p.ConnsFor(n); c < 1 || n*c > MaxAutoConns {
+				t.Errorf("%d CPU, %d MB: %d sessions x %d connections", r[0], r[1], n, c)
+			}
+		}
+	}
+}

@@ -24,3 +24,44 @@ func TestAutoApplyReverseListenHasColon(t *testing.T) {
 		t.Errorf("config after switch:\n%s", b)
 	}
 }
+
+// sessions and conns belong to the carrier they were tuned for. Left behind after a switch, sessions > 1 made the engine
+// exit on every carrier without it, and the switch rolled back (PR 13).
+func TestAutoApplyDropsOtherTypesCounts(t *testing.T) {
+	oldP, oldQ, oldV, oldE, oldR := P, atQuiet, atVerify, engineVer, sysdRun
+	P.Conf, P.Run = t.TempDir(), t.TempDir()
+	atQuiet, atVerify, engineVer = true, false, func() string { return "9.9.9" }
+	sysdRun = func(...string) error { return nil }
+	defer func() { P, atQuiet, atVerify, engineVer, sysdRun = oldP, oldQ, oldV, oldE, oldR }()
+	f := filepath.Join(P.Conf, "t.yml")
+	for _, c := range []struct {
+		name     string
+		ch       atChoice
+		tuned    []string
+		has, not []string
+	}{
+		{"shape", atChoice{Carrier: "xfrm-ipsec", Peer: "198.51.100.7"}, nil, nil, []string{"sessions:", "conns:"}},
+		{"bond", atChoice{Carrier: "tcp+udp", Peer: "198.51.100.7:20443"}, nil, nil, []string{"sessions:", "conns:"}},
+		{"reverse, conns tuned again", atChoice{Carrier: "tcp", Peer: "198.51.100.7:17344", Rev: "1", Extra: "conns: 4"},
+			[]string{"conns"}, []string{"conns: 4"}, []string{"sessions:"}},
+		{"same type, other port", atChoice{Carrier: "tcp", Peer: "198.51.100.7:20999"}, nil, []string{"sessions: 8", "conns: 6"}, nil},
+	} {
+		if err := os.WriteFile(f, []byte("mode: client\ncarrier: tcp\npeer: 198.51.100.7:20443\nsessions: 8\nconns: 6\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := autoApply("t", c.ch, c.tuned); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		got := mustRead(f)
+		for _, w := range c.has {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s: lost %q:\n%s", c.name, w, got)
+			}
+		}
+		for _, w := range c.not {
+			if strings.Contains(got, w) {
+				t.Errorf("%s: kept %q:\n%s", c.name, w, got)
+			}
+		}
+	}
+}

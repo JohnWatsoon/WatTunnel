@@ -64,8 +64,8 @@ const scepterMaxTunnels = 64
 const scepterUnitsPerTunnel = 4
 
 // scepterVerify is how long a unit op waits for the liveness verify: systemd start/stop is sub-second, 6 s
-// covers a loaded host.
-const scepterVerify = 6 * time.Second
+// covers a loaded host. A var so the tests can shrink it.
+var scepterVerify = 6 * time.Second
 
 // fileScepterOps implements wat.ScepterOps against the tunnel directory and systemd. unit/active are function
 // fields so tests run the whole validate→backup→apply→verify→rollback flow without systemd: they record the
@@ -197,7 +197,7 @@ func newFileScepterOps(conf, self string, known func(string) bool, logf func(str
 		active: func(name string) bool {
 			if sup := activeSupervisor(); sup != nil {
 				st, ok := sup.Tunnels()[name]
-				return ok && st.State == "active"
+				return ok && st.State == "active" // not "starting": waitActive would accept a config that cannot start, and skip the rollback
 			}
 			return exec.Command("systemctl", "is-active", "--quiet", unitPrefix()+"@"+name).Run() == nil
 		},
@@ -828,6 +828,12 @@ func (o *fileScepterOps) checkBindCollisions(name string, binds map[int]string) 
 func (o *fileScepterOps) portUsers(exclude string) map[int]string {
 	out := map[int]string{}
 	addActiveMetricsPorts(out)
+	if b, err := os.ReadFile(o.path(exclude, "yml")); err == nil { // in daemon mode that list has EXCLUDE's own port too
+		if cfg, err := parseConfig(string(b), nil); err == nil {
+			v, _ := cfg.get("metrics")
+			delete(out, scepterPortOf(v))
+		}
+	}
 	files, _ := filepath.Glob(filepath.Join(o.conf, "*.yml"))
 	for _, f := range files {
 		n := strings.TrimSuffix(filepath.Base(f), ".yml")

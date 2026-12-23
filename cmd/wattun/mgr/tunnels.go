@@ -1210,6 +1210,7 @@ func changeKey(n string) {
 			_ = SetValue(n, "listen", "\":"+rport+"\"")
 		}
 	}
+	dropUnusableCounts(n)
 	if p2Systemctl("restart", Unit(n)) != nil {
 		return
 	}

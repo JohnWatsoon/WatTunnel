@@ -1,17 +1,21 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/JohnWatsoon/WatTunnel/internal/daemonctl"
+	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
 // TestSupervisorPerTunnelConfigIsolation verifies two tunnels with conflicting flags (-loss-ceiling, -governor,
@@ -232,5 +236,91 @@ func TestSupervisorStartWaitsForOldInstance(t *testing.T) {
 	}
 	if err := s.Stop("a"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Remote edits in daemon mode. The tunnel's own metrics port, open in this very process, is not a collision (4.7.0
+// refused every edit of a running tunnel with "port_busy"). An edit that stops the tunnel from starting is taken back:
+// "starting" must not pass for "it came up", the engine reads the bad value only after that.
+func TestScepterEditInDaemonMode(t *testing.T) {
+	confDir, runDir := t.TempDir(), t.TempDir()
+	t.Setenv("WAT_RUN", runDir)
+	old := scepterVerify
+	scepterVerify = time.Second
+	defer func() { scepterVerify = old }()
+	f := filepath.Join(confDir, "t1.yml")
+	cfg := fmt.Sprintf("mode: server\nkey: rollback-test-key\ncarrier: udp\nlisten: 127.0.0.1:%d\nmetrics: 127.0.0.1:%d\npairing: false\nports:\n  - 20001\n", freeUDPPort(t), freeTCPPort(t))
+	if err := os.WriteFile(f, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sup := newSupervisor(confDir, runDir, "")
+	activeSup.Store(sup)
+	defer func() {
+		sup.Close()
+		activeSup.Store(nil)
+	}()
+	if err := sup.Start("t1"); err != nil {
+		t.Fatal(err)
+	}
+	active := func() bool { return sup.Tunnels()["t1"].State == "active" }
+	waitDaemon(t, 5*time.Second, "t1 active", active)
+
+	o := newFileScepterOps(confDir, "self", nil, t.Logf)
+	if p, code := o.Edit("t1", wat.ScepterPatch{Ports: "20001,20002"}); code != wat.CodeOK {
+		t.Fatalf("a new port was refused: %d %v", code, p)
+	}
+	good, _ := os.ReadFile(f)
+	p, code := o.Edit("t1", wat.ScepterPatch{Set: map[string]string{"max-sessions": "0"}})
+	if code == wat.CodeOK || p["rolled_back"] != true {
+		t.Errorf("answer %d %v, want a failure that was rolled back", code, p)
+	}
+	if b, _ := os.ReadFile(f); string(b) != string(good) {
+		t.Errorf("the old config is not back:\n%s", b)
+	}
+	waitDaemon(t, 5*time.Second, "t1 active on the old config", active)
+}
+
+// sessions set, conns left to the engine: all sessions together stay under the server's limit per address (128).
+// 4.7.1 opened its normal number per session, 512 for 16 sessions on a 4-CPU host.
+func TestAutoConnsSharedBySessions(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var open atomic.Int64
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			open.Add(1)
+			go func() {
+				_, _ = io.Copy(io.Discard, c)
+				open.Add(-1)
+				c.Close()
+			}()
+		}
+	}()
+	f := filepath.Join(t.TempDir(), "c.yml")
+	cfg := fmt.Sprintf("mode: client\nkey: conns-test-key\ncarrier: tcp\npeer: %s\nmetrics: 127.0.0.1:%d\npairing: false\nsessions: 16\nports:\n  - %d:20001\n", ln.Addr(), freeTCPPort(t), freeTCPPort(t))
+	if err := os.WriteFile(f, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- runTunnel(ctx, []string{"-config", f}, tunnelRunOpts{daemonMode: true, logf: func(string, ...any) {}})
+	}()
+	want := int64(16 * wat.HostProfile().ConnsFor(16))
+	waitDaemon(t, 10*time.Second, "the pools", func() bool { return open.Load() >= want })
+	time.Sleep(500 * time.Millisecond) // anything over the limit shows up right behind
+	if n := open.Load(); n != want {
+		t.Errorf("16 sessions opened %d connections, want %d", n, want)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("client: %v", err)
 	}
 }

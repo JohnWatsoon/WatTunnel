@@ -435,6 +435,7 @@ func setDirection(n string) bool {
 		}
 		SetValue(n, "reverse", "true")
 	}
+	dropUnusableCounts(n)
 	if cr == "icmp" {
 		if kreplyWanted(n) {
 			kreplyOffer()

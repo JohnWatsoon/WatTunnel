@@ -254,6 +254,9 @@ func scepterRestoreLocal(name string, saved []scepterLocalSave) error {
 	return nil
 }
 
+// scepterLocalKeys are the keys scepterApplyLocalCarrier may change, for the revert.
+var scepterLocalKeys = []string{"carrier", "peer", "path", "sni", "sessions", "conns"}
+
 // scepterApplyLocalCarrier mirrors a carrier.change on the local yml: the
 // carrier itself, the peer port from the response's listen (listen is Kharej's
 // bind — what Iran dials), and every param that was sent except listen, so
@@ -282,6 +285,7 @@ func scepterApplyLocalCarrier(name, carrier string, params map[string]string, li
 			return err
 		}
 	}
+	dropUnusableCounts(name)
 	return nil
 }
 
@@ -349,7 +353,7 @@ func scepterFollowLocal(pair, remote, carrier string, params map[string]string, 
 			return true
 		}
 	}
-	saved := scepterSaveLocal(local, "carrier", "peer", "path", "sni")
+	saved := scepterSaveLocal(local, scepterLocalKeys...)
 	if err := scepterApplyLocalCarrier(local, carrier, params, listenPort); err != nil {
 		Err("Rewriting " + local + ".yml failed: " + err.Error())
 		Hint("Exit server's '" + remote + "' is on " + carrier + "; fix the file by hand or change it back there.")

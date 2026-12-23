@@ -180,6 +180,8 @@ func TestDaemonRoutingAndBatchedHeal(t *testing.T) {
 		tunnels: map[string]daemonctl.TunnelStatus{
 			"ir-1": {Name: "ir-1", State: "active", Enabled: true, Uptime: "1h 5m", UptimeSec: 3900, Restarts: 2},
 			"ir-2": {Name: "ir-2", State: "inactive", Enabled: true, UptimeSec: 0},
+			"ir-3": {Name: "ir-3", State: "starting", Enabled: true, UptimeSec: 0},
+			"ir-4": {Name: "ir-4", State: "failed", Enabled: true, UptimeSec: 0},
 		},
 	}
 	ts := httptest.NewServer(daemonctl.NewHandler(mock))
@@ -194,8 +196,8 @@ func TestDaemonRoutingAndBatchedHeal(t *testing.T) {
 		return fmt.Errorf("should not call systemctl for tunnel units")
 	}
 
-	if !IsActive(Unit("ir-1")) || IsActive(Unit("ir-2")) {
-		t.Fatal("IsActive did not reflect daemon state")
+	if !IsActive(Unit("ir-1")) || IsActive(Unit("ir-2")) || !IsActive(Unit("ir-3")) || IsActive(Unit("ir-4")) {
+		t.Fatal("IsActive did not reflect daemon state: active and starting are up, inactive and failed are not")
 	}
 	if !IsEnabled(Unit("ir-1")) {
 		t.Fatal("IsEnabled did not reflect daemon state")

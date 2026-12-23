@@ -118,8 +118,11 @@ func bondAddReverse(n, c string, say func(string)) error {
 		}
 	}
 	SetValue(n, "listen-"+leg, "\":"+ps+"\"")
+	counts := scepterSaveLocal(n, "sessions", "conns")
 	SetValue(n, "carrier", cr+"+"+leg)
+	dropUnusableCounts(n) // a bond runs one session
 	if err := bondRestart(n); err != nil {
+		_ = scepterRestoreLocal(n, counts)
 		bondRevUndoHere(n, leg, cr, ps)
 		undoThere()
 		return fmt.Errorf("%s did not restart; both servers put back: %v", n, err)
@@ -134,6 +137,7 @@ func bondAddReverse(n, c string, say func(string)) error {
 		}
 	}
 	refused, err := undoThere()
+	_ = scepterRestoreLocal(n, counts)
 	bondRevUndoHere(n, leg, cr, ps)
 	why := fmt.Sprintf("the exit server could not reach %s:%s (a firewall in front of this server, or the path blocks that direction)", ip, ps)
 	if err != nil || refused != "" {
@@ -768,6 +772,7 @@ func bondingMenu(n string) {
 				}
 				SetValue(n, "peer-icmp", tok.Peer)
 				SetValue(n, "carrier", cr+"+icmp")
+				dropUnusableCounts(n)
 				Ok("Updated carrier: " + Cfg(n, "carrier"))
 				restart("Restart '" + n + "' to apply the new bond?")
 			default:
@@ -778,6 +783,7 @@ func bondingMenu(n string) {
 				}
 				SetValue(n, "peer-"+nc, JoinHP(tok.Peer, p))
 				SetValue(n, "carrier", cr+"+"+nc)
+				dropUnusableCounts(n)
 				Ok("Updated carrier: " + Cfg(n, "carrier"))
 				if !IsPool(nc) && Cfg(n, "fake-sni")+Cfg(n, "pool-rotate")+Cfg(n, "pool-rotate-bytes") != "" {
 					Warn("The " + nc + " leg carries no fake-SNI or rotation: only tcp/tls/ws/wss/h2/h2c/grpc legs are disguised.")

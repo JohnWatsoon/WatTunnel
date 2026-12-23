@@ -112,7 +112,7 @@ func TuneLive(name string) error {
 		}
 		for _, v := range strings.Split(vals, ",") {
 			// with no value set the engine picks one itself: trying that same number again is no test
-			if v != kn.orig && !(kn.orig == "" && v == liveAuto(k, kind, hp)) {
+			if v != kn.orig && !(kn.orig == "" && v == liveAuto(k, kind, hp, atoi(Cfg(name, "sessions")))) {
 				kn.vals = append(kn.vals, v)
 			}
 		}
@@ -128,18 +128,30 @@ func TuneLive(name string) error {
 	step, gain, last := 0, 1.0, 0.0
 	for _, kn := range plan {
 		k, first := kn.k, true
-		auto := liveAuto(k, kind, hp)
+		sessions, conns := atoi(Cfg(name, "sessions")), atoi(Cfg(name, "conns")) // as the steps before this one left them
+		auto := liveAuto(k, kind, hp, sessions)
 		if kn.orig != "" {
 			auto = ""
 		}
 		tuneEmit("TUNECUR=%s|%s|%s", k, kn.orig, auto)
+		vals := liveVals(k, kind, kn.vals, hp, sessions, conns)
+		for _, v := range kn.vals {
+			if !slices.Contains(vals, v) {
+				Say(fmt.Sprintf("  %s %s: skipped, all sessions together stay at %d connections or fewer", k, v, wat.MaxAutoConns))
+				tuneEmit("TUNEROW=%s|%s|-1", k, v)
+				total--
+			}
+		}
+		if len(vals) == 0 {
+			continue
+		}
 		label := func(v string) string {
 			if v == "" {
 				return "now"
 			}
 			return v
 		}
-		res := tuneSearch(kn.vals, func(v string) float64 {
+		res := tuneSearch(vals, func(v string) float64 {
 			step++
 			tuneEmit("TUNESTEP=%d/%d", step, total)
 			tuneEmit("TUNENOW=%s|%s", k, label(v))
@@ -274,9 +286,34 @@ func liveKnobs(kind, carrier string, hp wat.HardwareProfile) string {
 	return strings.TrimSpace(out + " " + win)
 }
 
+// liveVals is VALS without those that make no sense next to the SESSIONS and CONNS the tunnel runs now (0 = not set):
+// the exit server takes a limited number of connections from one address, and all sessions share it.
+func liveVals(k, kind string, vals []string, hp wat.HardwareProfile, sessions, conns int) []string {
+	auto := ""
+	if k == "sessions" && sessions < 1 || k == "conns" && conns < 1 {
+		auto = liveAuto(k, kind, hp, sessions)
+	}
+	if sessions < 1 {
+		sessions = max(1, atoi(liveAuto("sessions", kind, hp, 0)))
+	}
+	return slices.DeleteFunc(slices.Clone(vals), func(v string) bool {
+		s, c := sessions, conns
+		switch k {
+		case "sessions":
+			s = atoi(v)
+		case "conns":
+			c = atoi(v)
+		default:
+			return false
+		}
+		return v == auto || IsPool(kind) && s*c > wat.MaxAutoConns
+	})
+}
+
 // liveAuto is the number the engine uses for a key that is not set, "" when it is not known here (a bond splits its
-// connections between the legs, a reverse tunnel's are dialed by the exit server).
-func liveAuto(k, kind string, hp wat.HardwareProfile) string {
+// connections between the legs, a reverse tunnel's are dialed by the exit server). SESSIONS is the tunnel's own setting,
+// 0 when it has none: the pool of each session gets smaller with more of them.
+func liveAuto(k, kind string, hp wat.HardwareProfile, sessions int) string {
 	switch {
 	case k == "win-max":
 		return fmt.Sprint(hp.WinCap >> 20)
@@ -285,7 +322,10 @@ func liveAuto(k, kind string, hp wat.HardwareProfile) string {
 	case k == "sessions":
 		return fmt.Sprint(hp.DefaultSessions)
 	case k == "conns":
-		return fmt.Sprint(hp.DefaultPoolConns)
+		if sessions < 1 {
+			sessions = hp.DefaultSessions
+		}
+		return fmt.Sprint(hp.ConnsFor(sessions))
 	}
 	return ""
 }

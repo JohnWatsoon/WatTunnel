@@ -1682,6 +1682,9 @@ field evidence:
 | reverse | `conns` 4/8/32 |
 | bond (datagram or pool legs) | `conns` 4/8/32/64 |
 
+Since 4.7.2 a `conns` value is skipped when all sessions together would open more than 64 connections (the exit server
+takes 128 from one address).
+
 `sessions` is never tuned on a bond or a reverse tunnel (the engine refuses it there), and `max-mbps`/`fec` are not
 tuned (`icmp` keeps its 16 MB/s reroute guard, and `fec: auto` must match on the exit server). `mtu`, `win-max`, `batch` and
 `loss-ceiling` are no longer probed: their effect on the test pair sat inside the run-to-run noise. A value given on
@@ -1948,7 +1951,7 @@ The server allowlist is the **target** ports, so the exit server's list contains
 | `src-ip` | | client | Outbound source IP address for carriers (per-carrier `src-ip-NAME` in a bond). Pin it when the host has several public addresses and the routing table picks one the customers do not use. See [Traffic shape](#traffic-shape-what-a-dpi-sees-300). |
 | `port-offset` | 0 | client | Added to every listen port. Used by the second slot of a handover. |
 | `lanes` | 4 | client | ICMP identifiers to stripe over. |
-| `conns` | 0 (auto) | client (server with `reverse`) | Connections in a pool carrier. 0 picks 8 on a lean host, 16 on a standard one, 24-32 on a high-performance one (3.1.0, see "3.1.0: host-aware defaults"); older versions used 8. The engine caps a pool at 64 connections (the manager refuses larger values); with `reverse`, the exit server dials this many to the entry server. |
+| `conns` | 0 (auto) | client (server with `reverse`) | Connections in a pool carrier. 0 picks 8 on a lean host, 16 on a standard one, 24-32 on a high-performance one (3.1.0, see "3.1.0: host-aware defaults"); older versions used 8. With more `sessions` each session gets fewer, so that all of them together open 64 at most (4.7.2): the exit server takes 128 connections from one address, and a restart needs room for two pools. A value you set is used as it is, for every session. The engine caps a pool at 64 connections (the manager refuses larger values); with `reverse`, the exit server dials this many to the entry server. |
 | `pool-rotate` | 0 (off) | client, or the dialing server of a `reverse` tunnel since 3.0.2 (pool carriers: tcp, tls, ws, wss, h2, grpc) | Recycle each healthy pool connection after this long (`30m`, `4h`), so no single flow shows a months-stable lifetime; each connection's actual budget is jittered ±40 % and re-rolled on every recycle, so redials never line up into a detectable period. The session resends anything in flight, so the cost is one redial on one connection at a time. 0 = off. Since 2.8.0. |
 | `pool-rotate-bytes` | 0 (off) | client, or the dialing server of a `reverse` tunnel since 3.0.2 (pool carriers: tcp, tls, ws, wss, h2, grpc) | With or instead of `pool-rotate`: also recycle each healthy pool connection after this many bytes handed to its socket (`500MB`, `4G`, `300k`; decimal units, 1 MB = 10^6). Jittered +/-25 % like the time axis; whichever limit hits first recycles, so the byte axis does not betray the time axis's jitter. 0 = off. Since 2.8.1. |
 | `mtu` | 0 (carrier default) | both | Datagram size cap, including header and tag. 256-1400 for icmp, udp, gre and ipip; up to 16384 for the pool carriers; a bond uses the smallest bound of its legs. |
@@ -2136,7 +2139,7 @@ Every flag can also be a config key. Flags win over the file.
 | `-src-ip ADDR` | | Client: outbound source IP address for carriers (per-carrier `-src-ip-NAME` in a bond). |
 | `-port-offset N` | 0 | Added to every client listen port. |
 | `-lanes N` | 4 | ICMP identifiers. |
-| `-conns N` | 0 (auto) | Pool connections. |
+| `-conns N` | 0 (auto) | Pool connections of each session. Not set: up to 32 by host, and 64 at most over all sessions (4.7.2). |
 | `-pool-rotate D` | `0` (off) | Client, pool carriers: recycle a healthy connection after this long (`30m`, `4h`, seconds), jittered ±40%; 0 = off (2.8.0; a `reverse` server that dials honours it since 3.0.2). |
 | `-pool-rotate-bytes N` | `0` (off) | With or instead of `-pool-rotate`: also recycle after this many bytes (`500MB`, `4GB`, `300k`), jittered ±25%; 0 = off (2.8.1; `reverse` server since 3.0.2). |
 | `-mtu N` | 0 | Datagram cap. |
@@ -2490,7 +2493,8 @@ sampling CPU: 16 streams at 100 MB/s move 200 MB in 2 s.
 
 `sessions: N` (client only; the server needs no change, it already tells sessions apart by their random id) runs N
 independent sessions to the same server, each with its own carrier (`conns` connections of a pool carrier, or its own
-udp socket), its own pacer and its own session id. Why: one session has one receive goroutine and one send
+udp socket), its own pacer and its own session id. Without `conns` in the config each
+session gets a smaller pool, so that all of them together open 64 connections at most (4.7.2). Why: one session has one receive goroutine and one send
 goroutine, and every stream starts with a 4 MB flow-control window (2.4.0 grows it, see below; before that one stream moved at
 most about 4 MB / RTT) (measured on a simulated lossless link: 59 MB/s at 40 ms, 29 at 100 ms, 15 at 200 ms). Through a CDN
 from the entry server the RTT under load is far above the ICMP path's 40 ms, which is what kept one session at 16-18 MB/s while
@@ -3637,7 +3641,8 @@ built-in `/speedtest`, 16 streams, default settings, `bench/pair.sh`:
   stays at the engine's auto value. Values given with `--sessions`, `--conns`, `--mtu` or a preset are not tested.
   Bonds and reverse tunnels are not tuned. On the test pair: tcp kept the auto values (sessions 4 +7 %, 8 -50 %), udp
   kept `sessions: 4` (61 vs 47 MB/s down+up). It takes 30-70 s. Switching an auto tunnel to another type drops the
-  tuned settings, because a value for one type can break another (the engine refuses `sessions` with icmp).
+  tuned settings, because a value for one type can break another (the engine refuses `sessions` with icmp). Since 4.7.2
+  this holds for every way to change the carrier, the bond or the direction.
   The unattended re-test of auto-heal does not tune.
 - Not changed: `loss-ceiling` stays opt-in for udp. On this pair (UDP shaped to ~270 Mbit/s) it cut retransmits from
   33.5k to 3.8k but halved upload (50 to 23 MB/s).
@@ -4086,8 +4091,9 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   | bond | `conns` 4/8/16/32, `win-max` |
   | reverse | `conns` 4/8/16/24/32/48 (set on the exit server through the pairing, and compared with its automatic number), `win-max` |
 
-  `win-max` tries 8/16/32/64, up to a 64th of the host's RAM in MB. A run takes 5 to 10 minutes and each try restarts
-  the tunnel. Before 4.7.2 the current setting was measured once without a restart and each candidate right after one,
+  Values that would open more than 64 connections in all sessions together are skipped and shown as `n/a`: the exit
+  server takes 128 from one address. `win-max` tries 8/16/32/64, up to a 64th of the host's RAM in MB. A run takes
+  5 to 10 minutes and each try restarts the tunnel. Before 4.7.2 the current setting was measured once without a restart and each candidate right after one,
   with 8 MB split over all sessions and streams, so ramp-up favoured the default. A result of "already at its fastest"
   is still common: the defaults follow the host's CPU count and RAM. Before 4.0.11 Auto tune re-tested every carrier.
 - **Re-test carriers works on every entry tunnel** (4.1.1). An auto tunnel (`NAME.auto`) tests against its own
@@ -4311,7 +4317,13 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
   the Extended carrier test. (3) The service units let old `iptables` versions take their lock, so `ptcp` rules work there too.
   (4) New setting `kernel-forward`: Linux carries the users' TCP itself for about half the CPU, see
   [Linux forwarding](#linux-forwarding-kernel-forward-472). (5) `iran-firewall` no longer saves the rules of running tunnels
-  into `/etc/iptables/rules.v4`.
+  into `/etc/iptables/rules.v4`. (6) Single-daemon mode: a carrier switch no longer gives up on a tunnel that is still
+  starting (based on PR #13 by amirradmansh73-lgtm), and an edit from the entry server's panel or manager is no longer
+  refused because of the edited tunnel's own metrics port (update the exit server for this one). (7) All sessions of a
+  tunnel together open 64 connections at most when wattun picks the number, in the engine and in both tuning steps: the
+  exit server takes 128 from one address, and 8 sessions used to open 256 (PR #13). (8) `sessions` and `conns` leave the
+  config when a tunnel moves to a carrier, a bond or a direction that cannot use them, because the engine does not start
+  with a left-over `sessions`; an undo puts them back (PR #13).
 - **4.7.1: correct CPU and connection numbers in the panel, working offline bundle.** Wire-compatible; either end can be updated first. (1) The panel no longer shows false 90-100 % CPU spikes. (2) In single-daemon mode each tunnel counts only its own connections (three tunnels used to report the total three times). (3) `wattun bundle` works again: in 4.7.0 it always stopped with `Checksum mismatch for SHA256SUMS`, because it looked for that file inside its own list. (4) The Go manager reads the anti-censorship presets and shaped-carrier MTU limits from the engine instead of keeping copies. (5) Uploads over `ptcp` and over udp with `udp-hop` no longer stall: they stood at 0-2 MB/s on a 1 Gbit, 40 ms bench link and now fill it (update the entry server for this). (6) `spray`: two clients behind one IP address no longer get each other's packets (exit server). (7) Batched system calls are on by default for every datagram carrier, busy streams write to the local socket in larger pieces, and acks are spaced out above about 12,000 packets per second: less CPU at high rates. (8) In single-daemon mode, restarting or deleting a tunnel no longer leaves background loops behind, and a start after a slow stop waits for the old instance. (9) Bonds of udp with a TCP carrier (`udp+tcp`, `udp+tls`, ...) no longer get stuck near 0.2-2 MB/s in one direction after a transfer in the other: on the bench a download after an upload went from 1 to 107 MB/s. The sending end needs the update, so update both. (10) Datagram carriers no longer resend everything on paths with a round trip above about 120 ms: they gave up on every packet before its first ack could arrive. (11) `udp-hop`, `spray`, `ptcp` and bonds with a hopping leg cope with routes of different length: arrived packets are no longer resent, and a longer route is no longer taken for a queue that holds the rate at the floor. The receiving end reports what arrived, so update both ends. (12) A bond no longer freezes when a filter cuts one carrier in one direction only; both ends need the update. (13) A bond that loses the faster of two carriers moves to the other one at speed instead of crawling for 10-17 s. On a real Iran-Kharej pair, capped at 3 MB/s, a `udp+tcp` bond with `udp-hop` downloaded at 2.66-2.70 MB/s in 10 of 10 runs; before, 0-2.2 MB/s. (14) `udp-hop` also changes the port once it is 250 ms old, so the exit server reaches a client that sends little after a filter cut its port (entry server). Routes that cut a flow after fewer than about 100 packets in both directions together still stall a download.
 - **4.7.0: single-daemon multi-tunnel supervisor (`wattund.service`), native Go manager/heal (bash removed), remote Kharej daemon switching over Scepter & Web Panel, and per-tunnel isolation.** Wire-compatible with older peers (`daemon.mode` returns `unknown_cmd` on pre-4.7.0 servers). Runs all enabled `/etc/wattun/*.yml` tunnels inside one unified `wattun -daemon` process managed over `/run/wattun/daemon.sock` (`internal/daemonctl`), cutting live RAM on a 52-tunnel exit server from 629 MB to 71–84 MB (−87% to −89%) and a 3-tunnel production entry server (617 active streams) from 110 MB to 53 MB, with `wattun heal` running in ~80–105 ms. Fresh installs default to single-daemon mode (`--per-unit` opts out); upgrades keep existing `wattun@*` units running until switched via `wattun daemon enable` (with automatic 8 s health rollback) or the Web Panel's System / Exit servers controls. Removed legacy bash `wattun-manager` and `test-manager.sh` (`install.sh` symlinks `/usr/local/bin/wattun-manager -> /usr/local/bin/wattun`). Fixed `wattun-panel` `SIGTERM` shutdown (`panel.RunContext`), isolated per-tunnel `Batch`/`LossCeiling`/`Governor`/`tcp-cc`/`dns-relay-upstream`/`ScepterState.SetHostInfo`, and added a 60 s idle heap scavenger. Details: `docs/release-notes/v4.7.0.md`.
 - **4.6.3–4.6.6: core CPU/RAM optimization & field hotfixes.** Eliminated the `poolConn.fill` 100% CPU busy-loop, fixed the `Session.outStack` 52× allocation leak and 32 KB/conn TCP copy heap growth, gated the fake-SNI sniffer behind an idle SYN-only BPF filter, unlocked `udp-hop` congestion floor (1.12 → 26.40 MB/s), auto-scaled bonded `-conns`, fixed trim carriers & low speed limits (PR #10), fixed stuck auto carrier-test state and reverse companion backoff, and added idle heap scavenging. Details: `docs/release-notes/v4.6.3.md` through `v4.6.6.md`.

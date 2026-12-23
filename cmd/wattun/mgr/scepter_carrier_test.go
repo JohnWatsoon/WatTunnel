@@ -800,3 +800,36 @@ func TestScepterChannelForReverseSibling(t *testing.T) {
 		t.Fatalf("two reverse pairs are ambiguous: made rides its own legacy channel, got %q", got)
 	}
 }
+
+// A carrier change takes out the sessions and conns the new carrier cannot use, and a revert brings them back.
+func TestScepterCarrierChangeCounts(t *testing.T) {
+	dir := scepterCarrierTestConf(t)
+	yml := "mode: client\ncarrier: tcp\npeer: 198.51.100.7:20443\nsessions: 8\nconns: 6\n"
+	for _, c := range []struct {
+		carrier     string
+		params      map[string]string
+		sess, conns string
+	}{
+		{"tls", nil, "8", "6"},
+		{"gre-tcp", nil, "8", "6"},
+		{"udp", nil, "8", ""},
+		{"icmp", nil, "", ""},
+		{"tcp+udp", nil, "", "6"},
+		{"tcp", map[string]string{"reverse": "true"}, "", "6"},
+	} {
+		writeTestYml(t, dir, "ir", yml)
+		saved := scepterSaveLocal("ir", scepterLocalKeys...)
+		if err := scepterApplyLocalCarrier("ir", c.carrier, c.params, 0); err != nil {
+			t.Fatal(err)
+		}
+		if s, n := Cfg("ir", "sessions"), Cfg("ir", "conns"); s != c.sess || n != c.conns {
+			t.Errorf("%s %v: sessions %q conns %q, want %q and %q", c.carrier, c.params, s, n, c.sess, c.conns)
+		}
+		if err := scepterRestoreLocal("ir", saved); err != nil {
+			t.Fatal(err)
+		}
+		if s, n := Cfg("ir", "sessions"), Cfg("ir", "conns"); s != "8" || n != "6" {
+			t.Errorf("%s: after the revert sessions %q conns %q, want 8 and 6", c.carrier, s, n)
+		}
+	}
+}

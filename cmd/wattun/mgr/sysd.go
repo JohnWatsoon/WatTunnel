@@ -121,7 +121,8 @@ func daemonSystemctl(args []string) (bool, error) {
 		if err != nil {
 			return true, err
 		}
-		if st, exists := ts[name]; exists && st.State == "active" {
+		// a restart answers while the tunnel is still "starting"; waitLink took that for a stopped tunnel and gave up
+		if st, exists := ts[name]; exists && (st.State == "active" || st.State == "starting") {
 			return true, nil
 		}
 		return true, fmt.Errorf("inactive")

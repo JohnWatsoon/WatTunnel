@@ -100,3 +100,26 @@ func TestBondAddReverseLegLeftOnExit(t *testing.T) {
 		t.Errorf("undo carrier = %q", c)
 	}
 }
+
+// A bond runs one session: with sessions left in the file the engine exits, so the new leg never came up. The undo puts
+// the old number back.
+func TestBondAddReverseSessions(t *testing.T) {
+	dir, _, _ := bondRevSetup(t, "tls")
+	if err := SetValue("ir", "sessions", "4"); err != nil {
+		t.Fatal(err)
+	}
+	var withLeg string
+	bondRestart = func(string) error {
+		if withLeg == "" {
+			withLeg = mustRead(filepath.Join(dir, "ir.yml"))
+		}
+		return nil
+	}
+	bondAddReverse("ir", "tls", func(string) {})
+	if !strings.Contains(withLeg, "carrier: tls+tls-rev") || strings.Contains(withLeg, "sessions:") {
+		t.Errorf("the bond started with:\n%s", withLeg)
+	}
+	if y := mustRead(filepath.Join(dir, "ir.yml")); !strings.Contains(y, "sessions: 4") {
+		t.Errorf("sessions not put back:\n%s", y)
+	}
+}
