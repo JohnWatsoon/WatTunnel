@@ -568,7 +568,7 @@ wattun bond-add-rev NAME tls   # paired Iran tunnel: add tls-rev, a leg the exit
 wattun bond-del-rev NAME tls-rev  # take that leg out on both servers
 wattun move-ports FROM TO "8443:443,53/udp" # move port mappings between Iran tunnels (4.0.3)
 wattun rename OLD NEW          # rename a tunnel on this server; its other side keeps its own name (4.0.11)
-wattun tune-live NAME          # Auto tune: keep the carrier, try each sessions/conns value on the live tunnel, keep the fastest (4.0.11)
+wattun tune-live NAME          # Auto tune: keep the carrier, try other values of its speed settings on the live tunnel, keep what wins (4.0.11)
 wattun auto-use NAME "tcp :443"            # switch an auto Iran tunnel to a tested variant by its result label, no re-test
 wattun auto-use NAME "tcp :443,udp :51820" # several labels of one kind (direct or reverse) = a bond
 wattun bond-mode NAME balanced|active-backup|replicate|adaptive  # bonded tunnel: set bond-mode and restart
@@ -3959,11 +3959,25 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   tunnel also reaches its `-r` and `-e-SHAPE` halves (hot reload, no restart): the entry side may run on any of
   them. Move ports and the other exit-side edits find the exit tunnel by `host.tunnel` (see `scepter.hello`),
   not by this tunnel's name; before, a pair named `iran`/`kharej` failed with "the exit server has no tunnel iran".
-- **Auto tune** (4.0.11) keeps the carrier and runs `wattun tune-live NAME`: the carrier's tuning values
-  (`sessions`, `conns`, the same lists the carrier test tunes with) are tried one by one on the live tunnel,
-  measured with an 8 MB speed test each way, and a value is kept only when it is over 10 % faster. A reverse
-  tunnel's `conns` is set on the exit server through the pairing. Each try restarts the tunnel. Before 4.0.11 Auto tune
-  re-tested every carrier.
+- **Auto tune** (4.0.11) keeps the carrier and runs `wattun tune-live NAME`, which tries other values of the settings
+  that change its speed, on the live tunnel. Since 4.7.2 every value is measured the same way, the current one
+  included: restart, link up, 2 s to settle, one transfer thrown away, then about 4 s in each direction (8 to 256 MB).
+  Each value runs once; the best one then meets the current setting again in turns, and it is kept only when the median
+  of its three runs is over 5 % faster. Without a value in the config, the number the engine picked for the host is
+  not tried again.
+
+  | Tunnel | Values tried |
+  |---|---|
+  | one pool carrier | `sessions` 1/2/4/8, `conns` 4/8/16/24/32/48/64, `mtu` 8192/16384, `win-max` |
+  | `udp` | `sessions` 1/2/4, `mtu` 1200, `udp-hop` 12, `batch` off, `win-max` |
+  | `icmp` | `mtu` 1000/1400, `batch` off, `win-max` |
+  | bond | `conns` 4/8/16/32, `win-max` |
+  | reverse | `conns` 4/8/16/24/32/48 (set on the exit server through the pairing, and compared with its automatic number), `win-max` |
+
+  `win-max` tries 8/16/32/64, up to a 64th of the host's RAM in MB. A run takes 5 to 10 minutes and each try restarts
+  the tunnel. Before 4.7.2 the current setting was measured once without a restart and each candidate right after one,
+  with 8 MB split over all sessions and streams, so ramp-up favoured the default. A result of "already at its fastest"
+  is still common: the defaults follow the host's CPU count and RAM. Before 4.0.11 Auto tune re-tested every carrier.
 - **Re-test carriers works on every entry tunnel** (4.1.1). An auto tunnel (`NAME.auto`) tests against its own
   plan. A tunnel made with one fixed carrier (e.g. a hand-made reverse `ws`) is tested through its pairing:
   The exit server makes a second, auto tunnel `TWIN-autoN` with the same ports (`tunnel.create` carrier `auto`, exit server

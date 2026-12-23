@@ -2,13 +2,20 @@ package mgr
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
-// TuneLive is Auto tune (4.0.11): it keeps the tunnel's carrier and re-measures it with each value of that
-// carrier's tuning settings (sessions, conns), keeping the fastest. No other carrier is tested. Each try restarts
-// the tunnel, so open connections drop for a few seconds per try. A reverse tunnel's conns live on Kharej (the
-// dialing side) and are set there through the pairing; the rest is this side's config.
+// TuneLive is Auto tune (4.0.11): it keeps the tunnel's carrier and re-measures it with other values of the settings
+// that change its speed (liveKnobs), keeping one only when it wins a back-to-back check. No other carrier is tested.
+// Each try restarts the tunnel, so open connections drop for a few seconds per try. A reverse tunnel's conns live on
+// Kharej (the dialing side) and are set there through the pairing; the rest is this side's config.
+//
+// Until 4.7.1 the current setting was measured once, warm, without a restart, against candidates measured right after
+// one, with 8 MB split over every session and stream: ramp-up decided the result and the default nearly always won.
 func TuneLive(name string) error {
 	if Role(name) != "Iran" {
 		return fmt.Errorf("auto tune runs on the entry side")
@@ -21,22 +28,25 @@ func TuneLive(name string) error {
 	case strings.Contains(car, "+"):
 		kind = "bond"
 	}
-	knobs := atTuneKnobs(kind, car)
+	hp := wat.HostProfile()
+	knobs := liveKnobs(kind, car, hp)
 	if knobs == "" {
-		Ok(car + " has no sessions or connections setting to tune; nothing changed.")
+		Ok(car + " has no setting to tune; nothing changed.")
 		return nil
 	}
-	if rev && !IsPaired(name) {
+	remote := func(k string) bool { return rev && k == "conns" } // the dialing side holds it
+	needTwin := rev && strings.Contains(knobs, "conns:")
+	if needTwin && !IsPaired(name) {
 		return fmt.Errorf("a reverse tunnel's connections are set on the exit server, and %s is not paired", name)
 	}
 	twin := ""
-	if rev {
+	if needTwin {
 		if twin = KharejTwin(name, nil); twin == "" {
 			return fmt.Errorf("could not tell which tunnel on the exit server is %s's other side", name)
 		}
 	}
 	set := func(k, v string) error {
-		if rev {
+		if remote(k) {
 			_, refused, err := KharejCall(name, "tunnel.edit", map[string]any{"name": twin, "set": map[string]string{k: v}})
 			if err == nil && refused != "" {
 				err = fmt.Errorf("Exit server refused: %s", refused)
@@ -48,76 +58,242 @@ func TuneLive(name string) error {
 		}
 		return Restart(Unit(name))
 	}
+	reset := func(k, orig string) error { // back to the value the tunnel came with
+		if remote(k) { // Kharej's old value is not known here: the default is what every candidate is compared with
+			_, refused, err := KharejCall(name, "tunnel.edit", map[string]any{"name": twin, "drop": []string{k}})
+			if err == nil && refused != "" {
+				err = fmt.Errorf("Exit server refused: %s", refused)
+			}
+			return err
+		}
+		if orig != "" {
+			return set(k, orig)
+		}
+		if err := UnsetValue(name, k); err != nil {
+			return err
+		}
+		return Restart(Unit(name))
+	}
+	mbDown, mbUp := 0, 0
+	// score measures the running setting the same way every time: link up, settle, one transfer thrown away to open the
+	// windows, then both directions for about tuneSecs each.
 	score := func() float64 {
 		if !waitLink(name, 25) {
 			return 0
 		}
+		time.Sleep(2 * time.Second)
 		d, _ := SpeedTestOnce(name, "down", 8)
-		u, _ := SpeedTestOnce(name, "up", 8)
+		if mbDown == 0 {
+			u, _ := SpeedTestOnce(name, "up", 8)
+			if !d.OK || !u.OK {
+				return 0
+			}
+			mbDown, mbUp = atProbeMB(d.MBps, tuneSecs, tuneMaxMB), atProbeMB(u.MBps, tuneSecs, tuneMaxMB)
+		}
+		d, _ = SpeedTestOnce(name, "down", mbDown)
+		u, _ := SpeedTestOnce(name, "up", mbUp)
 		if !d.OK || !u.OK {
 			return 0
 		}
 		return d.MBps + u.MBps
 	}
-	Say(fmt.Sprintf("  Tuning %s on %s: %s", name, car, knobs))
-	tuneEmit("TUNEPLAN=%s|%s", car, knobs)
-	tuneEmit("TUNENOW=now|")
-	base := score()
-	Say(fmt.Sprintf("  now: %.1f MB/s down+up", base))
-	tuneEmit("TUNEBASE=%.1f", base)
-	var changed []string
+	type knob struct {
+		k, orig string
+		vals    []string
+	}
+	var plan []knob
+	var shown []string
+	total := 0
 	for _, kv := range strings.Fields(knobs) {
 		k, vals, _ := strings.Cut(kv, ":")
-		orig := Cfg(name, k) // "" for a reverse tunnel (Kharej holds it) or an engine default
-		best, keep := base, ""
-		tuneEmit("TUNECUR=%s|%s", k, orig)
+		kn := knob{k: k}
+		if !remote(k) {
+			kn.orig = Cfg(name, k)
+		}
 		for _, v := range strings.Split(vals, ",") {
-			if v == orig {
-				continue
-			}
-			tuneEmit("TUNENOW=%s|%s", k, v)
-			if err := set(k, v); err != nil {
-				Warn(k + " " + v + ": " + err.Error())
-				tuneEmit("TUNEROW=%s|%s|-1", k, v)
-				continue
-			}
-			s := score()
-			Say(fmt.Sprintf("  %s %s: %.1f MB/s", k, v, s))
-			tuneEmit("TUNEROW=%s|%s|%.1f", k, v, s)
-			if s > best*1.1 { // 10 %: below that it is noise between two runs
-				best, keep = s, v
+			// with no value set the engine picks one itself: trying that same number again is no test
+			if v != kn.orig && !(kn.orig == "" && v == liveAuto(k, kind, hp)) {
+				kn.vals = append(kn.vals, v)
 			}
 		}
-		tuneEmit("TUNEKEEP=%s|%s|%.1f", k, keep, best)
-		switch {
-		case keep != "":
-			changed = append(changed, k+" "+keep)
-			base = best
-			if err := set(k, keep); err != nil {
-				return err
+		if len(kn.vals) > 0 {
+			plan = append(plan, kn)
+			shown = append(shown, k+":"+strings.Join(kn.vals, ","))
+			total += 1 + len(kn.vals) + 2*tuneRechecks
+		}
+	}
+	Say(fmt.Sprintf("  Tuning %s on %s: %s", name, car, strings.Join(shown, " ")))
+	tuneEmit("TUNEPLAN=%s|%s", car, strings.Join(shown, " "))
+	var changed []string
+	step, gain, last := 0, 1.0, 0.0
+	for _, kn := range plan {
+		k, first := kn.k, true
+		auto := liveAuto(k, kind, hp)
+		if kn.orig != "" {
+			auto = ""
+		}
+		tuneEmit("TUNECUR=%s|%s|%s", k, kn.orig, auto)
+		label := func(v string) string {
+			if v == "" {
+				return "now"
 			}
-		case rev: // Kharej's old value is not known here: the default is the safe way back
-			_, _, _ = KharejCall(name, "tunnel.edit", map[string]any{"name": twin, "drop": []string{k}})
-		case orig != "":
-			_ = set(k, orig)
-		default:
-			_ = UnsetValue(name, k)
-			_ = Restart(Unit(name))
+			return v
+		}
+		res := tuneSearch(kn.vals, func(v string) float64 {
+			step++
+			tuneEmit("TUNESTEP=%d/%d", step, total)
+			tuneEmit("TUNENOW=%s|%s", k, label(v))
+			var err error
+			if v == "" {
+				err = reset(k, kn.orig)
+			} else {
+				err = set(k, v)
+			}
+			if err != nil {
+				Warn(k + " " + label(v) + ": " + err.Error())
+				tuneEmit("TUNEROW=%s|%s|-1", k, label(v))
+				return -1
+			}
+			s := score()
+			Say(fmt.Sprintf("  %s %s: %.1f MB/s down+up", k, label(v), s))
+			tuneEmit("TUNEROW=%s|%s|%.1f", k, label(v), s)
+			if v == "" && first && last == 0 {
+				tuneEmit("TUNEBASE=%.1f", s)
+			}
+			first = false
+			return s
+		})
+		last = res.best
+		tuneEmit("TUNEKEEP=%s|%s|%.1f", k, res.keep, res.best)
+		if res.keep == "" {
+			if err := reset(k, kn.orig); err != nil {
+				return fmt.Errorf("could not put %s back: %v", k, err)
+			}
+			continue
+		}
+		changed = append(changed, k+" "+res.keep)
+		if res.cur > 0 {
+			gain *= res.best / res.cur
+		}
+		Say(fmt.Sprintf("  keeping %s %s: %.1f against %.1f MB/s, tried in turns", k, res.keep, res.best, res.cur))
+		if err := set(k, res.keep); err != nil {
+			return err
 		}
 	}
 	waitLink(name, 25)
-	tuneEmit("TUNEDONE=%.1f|%s", base, strings.Join(changed, ", "))
+	tuneEmit("TUNEGAIN=%.3f", gain)
+	tuneEmit("TUNEDONE=%.1f|%s", last, strings.Join(changed, ", "))
 	if len(changed) == 0 {
-		Ok(fmt.Sprintf("%s already runs at its fastest settings (%.1f MB/s)", car, base))
+		Ok(fmt.Sprintf("%s already runs at its fastest settings (%.1f MB/s): nothing beat them by %d %% in repeated tries", car, last, tuneMargin))
 		return nil
 	}
-	Ok(fmt.Sprintf("Tuned %s: %s (%.1f MB/s down+up)", car, strings.Join(changed, ", "), base))
+	Ok(fmt.Sprintf("Tuned %s: %s (%.1f MB/s down+up, %.0f %% faster)", car, strings.Join(changed, ", "), last, (gain-1)*100))
 	return nil
 }
 
-// tuneEmit prints the panel's machine lines (TUNEPLAN=car|knobs, TUNEBASE=score, TUNECUR=key|value now,
-// TUNENOW=key|value under test, TUNEROW=key|value|score (-1: could not set), TUNEKEEP=key|value kept|score,
-// TUNEDONE=score|changes) for the Auto tune card; a terminal never sees them.
+const (
+	tuneSecs     = 4.0 // each direction of one measurement lasts about this long
+	tuneMaxMB    = 256 // the exit server's cap for one stream
+	tuneRechecks = 2   // extra runs of the best candidate and of the current setting, in turns
+	tuneMargin   = 5   // percent the candidate's median must win by
+)
+
+type tuneResult struct {
+	keep      string  // the value to keep, "" = the current one
+	best, cur float64 // the median of the setting that stays, and of the current one
+}
+
+// tuneSearch finds the value that beats the current setting (""). Every value is measured once; the best one then
+// meets the current setting again in turns, so a route that gets faster or slower meanwhile hits both, and the medians
+// decide. measure answers 0 or less for a setting that did not work.
+func tuneSearch(vals []string, measure func(v string) float64) tuneResult {
+	cur := []float64{measure("")}
+	top, topScore := "", 0.0
+	for _, v := range vals {
+		if s := measure(v); s > topScore {
+			top, topScore = v, s
+		}
+	}
+	// 10 % behind after one run each: not worth the restarts of a second look
+	if top == "" || topScore < cur[0]*0.9 {
+		return tuneResult{best: cur[0], cur: cur[0]}
+	}
+	cand := []float64{topScore}
+	for i := 0; i < tuneRechecks; i++ {
+		if i%2 == 0 {
+			cur = append(cur, measure(""))
+			cand = append(cand, measure(top))
+		} else {
+			cand = append(cand, measure(top))
+			cur = append(cur, measure(""))
+		}
+	}
+	c, n := median(cur), median(cand)
+	if n > c*(1+tuneMargin/100.0) {
+		return tuneResult{keep: top, best: n, cur: c}
+	}
+	return tuneResult{best: c, cur: c}
+}
+
+func median(v []float64) float64 {
+	s := slices.Sorted(slices.Values(v))
+	return s[len(s)/2]
+}
+
+// liveKnobs is what Auto tune tries for a carrier. It is wider than the carrier test's own list (atTuneKnobs), which
+// has to stay short because it runs after every test. Every setting works against an exit server of any version.
+func liveKnobs(kind, carrier string, hp wat.HardwareProfile) string {
+	win := "win-max:"
+	for _, mb := range []int{8, 16, 32, 64} {
+		if hp.TotalRAMMB == 0 || mb <= hp.TotalRAMMB/64 { // a window is memory per busy stream
+			win += fmt.Sprintf("%d,", mb)
+		}
+	}
+	win = strings.TrimSuffix(win, ",")
+	if strings.HasSuffix(win, ":") {
+		win = ""
+	}
+	var out string
+	switch kind {
+	case "reverse":
+		if carrier == "icmp" || carrier == "udp" {
+			return win
+		}
+		return strings.TrimSpace("conns:4,8,16,24,32,48 " + win) // only conns is set on the exit server
+	case "bond":
+		out = "conns:4,8,16,32"
+	case "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc":
+		out = "sessions:1,2,4,8 conns:4,8,16,24,32,48,64 mtu:8192,16384"
+	case "udp":
+		out = "sessions:1,2,4 mtu:1200 udp-hop:12 batch:off"
+	case "icmp":
+		out = "mtu:1000,1400 batch:off"
+	default:
+		return win // a raw or shaped carrier: its packet size and batching belong to its shape
+	}
+	return strings.TrimSpace(out + " " + win)
+}
+
+// liveAuto is the number the engine uses for a key that is not set, "" when it is not known here (a bond splits its
+// connections between the legs, a reverse tunnel's are dialed by the exit server).
+func liveAuto(k, kind string, hp wat.HardwareProfile) string {
+	switch {
+	case k == "win-max":
+		return fmt.Sprint(hp.WinCap >> 20)
+	case kind == "bond" || kind == "reverse":
+		return ""
+	case k == "sessions":
+		return fmt.Sprint(hp.DefaultSessions)
+	case k == "conns":
+		return fmt.Sprint(hp.DefaultPoolConns)
+	}
+	return ""
+}
+
+// tuneEmit prints the panel's machine lines (TUNEPLAN=car|knobs, TUNESTEP=run/most runs, TUNEBASE=first
+// score, TUNECUR=key|value now|the engine's own number when none is set, TUNENOW=key|value under test ("now" = the
+// current one), TUNEROW=key|value|score (-1: could not set; a value measured again sends a new row), TUNEKEEP=key|value
+// kept|score, TUNEGAIN=factor over the old settings, TUNEDONE=score|changes) for the Auto tune card; a terminal never sees them.
 func tuneEmit(f string, a ...any) {
 	if machineOut() {
 		fmt.Fprintf(Stdout, f+"\n", a...)
