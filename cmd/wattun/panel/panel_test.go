@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -233,7 +234,12 @@ func TestOutsideSecretIsNginx404(t *testing.T) {
 func TestNoFingerprintBeforeLogin(t *testing.T) {
 	s, _ := newTestServer(t, "")
 	re := regexp.MustCompile(`(?i)wat ?tun`)
-	for _, p := range []string{"/", "/" + testPath + "/", "/" + testPath + "/app.js", "/" + testPath + "/app.css", "/" + testPath + "/api/me"} {
+	pages := []string{"/", "/" + testPath + "/", "/" + testPath + "/app.css", "/" + testPath + "/api/me"}
+	mods, _ := fs.Glob(webFS, "web/*.js")
+	for _, m := range mods {
+		pages = append(pages, "/"+testPath+"/"+path.Base(m))
+	}
+	for _, p := range pages {
 		w := do(s, "GET", p, "", nil)
 		hdr, _ := json.Marshal(w.Header())
 		if re.Match(w.Body.Bytes()) || re.Match(hdr) {
@@ -389,19 +395,38 @@ func must(t *testing.T, f string) io.Reader {
 	return bytes.NewReader(b)
 }
 
-// app.js runs inside an IIFE: pages.js reaches its helpers only through window.PANEL (P.x). A bare call to one
-// throws a ReferenceError on click, which once left every drawer and Kharej button dead.
-func TestPagesUseOnlyExportedHelpers(t *testing.T) {
-	app, _ := fs.ReadFile(webFS, "web/app.js")
-	pages, _ := fs.ReadFile(webFS, "web/pages.js")
-	for _, m := range regexp.MustCompile(`(?m)^(?:async )?function (\w+)\(`).FindAllSubmatch(app, -1) {
-		n := string(m[1])
-		if regexp.MustCompile(`function ` + n + `\(|(?:const|let) ` + n + `\b|\{[^}]*\b` + n + `\b[^}]*\}=P`).Match(pages) {
-			continue // pages.js has its own, or destructures it from P
+// The pages are ES modules: one import of a name its file does not export stops the whole panel from starting, and
+// a module that is not preloaded costs a round trip to the far server.
+func TestModulesImportOnlyExportedNames(t *testing.T) {
+	files, _ := fs.Glob(webFS, "web/*.js")
+	index, _ := fs.ReadFile(webFS, "web/index.html")
+	src := map[string][]byte{}
+	for _, f := range files {
+		src[path.Base(f)], _ = fs.ReadFile(webFS, f)
+		if !bytes.Contains(index, []byte(`<link rel="modulepreload" href="`+path.Base(f)+`">`)) {
+			t.Errorf("%s is not preloaded in index.html", f)
 		}
-		if loc := regexp.MustCompile(`(?:^|[^.\w])` + n + `\(`).FindIndex(pages); loc != nil {
-			t.Errorf("pages.js calls app.js-private %s() at byte %d; use P.%s", n, loc[0], n)
+	}
+	n := 0
+	for f, b := range src {
+		for _, m := range regexp.MustCompile(`(?m)^import \{([^}]*)\} from '\./([^']+)'`).FindAllSubmatch(b, -1) {
+			from, ok := src[string(m[2])]
+			if !ok {
+				t.Errorf("%s imports the missing file %s", f, m[2])
+				continue
+			}
+			for _, name := range strings.Split(string(m[1]), ",") {
+				name, _, _ = strings.Cut(strings.TrimSpace(name), " as ")
+				n++
+				if q := regexp.QuoteMeta(name); !regexp.MustCompile(`(?m)\bexport (?:async )?(?:function|const|let) (?:.*,)?`+q+`(?:[^\w$]|$)`).Match(from) &&
+					!regexp.MustCompile(`\bexport \{(?:[^}]*[^\w$])?`+q+`[^\w$]`).Match(from) {
+					t.Errorf("%s imports %s, which %s does not export", f, name, m[2])
+				}
+			}
 		}
+	}
+	if n < 100 {
+		t.Fatalf("only %d imports found: the pattern no longer matches", n)
 	}
 }
 
@@ -417,7 +442,7 @@ func TestStaticRevalidatesAndGzips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := io.ReadAll(zr); !bytes.Contains(b, []byte("window.PANEL")) {
+	if b, _ := io.ReadAll(zr); !bytes.Contains(b, []byte("from './ui.js'")) {
 		t.Fatal("gzip body is not app.js")
 	}
 	if w := do(s, "GET", "/"+testPath+"/app.js", "", map[string]string{"If-None-Match": tag}); w.Code != 304 || w.Body.Len() != 0 {

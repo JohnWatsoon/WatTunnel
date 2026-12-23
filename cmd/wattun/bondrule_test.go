@@ -10,7 +10,7 @@ import (
 )
 
 // The engine is the one judge of which carriers may join a '+'-bond. The manager's pickers (mgr.CanBond) and the
-// panel's (pages.js SHAPED + NOBOND) must agree with it exactly: in 4.5.0 they did not know spray and ptcp were
+// panel's (jobs.js SOLO) must agree with it exactly: in 4.5.0 they did not know spray and ptcp were
 // single-carrier, an auto plan bonded spray, and the new tunnel never started (field report 2026-12-05).
 func engineBondRefused(n string) bool {
 	other := "udp"
@@ -29,19 +29,17 @@ func TestBondRuleMatchesEngine(t *testing.T) {
 }
 
 func TestPanelBondRuleMatchesEngine(t *testing.T) {
-	js, err := os.ReadFile("panel/web/pages.js")
+	js, err := os.ReadFile("panel/web/jobs.js")
 	if err != nil {
 		t.Fatal(err)
 	}
+	m := regexp.MustCompile(`const SOLO=new Set\(\[([^\]]*)\]\)`).FindSubmatch(js)
+	if m == nil {
+		t.Fatal("jobs.js has no const SOLO=new Set([...])")
+	}
 	panel := map[string]bool{}
-	for _, set := range []string{"SHAPED", "NOBOND"} {
-		m := regexp.MustCompile(`const ` + set + `=new Set\(\[([^\]]*)\]\)`).FindSubmatch(js)
-		if m == nil {
-			t.Fatalf("pages.js has no const %s=new Set([...])", set)
-		}
-		for _, q := range strings.Split(string(m[1]), ",") {
-			panel[strings.Trim(strings.TrimSpace(q), `'"`)] = true
-		}
+	for _, q := range strings.Split(string(m[1]), ",") {
+		panel[strings.Trim(strings.TrimSpace(q), `'"`)] = true
 	}
 	for _, n := range carrierNames {
 		if panel[n] != engineBondRefused(n) {

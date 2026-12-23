@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -7,8 +7,22 @@
 <meta name="referrer" content="no-referrer">
 <title>{{TITLE}}</title>
 <link rel="stylesheet" href="app.css">
-<script src="app.js" defer></script>
-<script src="pages.js" defer></script>
+<link rel="modulepreload" href="app.js">
+<link rel="modulepreload" href="ui.js">
+<link rel="modulepreload" href="store.js">
+<link rel="modulepreload" href="charts.js">
+<link rel="modulepreload" href="jobs.js">
+<link rel="modulepreload" href="live.js">
+<link rel="modulepreload" href="tunnels.js">
+<link rel="modulepreload" href="wizard.js">
+<link rel="modulepreload" href="overview.js">
+<link rel="modulepreload" href="servers.js">
+<link rel="modulepreload" href="traffic.js">
+<link rel="modulepreload" href="activity.js">
+<link rel="modulepreload" href="settings.js">
+<link rel="modulepreload" href="map.js">
+<link rel="modulepreload" href="geo.js">
+<script type="module" src="app.js"></script>
 </head>
 <body>
 
@@ -52,199 +66,11 @@
   </div>
 </section>
 
-<section id="app" class="view" hidden>
-  <div class="shell">
-  <aside class="side" aria-label="Panel">
-    <a class="sb-brand" href="#overview"><div class="mk" aria-hidden="true"></div><span id="brand"></span></a>
-    <nav class="nav" id="nav" aria-label="Sections">
-      <i class="nav-ind" id="navInd" aria-hidden="true"></i>
-      <div class="sb-g">Network</div>
-      <button data-v="overview" data-ic="grid"><span class="nl">Overview</span></button>
-      <button data-v="tunnels" data-ic="route"><span class="nl">Tunnels</span><span class="cnt n" id="cTun"></span></button>
-      <button data-v="kharej" data-ic="globe"><span class="nl">Exit servers</span><span class="cnt n" id="cKh"></span></button>
-      <button data-v="traffic" data-ic="bars"><span class="nl">Traffic</span></button>
-      <div class="sb-g">This server</div>
-      <button data-v="system" data-ic="server"><span class="nl">System</span></button>
-      <button data-v="settings" data-ic="sliders"><span class="nl">Settings</span></button>
-    </nav>
-    <div class="sb-foot">
-      <div class="sb-upd" id="sbUpd" hidden>
-        <div class="sb-ut"><i class="kdot warn" aria-hidden="true"></i><span>Version <b class="n" id="sbUpdV"></b> is out</span></div>
-        <div class="lab mt4" id="sbUpdS"></div>
-        <button class="btn pri sm mt10" id="sbUpdB" type="button" title="Update all"><span class="bl">Update all</span></button>
-      </div>
-      <div class="sb-host"><span class="host" id="hName"></span><span class="lab" id="hMeta"></span></div>
-      <div class="sb-row">
-        <span class="live lab"><i class="pulse" id="pulse"></i><span id="liveTxt">connecting</span></span>
-        <button class="av" id="theme" type="button" aria-label="Light theme"></button>
-        <a class="av" id="gh" target="_blank" rel="noopener noreferrer" hidden></a>
-        <button class="av" id="out" type="button" aria-label="Sign out"></button>
-      </div>
-    </div>
-  </aside>
-  <div class="frame main">
-    <div class="head">
-      <div><h1 id="vTitle">Overview</h1><div class="find" id="find"></div></div>
-      <div class="hact" id="hAct"></div>
-    </div>
-
-    <main id="vOverview" class="grid pane ovg">
-      <section class="card s2 c-map">
-        <div class="ch"><div class="ct">Routes <span class="lab" id="mapSub"></span></div><div class="chips" id="mapChips"></div></div>
-        <div class="mapw" id="mapw"><canvas id="map" role="img" aria-label="Map of the routes from this server to the exit servers"></canvas></div>
-        <div class="routes" id="routes"></div>
-      </section>
-      <div class="stack">
-        <section class="card">
-          <div class="ch"><div class="ct">Speed now</div><span class="chip" id="upChip"><i class="dot-g"></i><span></span></span></div>
-          <div class="big n" id="odo"></div>
-          <div class="lab mt10">upload <span class="n fg" id="upNow">0</span> MB/s · peak 24 h <span class="n fg" id="peak">0</span></div>
-          <svg class="sb" id="sbars" viewBox="0 0 300 84" preserveAspectRatio="none" aria-hidden="true"></svg>
-          <div class="dcx"><span>60 s ago</span><span id="sbTop"></span><span>now</span></div>
-          <div class="dl-kv">
-            <div><span class="lab">latency</span><span class="n" id="kvRtt">–</span></div>
-            <div><span class="lab">worst loss</span><span class="n" id="kvLoss">–</span></div>
-            <div><span class="lab">connections</span><span class="n" id="kvConns">–</span></div>
-          </div>
-        </section>
-        <section class="card c-srv">
-          <div class="ch"><div class="ct">This server</div><span class="lab" id="srvUp"></span></div>
-          <div class="rings">
-            <div class="ring" id="gCpu"><svg viewBox="0 0 100 100" aria-hidden="true"><circle class="r0" cx="50" cy="50" r="42"/><circle class="r1" cx="50" cy="50" r="42"/></svg><div class="rv"><span class="n"></span><span class="lab">load</span></div></div>
-            <div class="ring" id="gMem"><svg viewBox="0 0 100 100" aria-hidden="true"><circle class="r0" cx="50" cy="50" r="42"/><circle class="r1" cx="50" cy="50" r="42"/></svg><div class="rv"><span class="n"></span><span class="lab">ram</span></div></div>
-            <div class="ring" id="gDisk"><svg viewBox="0 0 100 100" aria-hidden="true"><circle class="r0" cx="50" cy="50" r="42"/><circle class="r1" cx="50" cy="50" r="42"/></svg><div class="rv"><span class="n"></span><span class="lab">disk</span></div></div>
-          </div>
-          <div class="kv mt14"><span>Tunnels use</span><span class="n" id="srvWat">–</span></div>
-          <div class="kv"><span>Everything else</span><span class="n" id="srvOther">–</span></div>
-          <div class="kv"><span>Clock</span><span id="srvClock">–</span></div>
-          <div class="kv"><span>Two-factor</span><span id="srv2fa">–</span></div>
-        </section>
-      </div>
-      <section class="card c-kh">
-        <div class="ch"><div class="ct">Exit servers</div><span class="lab" id="khSub"></span></div>
-        <div id="khList" class="khgrid"></div>
-      </section>
-      <section class="card s4">
-        <div class="ch"><div class="ct">Tunnels <span class="lab" id="tunN"></span></div></div>
-        <div class="tw"><table><thead><tr><th>name</th><th>carrier</th><th>status</th><th class="r">download</th><th class="r">upload</th><th class="r">latency</th><th class="r">loss</th><th>last 24 h</th><th>ports</th><th class="r"><span class="ghost">actions</span></th></tr></thead><tbody id="rows"></tbody></table></div>
-      </section>
-    </main>
-    <!-- cards that live on other pages (Tunnels: watchdog; Traffic: throughput; System: speed test); each page
-         moves its card in when it draws, and the overview code keeps filling them by id -->
-    <div id="parked" hidden>
-        <section class="card wd-card" id="wdCard">
-          <div class="ch"><div class="ct">Watchdog</div><span class="lab">last 24 h</span></div>
-          <div class="mid n" id="wdUp">–</div>
-          <div class="hm mt18" id="hm"></div><div class="wdtip" id="wdTip" role="tooltip" hidden></div>
-          <div class="hm mt2"><span class="nm ghost" id="hmPad"></span><div class="hx" id="hx"></div></div>
-          <div class="legend mt14"><div class="lg lab">no data <i class="h0"></i><i class="h1"></i> up</div><div class="lg lab"><i class="h2"></i>some <i class="h3"></i>down</div></div>
-          <div class="stats3"><div><div class="lab">outages</div><div class="v n" id="wdN">0</div></div><div><div class="lab">longest</div><div class="v n" id="wdL">–</div></div><div><div class="lab">ongoing</div><div class="v n" id="wdO">0</div></div></div>
-        </section>
-        <section class="card" id="stCard">
-          <div class="ch"><div class="ct">Speed test</div><span class="lab" id="stName"></span></div>
-          <div class="st-r"><div class="lab" id="stLab">no test yet</div><div class="mid n st-v" id="stVal">–</div><div class="lab mt4" id="stSub"></div></div>
-          <div class="mx fill" id="mx" aria-hidden="true"></div>
-          <div class="dcx"><span>older runs</span><span>latest</span></div>
-          <button class="btn sec st-btn" id="stBtn" type="button">Run test</button>
-        </section>
-      <section class="card s4 c-tp" id="tpCard">
-        <div class="ch"><div class="ct">Throughput <span class="lab tp-leg"><i class="lg-d"></i>download <i class="lg-u"></i>upload · all tunnels</span></div><div class="ochips tp-r" id="tpR" role="group" aria-label="Time range"><button class="och on" type="button" data-h="1">1 h</button><button class="och" type="button" data-h="6">6 h</button><button class="och" type="button" data-h="24">24 h</button></div></div>
-        <div class="tc"><svg id="tsvg" viewBox="0 0 640 200" role="img" aria-label="Download speed over time"></svg><div class="tt" id="tt" hidden></div></div>
-        <div class="feet">
-          <div><div class="lab">average</div><div class="v n" id="fAvg">–</div></div>
-          <div><div class="lab">peak</div><div class="v n" id="fPeak">–</div></div>
-          <div><div class="lab">lowest</div><div class="v n" id="fLow">–</div></div>
-          <div><div class="lab">moved</div><div class="v n" id="fMoved">–</div></div>
-        </div>
-      </section>
-    </div>
-
-    <main id="vTunnels" class="pane" hidden></main>
-    <main id="vKharej" class="pane" hidden></main>
-    <main id="vTraffic" class="pane" hidden></main>
-    <main id="vSystem" class="pane" hidden></main>
-
-    <main id="vSettings" class="pane grid g2 setg" hidden>
-      <section class="card">
-        <div class="ch"><div class="ct">Two-factor sign-in</div><span class="chip" id="tfChip"></span></div>
-        <div id="tfOff">
-          <p class="note">A 6-digit code from your phone on every sign-in. Works with Google Authenticator, Aegis, 2FAS, Bitwarden and the rest.</p>
-          <button class="btn pri" id="tfStart">Set up</button>
-          <div id="tfSetup" hidden>
-            <div class="qrrow"><div class="qr" id="tfQR"></div><div><div class="lab">or type this key</div><div class="key n" id="tfKey"></div><p class="note">The app shows this server's name, not what it runs.</p></div></div>
-            <div class="fld"><label for="tfCode">Code from the app</label><input id="tfCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></div>
-            <div class="err" id="tfErr" role="alert"></div>
-            <button class="btn pri" id="tfOn">Turn on</button>
-          </div>
-        </div>
-        <div id="tfOnBox" hidden>
-          <p class="note" id="tfLeft"></p>
-          <div id="tfRec" hidden><div class="lab">recovery codes, each works once, shown only now</div><pre class="rec" id="tfRecList"></pre></div>
-          <details class="mt14"><summary class="lab">Turn 2FA off</summary>
-            <div class="fld mt14"><label for="tfOffPass">Password</label><input id="tfOffPass" type="password" autocomplete="current-password"></div>
-            <div class="fld"><label for="tfOffCode">Code</label><input id="tfOffCode" inputmode="numeric" maxlength="6"></div>
-            <div class="err" id="tfOffErr" role="alert"></div>
-            <button class="btn sec danger" id="tfOffBtn">Turn off</button>
-          </details>
-        </div>
-      </section>
-      <section class="card">
-        <div class="ch"><div class="ct">Sign-in name</div></div>
-        <div class="fld"><label for="unNew">Username</label><input id="unNew" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32"></div>
-        <div class="fld"><label for="unPass">Password, to confirm</label><input id="unPass" type="password" autocomplete="current-password"></div>
-        <div class="err" id="unErr" role="alert"></div>
-        <button class="btn sec" id="unBtn">Change name</button>
-      </section>
-      <section class="card">
-        <div class="ch"><div class="ct">Password</div></div>
-        <div class="fld"><label for="pwOld">Current password</label><input id="pwOld" type="password" autocomplete="current-password"></div>
-        <div class="fld"><label for="pwNew">New password, 12 characters or more</label><input id="pwNew" type="password" autocomplete="new-password"></div>
-        <div class="err" id="pwErr" role="alert"></div>
-        <button class="btn sec" id="pwBtn">Change password</button>
-      </section>
-      <section class="card">
-        <div class="ch"><div class="ct">Sessions</div></div>
-        <p class="note">Signs out every browser, this one included.</p>
-        <button class="btn sec" id="outAll">Sign out everywhere</button>
-        <p class="note mt28">Lost access? On the server: <code data-cli="panel reset"></code> makes a new password, <code data-cli="panel 2fa-reset"></code> turns 2FA off.</p>
-      </section>
-      <div id="setMore" class="s2w setmore"></div>
-    </main>
-  </div>
-  </div>
-  <dialog id="dlg" aria-labelledby="dlgT"><form method="dialog" id="dlgF"><h2 id="dlgT"></h2><div id="dlgB"></div><div class="err" id="dlgE" role="alert"></div><div class="tools dlg-b" id="dlgA"></div></form></dialog>
-  <div class="toasts" id="toasts" aria-live="polite"></div>
-
-  <aside class="drawer" id="drawer" hidden aria-label="Tunnel">
-    <div class="dr-in">
-      <div class="dr-h">
-        <div><div class="dr-name"><span id="dName"></span><span id="dPill"></span></div><div class="lab mt4" id="dSub"></div></div>
-        <button class="qx" id="dX" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-      </div>
-      <div class="dr-route" id="dRoute"></div>
-      <div class="dstats">
-        <div><div class="lab">download</div><div class="mid n" id="dDown">–</div></div>
-        <div><div class="lab">upload</div><div class="mid n" id="dUp">–</div></div>
-        <div><div class="lab">latency</div><div class="mid n" id="dRtt">–</div></div>
-        <div><div class="lab">loss</div><div class="mid n" id="dLoss">–</div></div>
-      </div>
-      <div class="dsec dchart"><div class="dsh"><span>Last 5 minutes</span><span class="lab" id="dLegend"></span></div>
-        <div class="tc"><svg id="dChart" viewBox="0 0 640 180" role="img" aria-label="Rate over the last five minutes"></svg><div class="tt dtt" id="dtt" hidden></div></div></div>
-      <div class="dr-cols">
-      <div class="dr-col">
-      <div class="dsec"><div class="dsh"><span>Ports</span><span class="lab" id="dPortsSub"></span></div><div id="dPorts" class="pgrid"></div></div>
-      <div class="dsec"><div class="dsh"><span>Details</span></div><div class="kvs" id="dInfo"></div></div>
-      </div>
-      <div class="dr-col">
-      <div class="dsec"><div class="dsh"><span>Actions</span></div><div id="dActs" class="acts"></div></div>
-      </div>
-      </div>
-      <div class="dsec dset"><div class="dsh"><span>Settings</span><span class="lab" id="dSetSub"></span></div><div id="dSet"></div></div>
-      <div class="dsec dset"><div class="dsh"><span>Journal</span><button class="btn sec sm" id="dLogR">Refresh</button></div><pre class="log" id="dLog"></pre></div>
-      <div class="applybar" id="dApply" hidden></div>
-    </div>
-  </aside>
-</section>
-
+<div class="app" id="app" hidden>
+  <aside class="side" id="side" aria-label="Panel"></aside>
+  <main class="main" id="main"></main>
+  <nav class="bot" id="bot" aria-label="Pages"></nav>
+</div>
+<div id="toast" aria-live="polite"></div>
 </body>
 </html>

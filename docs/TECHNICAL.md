@@ -950,7 +950,7 @@ counts as reverse for `-sessions` (one session only), for the `fake-mode: sum|se
 `allow-clients` (ignored with a warning).
 
 Adding one by hand is not needed (4.5.1). On a paired entry tunnel, the Bonding screen's **Add a reverse leg** (Go
-manager), the panel's tunnel drawer row **Add a reverse leg**, or `wattun bond-add-rev NAME tls` does both ends: it
+manager), **Add a reverse leg** on the tunnel's page in the panel, or `wattun bond-add-rev NAME tls` does both ends: it
 picks a random free port here, changes the exit server through the pairing (`carrier += tls-rev`,
 `peer-tls-rev: <this server's public IP>:<port>`), opens the port in the firewall, writes `listen-tls-rev` and the
 carrier here and restarts. A ws, wss, h2, h2c or grpc leg also writes the exit server's `path` here when this
@@ -3040,8 +3040,6 @@ management channel. Since 4.1.2:
 - Light theme: `data-theme="light"` on `<html>` swaps the colour tokens (`--bg`, `--card`, `--fg`, `--on-fg`,
   `--sec`, `--track`, `--up-bg`/`--up-fg` and the rest at the top of `app.css`). The choice is kept in the browser's
   `localStorage` (`wt-theme`); without one, `prefers-color-scheme` decides. The sign-in page stays dark.
-- On screens wider than 1180 px the tunnel drawer is a full page beside the sidebar, in two columns (live numbers,
-  chart, ports, details and journal; actions and settings). Narrower screens keep the sheet.
 - The last-link confirmation names the tunnel to type.
 - Throughput history: `GET throughput?h=1..24` (read tier) returns `{h, step, points:[[unix, down_Bps, up_Bps]],
   moved_down, moved_up, peak_down}` for all tunnels together; `peak_down` is the fastest single minute in the window.
@@ -3719,7 +3717,7 @@ Measured 2026-10-10 on the real entry server <-> The exit server path (only ICMP
 
 A browser dashboard on the **the entry server** server: this server's tunnels with live rates, health, a 24-hour outage
 watchdog, per-tunnel history and logs, and the paired exit servers (reached through the scepter channel).
-Hovering a watchdog cell shows its hour in clock time and why it is not green: each outage's start and length,
+Hovering the uptime timeline shows that hour in clock time and why it is not green: each outage's start and length,
 or "still down" (4.5.3).
 Since the second batch of 3.6.0 it also manages them: start, stop and restart, ports and per-port limits, speed
 tests, carrier re-tests, tokens, new tunnels (here only, or on the exit server and here in one go), delete, updates and
@@ -3817,16 +3815,27 @@ up at once; a pair that does not load leaves the old one in place):
 
 ### What the pages show
 
-- **Overview**: routes map, current download and upload, health gauge (enabled tunnels that are up), watchdog
-  heatmap for the last 24 hours with uptime %, outages, longest and ongoing outage, a speed test card (the last 7
-  runs of one entry tunnel as a dot matrix, the latest result, Run test), this server (load, RAM, disk, clock,
-  uptime), throughput history (see below), the exit cards, tunnels table. The first row fits one screen.
+The sidebar has two groups: Overview, Tunnels, Servers and Traffic for the network, and Jobs, Activity and Settings
+for this server. Under them sit Quick actions (speed test, auto tune, carrier test, diagnose, add a port or restart,
+for a tunnel you pick), the running job with its progress, the two most urgent alerts, a card when a newer release is
+out, and the connection state. On a phone the sidebar becomes a bar of five items at the bottom.
+
+- **Overview**: speed now with a 5 minute, 1 hour and 24 hour view, the uptime of every tunnel for the last 24 hours,
+  the tunnels table with auto tune, speed test and restart in each row, the speed test card, traffic today by the
+  hour, the map, the servers, what needs your attention, and the latest jobs.
+- **Uptime timeline.** One ribbon of fine ticks per tunnel, drawn from the exact start and end of each outage, so a
+  short one stays visible. Hover shows the hour under the pointer in clock time with every outage in it, its length
+  and the reason, or "still down". Activity adds the last 30 days.
+- **Speed test.** A dial with one arc per direction (green down, blue up) on a scale from 0 to 250 MB/s, and a trace
+  of each direction while it runs. The trace is the tunnel's own counters, so other traffic of the tunnel shows in it;
+  the final numbers are the test's. Past runs stand beside it, and the card compares a result with the usual one.
 - **Map.** The binary looks up where this server and each exit host are by racing `ipwho.is` and `ipapi.co` in parallel (6 s timeout, 4.6.0) through the update proxy immediately on boot, on pairing discovery, and on panel visit for any unplaced public IP; answers are cached in `/var/lib/wattun/panel/geo.json`, failed lookups retry after 30 s, and updates push live over SSE. Private and loopback addresses are never sent. **This sends the public IPs of your servers to that service.** The map fits its view around the real points, so a US exit server zooms the map out and a server outside Iran is drawn where it is; a host with no answer falls back to the entry server (this server) or a spot near Europe (the exit server). The land outline is a coarse hand-drawn dot grid.
-- **Tunnels**: a tile per tunnel with the route, live rate and a 3-minute sparkline, latency, loss, users, the
-  24-hour watchdog strip, public ports and quota meters. Start, restart or stop all from the top strip. A tile
-  opens the drawer: live numbers, `/stats/history` (5 minutes of real download and upload, latency dashed), per-port
-  use (the 4 busiest first; bytes, rate, users, rate limit, quota with reset), actions (start, stop, speed test,
-  carrier re-test with bonding, Diagnose = the console's `test`), Settings and the journal.
+- **Tunnels**: a card per tunnel with the route, live rate and chart, uptime ribbon, public ports, quota, and Auto
+  tune, Test carriers and Speed test on the card itself. Start, restart or stop all from the menu at the top. A
+  tunnel's own page (`#tunnels/NAME`) has the live chart, per-port use (bytes, rate, connections, rate limit, quota
+  with reset), its log, its carrier or the legs of its bond (add, mute, sharing mode), the other carriers the last
+  test measured with one-click Use, its uptime, its jobs and every other tool. Auto tune, carrier test and speed
+  test are for entry-side tunnels.
 - **Tunnel Settings** (4.0.1): the console's Advanced page as presets, one chip per value plus Custom with the
   console's ranges: speed limit, sessions, connections, packet size, window, batching, UDP hop, slow down on loss,
   error correction, padding, idle traffic, probe guard, ICMP type, listen address and counter saving (which rows
@@ -3836,18 +3845,21 @@ up at once; a pair that does not load leaves the old one in place):
   here. Also start at boot (a switch, no restart) and the anti-censorship preset: applied here when this end dials
   (the console's `preset NAME P`, with "Test what passes the filter" = `test-anticensor`), or on the exit server through
   `preset.apply` for a reverse tunnel, whose exit server dials.
-- **exit servers**: per paired host, version (and "vX is out" when a newer release exists), capability tier, the
-  live rate through its tunnels, and its tunnels as the exit server reports them over the scepter channel (polled every
-  15 s; a host that does not answer within 65 s shows as unreachable).
-
+- **Servers**: this server and every paired exit server with CPU, memory and disk, version against the latest
+  release, what the pairing allows, and the tunnels on it as the exit server reports them over the scepter channel
+  (polled every 15 s; a host that does not answer within 65 s shows as unreachable). Update, back up, restore (with
+  a preview), roll back, one process for all tunnels, fast network mode, Iranian users only and the nightly carrier
+  check are here. On an exit server the page shows the pairing token and its state instead.
 - **Traffic**: bytes per day for 30 days stacked per tunnel, the last 48 hours per hour, each tunnel's share,
-  today / 7 days / 30 days, CSV export, speed test history as a timeline.
-- **System**: CPU use (and how much of it the tunnels take versus everything else on the server, 4.0.1), load, RAM and disk, versions here and on each exit server against the latest release, update and
-  rollback, backups (make, download, delete, restore from a file with a preview), alerts, recent jobs, the panel
-  audit log.
-- **Settings**: password, 2FA, signed-in browsers, title, secret path, port, allowlist, certificate, alert
-  thresholds and schedules, and for this browser only: Persian (Jalali) calendar for dates and browser
-  notifications. The panel supports dark and light themes (sidebar sun/moon toggle; follows the system theme by default).
+  today / 7 days / 30 days, CSV export, and the speed test history.
+- **Jobs**: every speed test, carrier test, tuning, update, backup and certificate request, running or finished, with
+  a filter per kind. Opening one shows its result again as it looked when it ran, the steps and the full log.
+- **Activity**: outages, alerts and changes made in the panel in one list, with what needs you beside it.
+- **Settings**: user name, password, 2FA, signed-in browsers, title, secret path, port, allowlist, certificate, alert
+  thresholds and schedules, and for this browser only: theme (dark or light; follows the system by default), Persian
+  (Jalali) calendar for dates and browser notifications.
+
+The panel honours the system's reduced-motion setting: numbers and charts then change without animation.
 
 Live numbers come from each tunnel's `/stats` once a second while a page is open (every 5 s with none, which
 still feeds the watchdog and the traffic totals) and reach the page as server-sent events. Unit states come from
@@ -3873,8 +3885,7 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   The exit server then dials this server on a random free port, for paths where the entry server cannot reach the exit server. The panel no longer
   asks fastest-or-bond: the carrier test board lets you switch to any tested carrier or bond the ones you tick
   (`--pick` stays on the CLI). The manager's "New tunnel on the exit server and here" offers auto too (not on a reverse pair).
-- **Job cards.** A speed test shows a waving dot matrix while it measures, then download and upload as large
-  numbers. A carrier test (new auto tunnel, or Re-test carriers) is a live board: one row per variant as the manager
+- **Job views.** A speed test draws its dial and traces while it measures (see "What the pages show"). A carrier test (new auto tunnel, or Re-test carriers) is a live board: one row per variant as the manager
   probes it, sorted by speed, with failures and their reason, then the re-measure of the best ones and the variant
   in use. The manager feeds it with `ATPLAN=N`, `ATROW=ok|LABEL|DOWN|UP|RTT` / `ATROW=fail|LABEL|WHY` and
   `ATPICK=LABEL` lines (unattended runs only; one `ATPICK` per bonded leg), plus `ATPRESET=normal|fast|anti|reverse|extended`
@@ -3925,7 +3936,7 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
 - **Re-test carriers** asks for the test preset and best or bond, then runs `wattun auto-test NAME --yes [--test
   PRESET] [--pick best|bond]`. (Before this, `auto-test NAME --yes` still asked the preset and the pick on a
   terminal and could not finish unattended.)
-- **Bonding.** A tunnel with a `+` carrier list shows a Bonding block in its drawer: the bond mode (balanced,
+- **Bonding.** A tunnel with a `+` carrier list shows a "Carriers together" card on its page: the bond mode (balanced,
   active-backup, replicate; `wattun bond-mode NAME MODE`, restarts the tunnel) and every leg from `/stats` with
   its state, share of traffic and RTT, with Mute / Unmute (`wattun mute|unmute NAME PATH`, live, no restart).
 - **the exit server.** Per remote tunnel: start, stop, restart and new key. A new key restarts the tunnel on the exit server; the
@@ -3937,7 +3948,7 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   (`pair.rotate`, the old one works 5 more minutes), attaches every local tunnel paired with that host to it and
   restarts them. Forget pairing (per tunnel, full tier) sets `pairing: false` and restarts the tunnel: the tunnel
   keeps carrying traffic, the management channel is gone. The last-link rule applies.
-- **Quota reset.** Per port in the drawer; sets that port's usage back to zero (`/quota/reset` on the tunnel's
+- **Quota reset.** In the port's menu on the tunnel's page; sets that port's usage back to zero (`/quota/reset` on the tunnel's
   metrics address).
 - **Delete** a tunnel here offers "Also delete NAME on the exit server" for a paired tunnel and, since 4.0.10, for an
   unpaired one too when exactly one exit server has a tunnel of the same name (the panel makes both halves under one
@@ -3971,14 +3982,11 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   measured through the running tunnel (4.0.11); before, a reverse tunnel's own carrier read "in use by this
   tunnel" as a failed row. A carrier whose speed test moves under 0.5 MB/s gives up after 2 s per MB (15 s at
   least, 4.0.11); a stalled carrier used to hold the test for over a minute.
-- **Tunnel drawer layout** (4.0.12). Under the quick bar (Restart or Start, Stop, Speed test, Diagnose) the
-  drawer has three groups: **Carrier** (Auto tune; Change carrier on auto tunnels, Test carriers on fixed-carrier ones), **Ports** (Ports, Move ports)
-  and **Tunnel** (Rename, Show token, Delete). Re-test carriers is now the **Test again** button inside Change
-  carrier, which also opens the test form directly when no test is saved yet. The rarely used tools fold into
-  **More**: Find best anti-censorship, Tune Cloudflare path,
-  Re-test bond legs, Limit a port, Reset traffic and Forget pairing. Each port card has its own **Limit** button
-  (with Reset quota when it has a quota). A tunnel row reads **Checking** until its first live numbers arrive,
-  instead of Up.
+- **Where a tunnel's tools are.** Auto tune, Test carriers, Speed test and Why slow (Diagnose) are the four tiles at
+  the top of the tunnel's page, and the first three are also on its card in Tunnels and in the row menu on Overview.
+  Limits, quota reset, moving and closing a port are in each port's row. Everything else (add a leg, test the legs
+  again, tune the Cloudflare path, edit all ports, token, rename, reset traffic, forget pairing, delete) is under
+  "More tools" further down the page. A tunnel reads "Checking" until its first live numbers arrive.
 - **Rename** (4.0.11, `wattun rename OLD NEW`): stops the tunnel and its helper units, moves every file named
   after them (config, key, token, auto plan, counters), fixes the paths inside the configs and starts them under
   the new name. The other server keeps its own name.
@@ -4009,7 +4017,7 @@ unreachable for 2 minutes, disk or RAM above the threshold, the panel certificat
 failed sign-ins within 10 minutes. Once a minute it also raises: a port at 90% of its quota or over it, a new
 release for this server or an exit server (checked every 6 hours against GitHub's latest release), and a
 scheduled speed test under half the median of the previous five scheduled runs of that tunnel. The certificate
-alert fires at 14 days, or at a sixth of the lifetime for short-lived certificates. Active alerts show on the overview headline and on System; cleared ones go to
+alert fires at 14 days, or at a sixth of the lifetime for short-lived certificates. Active alerts show in the sidebar, on Overview and in Activity; cleared ones go to
 `alerts.jsonl`. With browser notifications on, a new alert also pops up (browsers allow this only once they trust
 the certificate). Once a minute the scheduler runs the speed tests (`speedtest-every`), the backups
 (`backup-every`, keeping `backup-keep`) and the ACME renewal.
@@ -4155,10 +4163,10 @@ Layout: `wat/` is the library (session, congestion control, streams, carriers), 
 rebuild `dist/` (`sh build.sh`). A change that is slower on ICMP is not
 shipped.
 
-The web panel's font, Satoshi (Indian Type Foundry, Fontshare Free Font License), is not in the repository: the license
-allows embedding it in an app and self-hosting it, not a copy in a public repository. `build.sh` downloads it from
-Fontshare, checks its sha256 and puts it in the gitignored `cmd/wattun/panel/web/fonts/`, which the binary embeds. If
-the download fails or the file changed upstream, the build still succeeds and the panel uses system fonts.
+The web panel's fonts, Geist and Geist Mono (Vercel, SIL Open Font License 1.1, latin subset), are committed in
+`cmd/wattun/panel/web/fonts/` and embedded in the binary; the licence text is `cmd/wattun/panel/Geist-OFL.txt`. The panel is
+plain ES modules without a build step: every file in `web/` that another one imports must also be preloaded in `index.html`
+(`TestModulesImportOnlyExportedNames` checks both).
 
 `cmd/wprobe` is the standalone ICMP path prober for the entry server ⇄ the exit server route: server mode on the exit server, client on
 the entry server; it measures the reply ratio and loss against rate, packet size and ICMP identifier count. It is not part of the

@@ -26,7 +26,3 @@ FIELD*.md
 /before-after-ui.txt
 plans/
 *PLAN*.md
-
-
-# Satoshi webfont: fetched by build.sh, never committed (Fontshare FFL forbids a copy in a public repo)
-cmd/wattun/panel/web/fonts/
