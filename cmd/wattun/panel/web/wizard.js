@@ -1,6 +1,6 @@
 // The new-tunnel dialog (one page: where, ports, connection, name, with the route drawn beside it) and pairing a server.
 import {h,ico,btn,seg,dlg,fx,pickOne,small} from './ui.js';
-import {S,api,act,jobStarted,usedPorts,cityOf,hereName,newer,hooks} from './store.js';
+import {S,api,act,jobStarted,usedPorts,cityOf,hereName,newer,may,hooks} from './store.js';
 import {SOLO} from './jobs.js';
 import {carLabel,testPick,carrierPick} from './carriers.js';
 const CDN=new Set(['wss','grpc','ws']);
@@ -9,7 +9,7 @@ const CDN=new Set(['wss','grpc','ws']);
 export function decodeTok(t){t=(t||'').trim();if(!/^wat1:\S+$/.test(t))return null;try{const f=atob(t.slice(5).replace(/-/g,'+').replace(/_/g,'/')).split('|');if(f.length<6)return null;const plan=f[8]||'',d=(/(?:^|;)d=([^;]*)/.exec(plan)||[])[1]||'';
   return{carrier:f[0],peer:(f[1]||'').replace(/:\d+$/,''),ports:f[6]||'',reverse:f[7]==='1'||f[7]==='true',auto:f[0]==='auto'||!!plan,ext:d.split(',').some(e=>SOLO.has(e.split(':')[0])),pairing:(f[6]||'')==='1'&&f.some(x=>/^pair=/.test(x))}}catch(e){return null}}
 export const addServer=()=>act('kharej-add',{title:'Add an exit server',ok:'Add server',confirm:'The panel connects, pairs, and tests which carriers work. That takes a few minutes and you can watch it.',fields:[{k:'token',label:'Pairing token of the new server',area:true,rows:3,ph:'wat1:',hint:'On that server run '+((S.me&&S.me.cli)||'the installer')+' and press t, or open its panel under Servers.'}]});
-export function newTunnel(pre={}){const vias=S.ov.kharej.filter(k=>k.online),old=k=>!!(k&&k.version&&newer('3.6.0',k.version)),used=usedPorts();
+export function newTunnel(pre={}){const vias=S.ov.kharej.filter(k=>k.online&&may(k,'create')),old=k=>!!(k&&k.version&&newer('3.6.0',k.version)),used=usedPorts();
   const st={where:vias.length?'both':'here',via:pre.via&&vias.some(k=>k.host===pre.via)?pre.via:(vias[0]||{}).host||'',token:'',tok:null,ports:[],how:pre.use&&pre.use.length?'use':'test',use:pre.use||[],test:null,car:'tls',rev:false,domain:'',name:'',proto:''};
   const err=h('p.err',{role:'alert'}),chips=h('div.chips',{onclick:e=>{if(e.target===chips)inp.focus()}}),inp=h('input',{'aria-label':'Ports',spellcheck:'false',autocomplete:'off'}),pv=h('div.pv'),src=h('div'),conn=h('div'),city=x=>cityOf(x)||x;
   const farName=()=>st.where==='both'?city(st.via)||'the exit server':st.tok?city(st.tok.peer):'the exit server';

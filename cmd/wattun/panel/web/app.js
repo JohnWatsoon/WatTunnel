@@ -1,6 +1,6 @@
 // The shell: sign-in, router, sidebar, phone bar, theme.
 import {RM,$,$$,h,ico,ib,btn,tip,tb,spin,menu,modal,closeAll,dlg,leave,renew,place as put,live,tickLive,tipOff,store,NS} from './ui.js';
-import {S,api,get,hooks,tunnels,statusOf,isUp,loadOverview,openLive,stopStore,pollJobs,running,reconnecting,behind,latest,loadAllPorts,loadTraffic,loadTests,loadUptime,loadRange,loadHosts,cityOf,hereName} from './store.js';
+import {S,api,get,hooks,tunnels,statusOf,isUp,loadOverview,openLive,stopStore,pollJobs,running,reconnecting,behind,latest,loadAllPorts,loadTraffic,loadTests,loadUptime,loadRange,loadHosts,cityOf,hereName,firstJob,jobsKnown} from './store.js';
 import {startGlobe,stopGlobe} from './map.js';
 import {openJob,jobsPage,pct} from './jobs.js';
 import {overviewPage} from './overview.js';
@@ -14,7 +14,7 @@ const activityKey=()=>JSON.stringify([(S.ov.alerts||[]).map(a=>a.key),(S.ov.watc
 /* page: [build, key, loads]. A page made of parts has no key: it is built again with every overview, and only the parts
    whose data changed are swapped. loads is what it reads besides the overview. */
 const PG={overview:[overviewPage,null,()=>[loadAllPorts(),loadTraffic(30),loadTests()]],tunnels:[tunnelsPage,null,()=>[loadAllPorts(),loadTraffic(30)]],servers:[serversPage,null,()=>[loadHosts()]],traffic:[trafficPage,null,()=>[loadTraffic(30),loadUptime(),loadAllPorts(),loadTests(),loadRange(24)]],
-  jobs:[jobsPage,()=>'',()=>[]],activity:[activityPage,activityKey,()=>[loadUptime()]],settings:[settingsPage,()=>JSON.stringify([S.me&&S.me.twofa]),()=>[]]},ORDER=Object.keys(PG);
+  jobs:[jobsPage,()=>''+jobsKnown(),()=>[firstJob()]],activity:[activityPage,activityKey,()=>[loadUptime()]],settings:[settingsPage,()=>JSON.stringify([S.me&&S.me.twofa]),()=>[]]},ORDER=Object.keys(PG);
 let page='',parts=[],shownAt='',key='',late=false,turn=0,endT=0;
 export const go=p=>{closeAll();const x='#'+p.split('/').map(encodeURIComponent).join('/');if(location.hash===x)route();else location.hash=x};
 const parse=()=>{let a;try{a=location.hash.slice(1).split('/').map(decodeURIComponent)}catch(e){a=[]}const p={kharej:'servers',system:'servers'}[a[0]]||a[0];return[PG[p]?p:'overview',PG[p]?a.slice(1).filter(Boolean):[]]};

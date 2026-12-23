@@ -992,11 +992,15 @@ func (s *Server) kharejDoExcept(c *call, action, target, cmd string, args map[st
 	p, refused, err := s.be.KharejCall(via, cmd, args)
 	switch {
 	case err != nil:
-		s.audit(c, action, target, err.Error())
+		if action != "" {
+			s.audit(c, action, target, err.Error())
+		}
 		c.fail(http.StatusBadGateway, "No answer from the exit server: "+err.Error())
 		return nil, false
 	case refused != "":
-		s.audit(c, action, target, refused)
+		if action != "" { // a read is not an action
+			s.audit(c, action, target, refused)
+		}
 		c.fail(http.StatusConflict, refused)
 		return nil, false
 	}

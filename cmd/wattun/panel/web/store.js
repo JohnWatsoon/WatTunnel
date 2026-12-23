@@ -3,7 +3,7 @@ import {$,sum,toast,ask,tickLive,store} from './ui.js';
 export const S={me:null,ov:null,ovSeq:0,live:{},hist:{},t:0,on:false,es:null,busy:{},jobs:[],job:{},jobsAt:0,lastTest:null,hosts:{}};
 export const enc=encodeURIComponent;
 /* what other modules hand in, so that this one needs none of them */
-export const hooks={signedOut(){},overview(){},live(){},jobs(){},openJob(){}};
+export const hooks={signedOut(){},overview(){},live(){},jobs(){},openJob(){},hosts(){}};
 export async function api(path,o={}){
   const q={method:o.method||'GET',headers:{'X-Requested-With':'panel'},credentials:'same-origin',cache:'no-store'};
   if(o.body!==undefined){q.headers['Content-Type']='application/json';q.body=JSON.stringify(o.body)}
@@ -50,7 +50,10 @@ export const isUp=t=>['up','slow'].includes(statusOf(t)[0])&&!S.busy[t.name]&&t.
 export const reconnecting=k=>!k.online&&/pairing hello/.test(k.error||'');
 export function newer(a,b){const x=String(a||'').split('.').map(Number),y=String(b||'').split('.').map(Number);for(let i=0;i<Math.max(x.length,y.length);i++)if((x[i]||0)!==(y[i]||0))return (x[i]||0)>(y[i]||0);return false}
 export const latest=()=>S.ov&&[S.ov.latest,S.ov.host.version,...S.ov.kharej.map(k=>k.version)].filter(Boolean).reduce((a,b)=>newer(b,a)?b:a);
-export const behind=()=>{const o=S.ov,L=o&&o.latest;return L?[o.host.version&&newer(L,o.host.version)&&'this server',...o.kharej.filter(k=>k.online&&k.version&&newer(L,k.version)).map(k=>cityOf(k.host)||k.host)].filter(Boolean):[]};
+/* what the pairing lets this panel do on an exit server; one that does not say is not held back */
+const CAPS=['tunnel','create','manage','full'];export const may=(k,need)=>!CAPS.includes(k.caps)||CAPS.indexOf(k.caps)>=CAPS.indexOf(need);
+/* the servers with an older version that this panel can update */
+export const behind=()=>{const o=S.ov,L=o&&o.latest;return L?[o.host.version&&newer(L,o.host.version)&&'this server',...o.kharej.filter(k=>k.online&&k.version&&newer(L,k.version)&&may(k,'full')).map(k=>cityOf(k.host)||k.host)].filter(Boolean):[]};
 /* ---- live: one sample a second, five minutes kept per tunnel ---- */
 const KEEP=320;
 export async function seed(n){if(S.hist[n]&&S.hist[n].seeded)return;const a=S.hist[n]=S.hist[n]||[];a.seeded=true;const d=await get('tunnels/'+enc(n)+'/history'),t=tun(n);if(!Array.isArray(d)||d.length<2||d.some(x=>x.bytes_in===undefined))return; // an engine before 4.0.1 kept no byte totals
@@ -82,6 +85,9 @@ export async function pollJobs(){clearTimeout(jt);if(polling){jt=setTimeout(poll
     await Promise.all(running().map(async j=>{const v=await get('jobs/'+j.id);if(!v){j.miss=(j.miss||0)+1;return}j.miss=0;const was=S.job[j.id];S.job[j.id]=v;Object.assign(j,{state:v.state,ended:v.ended,rc:v.rc});if(v.state!=='running'){S.jobsAt=0;ended(v,was)}}));
     emit()}catch(e){}finally{polling=false}
   if(!S.me)return;const r=running();clearTimeout(jt);jt=setTimeout(pollJobs,!S.jobsAt?200:r.some(j=>j.kind==='speedtest')?300:r.length?900:4000)}
+/* the Jobs page opens with its list and its first result in place */
+export async function firstJob(){if(!S.jobs.length){const j=await get('jobs');if(j){S.jobs=j.jobs||[];S.jobsAt=Date.now()}}const j=S.jobs[0];if(j&&!S.job[j.id]){const v=await get('jobs/'+j.id);if(v)S.job[j.id]=v}return false}
+export const jobsKnown=()=>S.jobsAt>0||S.jobs.length>0;
 function ended(v){loadOverview();const watched=document.querySelector('[data-job="'+v.id+'"]');if(!watched)toast(v.title+(v.state==='done'?' is done':' failed'),v.state!=='done',()=>hooks.openJob(v.id))}
 export async function jobDetail(id){if(S.job[id]&&S.job[id].state!=='running')return S.job[id];const v=await get('jobs/'+id);if(v)S.job[id]=v;return v}
 export const jobTunnel=j=>j.tunnel||(tunnels().find(t=>(' '+j.title+' ').includes(' '+t.name+' '))||{}).name||'';
@@ -104,7 +110,7 @@ export const loadAllPorts=()=>Promise.all(tunnels().filter(t=>t.active).map(t=>l
 export const loadTraffic=(d=30,ms=60000)=>every('tr'+d,ms,async()=>{const j=await get('traffic?days='+d);if(j){S.tr=j;S.trDays=d}});
 export const loadRange=h=>every('tp'+h,h>1?60000:15000,async()=>{const j=await get('throughput?h='+h);if(j)S.tp[h]=j});
 /* the hour-by-hour record of every server: CPU, memory, disk and network */
-export const loadHosts=(h=24)=>every('hosts'+h,9000,async()=>{const j=await get('hosts?h='+h);if(j)S.hosts[h]=j});
+export const loadHosts=(h=24)=>every('hosts'+h,9000,async()=>{const j=await get('hosts?h='+h);if(j){S.hosts[h]=j;hooks.hosts()}});
 export const loadUptime=()=>every('up',60000,async()=>{const j=await get('uptime?days=30');if(j)S.uptime=(j.outages||[]).map(o=>o.open?{...o,now:true}:o)});
 export const todayOf=n=>{const x=S.tr&&S.tr.totals&&S.tr.totals[n];return x&&x.today?x.today[0]+x.today[1]:0};
 export const portsOf=t=>(t.ports||[]).map(raw=>{const s=String(raw).trim(),m=/^(\d+)(?:(?::|→|->)(\d+))?(?:\/(\w+))?$/.exec(s);const here=m?m[1]:s,udp=m&&m[3]==='udp',u=(S.ports[t.name]||[]).find(p=>p.port===here||p.port===here+'/udp');return{raw:s,here,exit:(m&&m[2])||here,udp,u:u||null}});

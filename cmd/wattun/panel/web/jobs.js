@@ -1,9 +1,9 @@
 // Jobs: everything that takes a while runs on the server on its own. Any view can watch one, now or weeks later: the
 // log is parsed the same way for both.
 import {h,sv,ico,btn,tip,tb,spin,dlg,fx,odo,seg,small,card,head,copy,when,dur,pickOne,RM,sum,pillOf,onLeave} from './ui.js';
-import {S,act,api,get,onJobs,running,jobDetail,jobTunnel,jobStarted,tun,enc,saveBlob,toastErr,usual,hooks} from './store.js';
+import {S,act,api,get,onJobs,running,jobDetail,jobTunnel,jobStarted,tun,enc,saveBlob,toastErr,usual,hooks,jobsKnown} from './store.js';
 import {dial} from './charts.js';
-import {go} from './app.js';
+import {go,redraw} from './app.js';
 import {newTunnel} from './wizard.js';
 import {testPick,presetName} from './carriers.js';
 export const KIND={speedtest:['gauge','Speed tests','speed'],retest:['swap','Carrier tests','test'],tune:['gear','Tuning','tune'],update:['down','','other'],backup:['box','','other'],restore:['up','','other'],create:['plus','','other'],pair:['server','','other'],delete:['trash','','other'],diagnose:['pulse','','other'],bond:['stack','','other'],preset:['eye','','other'],actest:['eye','','other'],use:['swap','','other'],rename:['pen','','other']};
@@ -145,7 +145,8 @@ export function jrow(j,o={}){const s=h('span.n.mut'),p=h('span'),ic=h('span.ji')
 export function jobList(pickF,n,o={}){const box=h('div.jls'+(o.two?'.two':''));let key=null;const f=()=>{const L=S.jobs.filter(pickF).slice(0,n),k=L.map(j=>j.id).join();if(k!==key){key=k;box.replaceChildren(...(L.length?L.map(j=>jrow(j,o.row&&o.row(j))):[h('p.mut.pe',null,o.empty||'Nothing here yet.')]))}else box.querySelectorAll('.jr').forEach(r=>r.up())};f();onLeave(onJobs(f));box.redo=()=>{key=null;f()};return box}
 export const jobsCard=(c,t,n=t?5:6)=>card(c,[t?'Jobs of this tunnel':'Jobs',small('latest')],btn('All jobs','',()=>go('jobs')),jobList(j=>!t||jobTunnel(j)===t,n));
 let sel='',flt='all';
-export function jobsPage(a){if(a)sel=a;const view=h('section.card.c7.jd'),sched=h('div');let cur='',bd=null,ft=null;const match=j=>flt==='all'||(flt==='failed'?j.state==='failed'||j.state==='lost':kind(j)[2]===flt);
+export function jobsPage(a){if(!jobsKnown()){onLeave(onJobs(()=>redraw()));return[head('Jobs','Every test, update and backup is kept. Open one to see its result again.'),h('div.wait1',null,spin())]}
+  if(a)sel=a;const view=h('section.card.c7.jd'),sched=h('div');let cur='',bd=null,ft=null;const match=j=>flt==='all'||(flt==='failed'?j.state==='failed'||j.state==='lost':kind(j)[2]===flt);
   const show=()=>{const L=S.jobs.filter(match),j=L.find(x=>x.id===sel)||L[0];if(!j){cur='';view.replaceChildren(h('p.mut',null,'Pick a job to see its result again.'));return}if(cur===j.id){bd.up();ft.up();return}cur=j.id;bd=jobBody(j);ft=foot(j);const n=jobTunnel(j);view.replaceChildren(h('div.ch',null,h('h2',null,j.title),n&&tun(n)&&btn('Open '+n,'',()=>go('tunnels/'+n))),bd,ft)};
   const list=jobList(match,60,{empty:'No jobs of this kind yet.',row:j=>({sel:j.id===(sel||(S.jobs.find(match)||{}).id),pick:x=>{sel=x.id;if(innerWidth<1000)return openJob(x.id);list.redo();show()}})});show();onLeave(onJobs(show));
   get('schedule').then(x=>{if(!x)return;const at=t=>t?t*1000<Date.now()?'due now':new Date(t*1000).toLocaleDateString('en-US',{weekday:'short'})+' '+when(t).split(' ').pop():'off';sched.replaceChildren(...[['gauge','Speed test of every tunnel',x.speed,x.speed_every],['box','Backup of this server',x.backup,x.backup_every],['shield','Certificate renewal',x.cert]].map(([i,l,t,e])=>h('div.kv',null,h('span.kvi',null,ico(i),l),h('span.mut.n',null,at(t)))))});

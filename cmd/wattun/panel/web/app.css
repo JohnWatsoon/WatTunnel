@@ -439,3 +439,4 @@ dialog.sheet{margin:auto auto 0;width:100vw;max-width:none;border-radius:26px 26
 @media(min-width:1001px) and (min-height:960px){.grid.top>.c8+.c4{position:sticky;top:16px}}
 .tpg .jls,.tgj .jls{align-content:start}
 .kc small{white-space:nowrap}
+.nol{height:96px;flex:none;display:flex;align-items:center;gap:12px;background:var(--well);border-radius:16px;padding:0 16px;font-size:13.5px}.nol>div{flex:1;min-width:0}.nol b{display:block;font-weight:500}
