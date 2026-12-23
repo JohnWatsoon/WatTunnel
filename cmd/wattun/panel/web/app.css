@@ -390,3 +390,12 @@ dialog.sheet{margin:auto auto 0;width:100vw;max-width:none;border-radius:26px 26
 .sfoot,.sal{grid-template-columns:minmax(0,1fr)}.sa{min-width:0}
 .hero0 .pstep{grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:100%;max-width:820px;margin:44px auto 0;text-align:left}.hero0{justify-content:center;min-height:min(560px,70vh)}
 @media(max-width:860px){.hero0 .pstep{grid-template-columns:minmax(0,1fr);gap:16px}}
+/* the tunnels and ports tables fit their card, not the window: tighter columns first, then fewer */
+.rows{container:rows/inline-size}
+@media(min-width:861px){@container rows (max-width:1040px){.tr{grid-template-columns:minmax(150px,1.4fr) 88px 96px 86px 56px 64px 182px}.tr .o1{display:none}}@container rows (max-width:830px){.tr{grid-template-columns:minmax(110px,1.4fr) 78px 84px 80px 44px 54px 176px;gap:9px}.tr .ra{gap:0}}@container rows (max-width:690px){.tr{grid-template-columns:minmax(110px,1.4fr) 78px 84px 44px 54px 176px}.tr>:nth-child(5){display:none}}@container rows (max-width:570px){.tr{grid-template-columns:minmax(100px,1.4fr) 78px 84px 44px 176px}.tr>:nth-child(7){display:none}}
+  @container ports (max-width:740px){.pt{grid-template-columns:minmax(110px,1fr) 60px 90px minmax(130px,1.3fr) 74px}.pt .o1{display:none}}}
+#ports{container:ports/inline-size}
+/* half-width cards move up beside each other instead of leaving a hole */
+@media(min-width:861px) and (max-width:1240px){.grid{grid-auto-flow:row dense}
+  .c5.stack:has(+.jd),.jd{grid-column:span 6}.c8+.c4,.c8+.c4.stack{grid-column:1/-1}.c8+.c4.stack{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.c8+.stack>:last-child:nth-child(odd){grid-column:1/-1}}
+@media(min-width:861px) and (max-width:1080px){.jr{grid-template-columns:22px minmax(0,1fr) auto}.jr .jw{display:none}}
