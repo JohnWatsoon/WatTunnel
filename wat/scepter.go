@@ -238,6 +238,8 @@ type ScepterRequest struct {
 	Args map[string]any `json:"args,omitempty"`
 	TS   int64          `json:"ts,omitempty"`
 	TTL  int            `json:"ttl,omitempty"`
+
+	sid uint64 // the session it came through, set by the server
 }
 
 // ScepterResponse is one answer line. Seq is the server's state_seq at answer time (the "response tail" of the
@@ -743,6 +745,7 @@ type ScepterState struct {
 	src      ScepterSource
 	ops      ScepterOps            // the write side (phase B); nil until SetOps — then write commands answer unknown_cmd
 	hostInfo func() map[string]any // per-tunnel hello host-info override (4.7.0 single-daemon)
+	kernFwd  func(sid uint64, args map[string]any) (map[string]any, int)
 	journal  *ScepterJournal
 	audit    *ScepterAudit // the shared command audit (plan E.3); nil without a persistent journal dir
 	rate     scepterRate
@@ -1229,6 +1232,9 @@ var scepterCmds = map[string]scepterCmd{
 	"doctor.fetch":  {minCap: CapManage, fn: cmdDoctorFetch},
 	"backup.export": {minCap: CapFull, fn: cmdBackupExport, needsOps: true}, // Handoff 4 R5: every tunnel key rides it
 	"audit.tail":    {minCap: CapManage, fn: cmdAuditTail, needsOps: true},
+
+	// 4.7.2: Linux forwards the ports of this tunnel. Its keys ride in the arguments, never in the answer.
+	"kernel.forward": {minCap: CapManage, fn: cmdKernelForward},
 }
 
 // Handle validates and runs one request. Order (each step is a trust-boundary check, cheapest first):
@@ -1512,6 +1518,23 @@ func cmdHostProcs(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
 		return nil, CodeUnknownCmd
 	}
 	return ScepterHostProcs(), CodeOK
+}
+
+// SetKernelForward installs the handler of kernel.forward, which needs the tunnel's allowlist and the client's address.
+func (ss *ScepterState) SetKernelForward(fn func(sid uint64, args map[string]any) (map[string]any, int)) {
+	ss.mu.Lock()
+	ss.kernFwd = fn
+	ss.mu.Unlock()
+}
+
+func cmdKernelForward(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
+	ss.mu.Lock()
+	fn := ss.kernFwd
+	ss.mu.Unlock()
+	if fn == nil {
+		return nil, CodeUnknownCmd
+	}
+	return fn(req.sid, req.Args)
 }
 
 func cmdPing(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
@@ -2518,6 +2541,7 @@ func serveScepterLoop(st *Stream, d *scepterDecoder, ss *ScepterState, proven bo
 			claimed = false
 		}
 		_, caps := ss.cred() // re-read per command: ReloadPairing (rotate) changes the caps mid-stream
+		req.sid = st.s.cfg.SID
 		resp := ss.Handle(req, caps)
 		resp.Seq = ss.StateSeq() // the response tail: every answer carries the state it was built on
 		writeResp(st, &wmu, resp)

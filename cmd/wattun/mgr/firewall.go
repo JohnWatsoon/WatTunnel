@@ -103,6 +103,20 @@ func iranFWDrop(pt string) {
 	}
 }
 
+// reLiveRule matches the rules that running tunnels own (ptcp, gre-tcp and ipip-tcp, kernel-forward).
+var reLiveRule = regexp.MustCompile(`wattun-(ptcp|wt|kf)|\bwtk[cs][0-9a-f]{8}\b`)
+
+// dropLiveRules removes them from a saved ruleset: after a reboot nobody would take them away.
+func dropLiveRules(save string) string {
+	var out []string
+	for _, l := range strings.Split(save, "\n") {
+		if !reLiveRule.MatchString(l) {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 func iranFWApply(args []string) bool {
 	ports := fwPortArgs(args)
 	if len(ports) == 0 {
@@ -153,6 +167,11 @@ func iranFWApply(args []string) bool {
 	} else if fileExists("/etc/iptables") {
 		if out, err := exec.Command("iptables-save").Output(); err == nil {
 			_ = os.WriteFile("/etc/iptables/rules.v4", out, 0o644)
+		}
+	}
+	if b, err := os.ReadFile("/etc/iptables/rules.v4"); err == nil {
+		if s := dropLiveRules(string(b)); s != string(b) {
+			_ = os.WriteFile("/etc/iptables/rules.v4", []byte(s), 0o644)
 		}
 	}
 	Ok("Iran-only protection is ON: client ports accept connections from Iranian addresses only.")

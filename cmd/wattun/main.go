@@ -236,6 +236,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	bondMode := fs.String("bond-mode", "balanced", "client/server, bonded carriers: balanced|active-backup|replicate|adaptive (default: balanced). adaptive (4.1.2): one active leg, a better leg takes over after -bond-switch-after and at most once per -bond-cooldown, a dead leg fails over at once; each end picks its own sending leg, an older peer reads it as balanced")
 	bondSwitchAfter := fs.Duration("bond-switch-after", 5*time.Minute, "bonded carriers, -bond-mode adaptive: how long a leg must score at least 20% better than the active leg, without a break, before it takes over")
 	bondCooldown := fs.Duration("bond-cooldown", 30*time.Minute, "bonded carriers, -bond-mode adaptive: least time between two quality switches (a failover of a dead leg ignores it)")
+	kernelForward := fs.String("kernel-forward", "", "entry server, true: Linux carries the TCP connections of the ports: list itself through an encrypted device (GRE in ESP, IP protocol 50), which saves CPU; the normal tunnel stays up for the rest and takes over when that path fails. Exit server, false: refuse it (default: allowed). 4.7.2 and a pairing on both ends, Linux with iptables, a direct tunnel, no max-mbps")
 	mtuAdapt := fs.Bool("mtu-adapt", false, "bonded carriers, both ends independently: sender-side adaptive payload clamp for paths whose large packets are dropped while small ones pass (the measured ICMP-clamp signature: after 8 consecutive losses of >512 B packets a path's datagrams are capped at 640 B for 30 s, then retried at full size and re-clamped if the pattern persists); no wire signal, single-ended, safe with mixed versions; default off (3.3.9)")
 	peerBy, listenBy, srcIPBy := map[string]*string{}, map[string]*string{}, map[string]*string{}
 	for _, c := range carrierNames {
@@ -744,6 +745,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	if len(names) == 1 && seen["icmp"] {
 		defaultMaxMB = 16 // in a bond only the icmp path is capped (wat.ICMPPathBps), not the session (3.2.0)
 	}
+	userCap := *maxMB > 0
 	if *maxMB <= 0 { // carrier default: the ICMP path keeps its measured 16 MB/s, the others are not capped by it
 		*maxMB = defaultMaxMB
 	}
@@ -1252,6 +1254,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			log.SetOutput(io.MultiWriter(os.Stderr, unitLogs))
 		}
 	}
+	var kfCall func(string, map[string]any) (map[string]any, int, error) // kernel-forward's way to the exit server
 	var tun *tunnel
 	var srv *wat.Server
 	var scepter *wat.ScepterState // the Scepter management state, armed below with a stored pairing (3.5.0)
@@ -1315,6 +1318,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		}
 		if cfg.Pairing != nil {
 			hub, scepterSock := startScepterClientCtx(ctx, tun, *cfgPath, tokBoot, logf)
+			kfCall = hubCall(hub)
 			if scepterSock != nil {
 				defer scepterSock.Close()
 			}
@@ -1350,11 +1354,21 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			defer dnsCloser.Close()
 		}
 	}
-	stats := func() wat.Stats {
+	kfOn, kfOff, err := parseKernelForward(*kernelForward)
+	if err != nil {
+		return err
+	}
+	kf := &kernFwd{server: server, logf: logf, capped: userCap}
+	kfRunner := func(context.Context) { kfSweep(false) }
+	stats := func() (st wat.Stats) {
 		if srv != nil {
-			return srv.Stats()
+			st = srv.Stats()
+			st.BytesIn, st.BytesOut = st.BytesIn+uint64(kf.up.Load()), st.BytesOut+uint64(kf.down.Load())
+			return st
 		}
-		return tun.stats()
+		st = tun.stats() // what Linux carries is this tunnel's traffic too
+		st.BytesIn, st.BytesOut = st.BytesIn+uint64(kf.down.Load()), st.BytesOut+uint64(kf.up.Load())
+		return st
 	}
 	// A server counts as alive only while a client was heard recently (10 s default, scaled with -ping-every):
 	// a session that is still in the table but silent (every pool conn blackholed) is not alive (3.0.1).
@@ -1612,6 +1626,9 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 					PTOMs: st.PTO.Milliseconds(), LossTimerX: st.RelLossMul, WinBlocked: st.WinBlocked,
 				}
 				out["ports"] = reg.snapshot(localSide)
+				if ks := kf.stats(); kfOn && !server || ks.State == "on" {
+					out["kernel_forward"] = ks
+				}
 				var edges []wat.EdgeStat
 				for _, p := range tlsPools { // dialing pools: per-address health, and the client-side TLS state
 					edges = append(edges, p.Edges()...)
@@ -1714,6 +1731,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				},
 				onLimits: func(c *fileConfig) { reg.applyLimits(c.Limits) },
 				onMaxMB: func(mb float64) {
+					kf.setCapped(mb > 0)
 					if mb <= 0 {
 						mb = defaultMaxMB
 					}
@@ -1752,6 +1770,21 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			ops := newFileScepterOps(filepath.Dir(pairPath), unitName, known, logf)
 			ops.denyExtra = *scepterDenyPorts
 			scepter.SetOps(ops)
+			if !kfOff {
+				kf.reg, kf.clientIP = reg, srv.ClientIP
+				kf.allowed = func(port int) string {
+					if port == speedTestPort || isMetricsPort(port) || port == dnsRelayPort && al.relayFor(port, *allowLo, *allowHi) || !al.ok(port, *allowLo, *allowHi) {
+						return "the exit server does not allow port " + strconv.Itoa(port)
+					}
+					return ""
+				}
+				kfRunner = kf.runExit
+				scepter.SetKernelForward(kf.handle)
+			} else {
+				scepter.SetKernelForward(func(uint64, map[string]any) (map[string]any, int) {
+					return map[string]any{"why": "kernel-forward is turned off there"}, wat.CodeDenied
+				})
+			}
 			localScepterNow.Store(scepter) // the /scepter handler reads this (it registered before arming)
 			// The scepter latch (3.5.0, phase A item 4): opt-in with -latch-port next to the attached pairing.
 			var mon *latchMonitor
@@ -1812,6 +1845,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				for range tk.C {
 					if srv.Sessions() == 0 {
 						logf("drained, exiting")
+						kf.close()
 						reg.save() // the handover exit skips the signal path's save (audit 2026-10-21)
 						os.Exit(0)
 					}
@@ -1899,6 +1933,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			defer ls.Close()
 			defer uls.Close()
 			if cfgPorts {
+				kf.setPorts(fileCfg.tcpMaps(), *offset)
 				if errs := ls.apply(fileCfg.tcpMaps()); len(errs) > 0 {
 					return errs[0]
 				}
@@ -1909,6 +1944,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			w := &cfgWatcher{path: *cfgPath, known: known, skip: func(k string) bool { return explicit[k] }, interval: 3 * time.Second,
 				onLimits: func(c *fileConfig) { reg.applyLimits(c.Limits) },
 				onMaxMB: func(mb float64) {
+					kf.setCapped(mb > 0)
 					if mb <= 0 {
 						mb = defaultMaxMB
 					}
@@ -1917,6 +1953,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				},
 				onPorts: func(c *fileConfig) []error {
 					var errs []error
+					kf.setPorts(c.tcpMaps(), *offset)
 					for _, e := range append(ls.apply(c.tcpMaps()), uls.apply(c.udpMaps())...) {
 						errs = append(errs, e)
 						log.Print(e)
@@ -1927,10 +1964,34 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			go w.runCtx(ctx)
 		}
 	}
+	if !server && kfOn {
+		host := pick(peerBy, *peer, bases[0])
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		kf.reg, kf.call, kf.alive, kf.peer, kf.srcIP, kf.bind, kf.psk = reg, kfCall, tun.alive, host, pick(srcIPBy, *srcIP, bases[0]), strings.Trim(strings.TrimSpace(*bind), "[]"), k
+		switch {
+		case *reverse:
+			kf.never = "it works on direct tunnels only, this one is reverse"
+		case kfCall == nil:
+			kf.never = "the tunnel is not paired with its exit server"
+		}
+		kfRunner = kf.runEntry
+	}
+	kfDone := make(chan struct{})
+	go func() {
+		defer close(kfDone)
+		kfRunner(ctx)
+	}()
 	if opts.onReady != nil {
 		opts.onReady(tunnelMeta{Carrier: *carrier, Mode: *mode, MetricsAddr: *metrics})
 	}
 	<-ctx.Done()
+	select { // it takes its device and rules away, and counts the last bytes
+	case <-kfDone:
+	case <-time.After(10 * time.Second):
+		logf("kernel-forward: the cleanup takes too long, the next start finishes it")
+	}
 	reg.save()
 	if srv != nil {
 		srv.Close()

@@ -601,7 +601,7 @@ func isHelperKey(k string) bool {
 	switch k {
 	case "limits", "max-mbps", "fec", "fec-on-loss", "fec-off-loss", "win-max", "loss-ceiling",
 		"shape-data", "noise", "noise-bps", "noise-window", "state-dir", "state-save",
-		"allow-clients", "allow-clients-file":
+		"allow-clients", "allow-clients-file", "kernel-forward":
 		return true
 	}
 	return false

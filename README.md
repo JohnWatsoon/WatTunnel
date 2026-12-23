@@ -88,6 +88,7 @@ Save a mirror/proxy once in `wattun` → `s` → `p` so future `wattun update` r
 - **Built-in anti-censorship:** fake-SNI desync, `tcp-mimic`, `udp-hop`, DNS-shaped UDP, uTLS fingerprints, ECH, zero fixed header bytes, nginx 404 / decoy responses, and delay-based pacing (packet loss does not tank throughput).
 - **Web panel & SSH-free exit control:** manage multiple exit servers through the encrypted tunnel itself (Scepter) — live throughput & speed-test charts, 24 h outage watchdog, per-port stats/quotas, remote carrier tests, encrypted backups, one-click updates with auto-rollback, and 2FA.
 - **Zero-restart port changes:** add, remove, or move TCP/UDP/`/both` ports live across both servers in ~3 seconds without dropping users.
+- **Less CPU when you need it:** with `kernel-forward: true` Linux carries your users' TCP itself, for about half the CPU on both servers. It lowers the load and adds no speed. This traffic is visible as IPsec, so leave it off where the carrier's disguise matters ([details](docs/TECHNICAL.md#linux-forwarding-kernel-forward-472)).
 - **Single static binary:** Go 1.26, zero external dependencies, auto-tuned for your CPU and RAM, automatic log/history pruning so disk never fills.
 
 ---

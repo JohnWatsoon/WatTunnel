@@ -447,6 +447,21 @@ func (srv *Server) Clients() []ClientInfo {
 	return out
 }
 
+// ClientIP is the address session sid is heard from, "" if there is no such session.
+func (srv *Server) ClientIP(sid uint64) string {
+	srv.mu.Lock()
+	ss := srv.sessions[sid]
+	srv.mu.Unlock()
+	if ss == nil {
+		return ""
+	}
+	a, _ := ss.io.peer.Load().(net.Addr)
+	if t, ok := a.(*TaggedAddr); ok {
+		a = t.Addr
+	}
+	return addrIP(a)
+}
+
 // ToggleMute toggles mute on the given path of a bonded server once, and applies the result to every live session;
 // sessions admitted later start with it too.
 func (srv *Server) ToggleMute(idx int) bool {

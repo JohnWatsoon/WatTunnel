@@ -401,6 +401,9 @@ func aggregateStats(addrs []string, fetch func(string) (*mgr.Stats, error)) (pan
 		agg.Streams += st.Streams
 		agg.Conns += st.ConnsActive
 		agg.PktsOut += float64(st.PktsOut)
+		if st.KernFwd != "" {
+			agg.KernFwd, agg.KernFwdWhy = st.KernFwd, st.KernFwdWhy
+		}
 		agg.Retrans += float64(st.Retrans)
 		if st.Alive {
 			if !gotAlive || (st.RTTms > 0 && (agg.RTTms == 0 || st.RTTms < agg.RTTms)) {

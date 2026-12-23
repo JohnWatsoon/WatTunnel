@@ -94,6 +94,9 @@ type liveRow struct {
 	Streams int64   `json:"streams"`
 	Conns   int64   `json:"conns"`
 	Metrics bool    `json:"metrics"`
+
+	KernFwd    string `json:"kf,omitempty"`
+	KernFwdWhy string `json:"kf_why,omitempty"`
 }
 
 // New builds a server over cfg and be; dataDir holds the watchdog record.
@@ -708,6 +711,7 @@ func (s *Server) sample(now time.Time) {
 		row.Metrics = ok
 		if ok {
 			row.Alive, row.RTT, row.Streams, row.Conns = c.Alive, c.RTTms, c.Streams, c.Conns
+			row.KernFwd, row.KernFwdWhy = c.KernFwd, c.KernFwdWhy
 			row.Loss = s.windowLoss(t.Name, c, now)
 			in, out := c.BytesIn, c.BytesOut
 			if t.Role == "Kharej" {

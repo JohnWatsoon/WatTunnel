@@ -436,6 +436,23 @@ func advMenu(n string) {
 		add(binVerOK("3.0.3"), advRow{"e", "Window max", Cfg(n, "win-max"), "auto", "MB", g, func() bool {
 			return ask("win-max", "Stream receive window cap in MB (4-64; 0/- = auto)", orStr(Cfg(n, "win-max"), "0"), vWinMax, unsetWord)
 		}})
+		if r == "Iran" {
+			add(binVerOK("4.7.2") && !rev, advRow{"8", "Linux forwarding", onOffVal("kernel-forward"), "off", "", g, func() bool {
+				return toggle("kernel-forward", "Linux carries the users' TCP itself: less CPU on both servers, no extra speed. A filter sees IPsec between the two servers, so leave it off where the carrier's disguise matters. Needs a pairing and 4.7.2 on the exit server.")
+			}})
+		} else {
+			add(binVerOK("4.7.2") && !rev, advRow{"8", "Linux forwarding", map[string]string{"false": "refused"}[Cfg(n, "kernel-forward")], "allowed", "", g, func() bool {
+				Hint("Entry servers may ask Linux here to carry their users' TCP.")
+				if Cfg(n, "kernel-forward") == "false" {
+					UnsetValue(n, "kernel-forward")
+					Ok("kernel-forward allowed.")
+				} else {
+					SetValue(n, "kernel-forward", "false")
+					Ok("kernel-forward refused.")
+				}
+				return true
+			}})
+		}
 		add(binVerOK("3.0.0"), advRow{"r", "Loss ceiling", onOffVal("loss-ceiling"), "off", "", g, func() bool {
 			return toggle("loss-ceiling", "Also cuts the rate on sudden loss spikes (the default control reacts to delay only).")
 		}})

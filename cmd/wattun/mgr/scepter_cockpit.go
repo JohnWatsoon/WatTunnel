@@ -1611,6 +1611,15 @@ func scepterKeyRows(car string, rev bool) []scepterKeyRow {
 		{"h", "udp-hop", "UDP hop", "new UDP source port every N packets (2-1000; empty = off)", func(string) (scepterKeyPatch, bool) {
 			return scepterKeyAskSet("udp-hop", "Packets per source port", vUDPHop)
 		}},
+		{"z", "kernel-forward", "Linux forwarding", "entry servers may have Linux carry their users' TCP (4.7.2; default: allowed)", func(string) (scepterKeyPatch, bool) {
+			switch pickValue("Linux forwarding", "", []acOpt{{"allowed", "the engine default"}, {"refused", ""}}, "", "", "", nil) {
+			case "allowed":
+				return scepterKeyPatch{drop: []string{"kernel-forward"}}, true
+			case "refused":
+				return scepterKeyPatch{set: map[string]string{"kernel-forward": "false"}}, true
+			}
+			return scepterKeyPatch{}, false
+		}},
 		{"L", "loss-ceiling", "Loss ceiling", "also cuts the rate on loss spikes (default: delay only)", func(string) (scepterKeyPatch, bool) {
 			return scepterKeyAskOnOff("loss-ceiling", "Loss ceiling", "")
 		}},

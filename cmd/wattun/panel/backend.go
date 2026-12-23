@@ -147,6 +147,8 @@ type Counters struct {
 	Conns    int64
 	PktsOut  float64 // totals since the tunnel started: the live loss is retrans/pkts_out over a window
 	Retrans  float64
+	// KernFwd: what Linux forwards by itself ("on, 2 ports"), KernFwdWhy: why it is not (fully) on (4.7.2)
+	KernFwd, KernFwdWhy string
 }
 
 type Kharej struct {

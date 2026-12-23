@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 )
@@ -186,7 +187,37 @@ type Stats struct {
 	FecState      string
 	FilterProfile string
 
+	KernFwd, KernFwdWhy string // KernFwdText of kernel_forward
+
 	Carriers []Carrier
+}
+
+// KernFwdText says what /stats "kernel_forward" reports (4.7.2): the state in a few words, and why it is not (fully)
+// on. Both are "" when the tunnel does not use it.
+func KernFwdText(v any) (state, why string) {
+	m, _ := v.(map[string]any)
+	state, why = get(m, "state"), get(m, "reason")
+	if state != "on" {
+		return state, why
+	}
+	ports, _ := m["ports"].([]any)
+	state = fmt.Sprintf("on, %d port", len(ports))
+	if len(ports) != 1 {
+		state += "s"
+	}
+	left, _ := m["tunnel"].(map[string]any)
+	var ps []string
+	for p := range left {
+		ps = append(ps, p)
+	}
+	sort.Slice(ps, func(i, j int) bool { return atoi(ps[i]) < atoi(ps[j]) })
+	for i, p := range ps {
+		ps[i] = "port " + p + " " + get(left, p)
+	}
+	if len(ps) > 0 {
+		why = "on the normal tunnel: " + strings.Join(ps, ", ")
+	}
+	return state, why
 }
 
 // ParseStats decodes a /stats body (JSON) into the typed view. The raw text
@@ -234,6 +265,7 @@ func ParseStats(blob string) (*Stats, error) {
 	st.ConnsActive = int64Of("conns_active")
 	st.SessionsUp = int64Of("sessions_up")
 	st.FecState = str("fec_state")
+	st.KernFwd, st.KernFwdWhy = KernFwdText(raw["kernel_forward"])
 	st.FilterProfile = str("filter_profile")
 	st.Streams = int64Of("streams_total")
 	if st.Streams == 0 {

@@ -99,6 +99,8 @@ jobs:
       # the Scepter latch drill (3.5.0, plan A.5: kill all units -> latch up -> authenticated cockpit contact ->
       # latch down); it needs no raw socket, it just lives in this job so the drill always runs in CI.
       - run: sudo -E env "PATH=$PATH" go test -count=1 -timeout 15m -run 'TestICMP|TestRawIP|TestRawIPShapedLoopback|TestPTCP|TestSpray|TestKernTun|TestLatchDrill' ./wat/
+      # kernel-forward (4.7.2): two real programs in network namespaces, Linux between them. Skips on a kernel without GRE or ESP.
+      - run: sudo -E env "PATH=$PATH" go test -race -count=1 -timeout 5m -v -run 'TestKernelForward' ./cmd/wattun
   race:
     runs-on: ubuntu-latest
     timeout-minutes: 20

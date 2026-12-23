@@ -54,12 +54,24 @@ func TestKernTun(t *testing.T) {
 
 func testKernTun(t *testing.T, mode string) {
 	run := testNetns(t)
+	var port int
 	for _, b := range []string{"ip", "iptables"} {
 		if _, err := exec.LookPath(b); err != nil {
 			t.Skip(b + " is not installed")
 		}
 	}
-	var port int
+	run(func() {
+		out, err := exec.Command("ip", "link", "add", "wtprobe", "type", mode, "local", "10.1.1.1", "remote", "10.1.1.2").CombinedOutput()
+		if err != nil {
+			t.Logf("%s", out)
+			port = -1
+			return
+		}
+		exec.Command("ip", "link", "del", "wtprobe").Run()
+	})
+	if port < 0 {
+		t.Skip("this kernel has no " + mode + " devices")
+	}
 	serve := func(allow string) (stop func(kill bool)) {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestKernTunPeer$")
 		cmd.Env = append(os.Environ(), "WAT_TEST_KERNTUN="+mode, "WAT_TEST_ALLOW="+allow)

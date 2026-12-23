@@ -88,6 +88,13 @@ func TunnelOptions(n string) []Option {
 		Help:    "A new source port every N packets: passes a filter that cuts each UDP flow after about 30 packets. 12 is the field setting.",
 		Choices: []OptChoice{{Value: "", Label: "off"}, {Value: "12", Label: "12", Hint: "field setting"}, {Value: "24", Label: "24"}, {Value: "50", Label: "50"}},
 		Custom:  &OptRange{Min: 2, Max: 1000, Unit: "packets"}})
+	kf := Option{Key: "kernel-forward", Label: "Linux forwarding", Group: g, Choices: optOnOff,
+		Help: "Linux carries your users' TCP itself: less CPU on both servers, no extra speed. A filter sees IPsec, so leave it off where the disguise matters."}
+	if r == "Kharej" {
+		kf.Help = "Lets entry servers have Linux carry their users' TCP, for less CPU on both servers."
+		kf.Choices = []OptChoice{{Value: "", Label: "allowed"}, {Value: "false", Label: "refused"}}
+	}
+	add(binVerOK("4.7.2") && !rev, kf)
 	add(binVerOK("3.0.0"), Option{Key: "loss-ceiling", Label: "Slow down on loss", Group: g,
 		Help: "Also lowers the rate on sudden loss. Off by default: on these routes loss is rarely congestion.", Choices: optOnOff})
 

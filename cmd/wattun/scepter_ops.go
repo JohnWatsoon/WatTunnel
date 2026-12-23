@@ -1215,7 +1215,7 @@ func isHotReloadOnlyPatch(patch wat.ScepterPatch, linkVerify bool) bool {
 func isScepterHelperKey(k string) bool {
 	switch k {
 	case "max-mbps", "fec", "fec-on-loss", "fec-off-loss", "win-max", "loss-ceiling",
-		"shape-data", "noise", "noise-bps", "noise-window":
+		"shape-data", "noise", "noise-bps", "noise-window", "kernel-forward":
 		return true
 	}
 	return false

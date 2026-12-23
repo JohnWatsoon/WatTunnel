@@ -1007,6 +1007,12 @@ func TunnelCard(w io.Writer, n string) {
 			} else if lossRight != "" {
 				boxRow(w, lossRight)
 			}
+			if kf, why := KernFwdText(ti.stats["kernel_forward"]); kf != "" {
+				if why != "" {
+					kf += GRY + " (Doctor says why)" + RST
+				}
+				boxRow(w, kv("linux forwarding", kf))
+			}
 		} else if ti.In > 0 {
 			boxRow(w, kv("total", fmt.Sprintf("↓%s  ↑%s", Human(ti.In), Human(ti.Out))))
 		}
@@ -1250,6 +1256,16 @@ func Doctor(name string, io_ *DoctorIO) {
 		if drops := get(stats, "conn_limit_drops"); drops != "" && drops != "0" {
 			warnLine(w, "Refused     "+drops+" user connection(s) at the connection cap (now holding "+orStr(get(stats, "conns_active"), "?")+")")
 			hintLine(w, " · Raise it: add  max-conns: 16384  to "+P.Conf+"/"+n+".yml"+" and restart (the journal says which cap was hit)")
+		}
+		if kf, why := KernFwdText(stats["kernel_forward"]); kf != "" {
+			if line := "Linux       forwarding " + kf; strings.HasPrefix(kf, "on") {
+				okLine(w, line)
+			} else {
+				warnLine(w, line)
+			}
+			if why != "" {
+				hintLine(w, " · "+why)
+			}
 		}
 		if cars := parseCarriers(stats); len(cars) > 0 {
 			secHdr(w, "Live paths")
