@@ -270,7 +270,7 @@ func (s *Server) runSpeedTest(t Tunnel, mb int, auto bool, say func(string, ...a
 	return nil
 }
 
-// speedProgress says, once a second while one direction runs, the rate the tunnel moves in that direction and
+// speedProgress says, while one direction runs (every 250 ms for the first 5 s, then once a second: 10 MB can be over in under a second), the rate the tunnel moves in that direction and
 // the MB so far, as PROG=dir|MB/s|MB (the dialog draws it; the rate includes any user traffic at the time).
 func (s *Server) speedProgress(name, dir string, say func(string, ...any)) (end func()) {
 	stop, done := make(chan struct{}), make(chan struct{})
@@ -287,9 +287,12 @@ func (s *Server) speedProgress(name, dir string, say func(string, ...any)) (end 
 			return c.BytesOut
 		}
 		start, last := pick(prev), time.Now()
-		tk := time.NewTicker(time.Second)
+		tk := time.NewTicker(250 * time.Millisecond)
 		defer tk.Stop()
-		for {
+		for n := 0; ; n++ {
+			if n == 20 {
+				tk.Reset(time.Second)
+			}
 			select {
 			case <-stop:
 				return
@@ -354,6 +357,9 @@ func (s *Server) jobReply(c *call, action, target, id string, err error) {
 	if err != nil {
 		c.fail(http.StatusInternalServerError, err.Error())
 		return
+	}
+	if t, _, _ := strings.Cut(target, " "); s.known(t) {
+		s.jobs.tag(id, t)
 	}
 	c.ok(map[string]string{"job": id})
 }

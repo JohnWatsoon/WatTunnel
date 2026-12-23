@@ -31,6 +31,7 @@ type jobMeta struct {
 	User    string `json:"user"`
 	Started int64  `json:"started"`
 	Unit    string `json:"unit,omitempty"` // the transient systemd unit, when it runs in one
+	Tunnel  string `json:"tunnel,omitempty"`
 }
 
 // JobView is what the page polls.
@@ -40,6 +41,8 @@ type JobView struct {
 	RC     int               `json:"rc"`
 	Log    []string          `json:"log"`
 	Result map[string]string `json:"result,omitempty"` // KEY=VALUE lines of the manager's unattended output
+	Ended  int64             `json:"ended,omitempty"`
+	Last   string            `json:"last,omitempty"` // the last line meant for people (the list sends no log)
 }
 
 type jobs struct {
@@ -239,6 +242,9 @@ func (j *jobs) get(id string) (JobView, bool) {
 	v.Log, v.Result = tailLog(j.path(id, "log"), 400)
 	if rc, err := os.ReadFile(j.path(id, "rc")); err == nil {
 		v.RC, _ = strconv.Atoi(strings.TrimSpace(string(rc)))
+		if fi, err := os.Stat(j.path(id, "rc")); err == nil {
+			v.Ended = fi.ModTime().Unix()
+		}
 		v.State = "done"
 		if v.RC != 0 {
 			v.State = "failed"
@@ -318,17 +324,58 @@ func termLine(l string) (string, int) {
 	return strings.TrimRight(l, " "), up
 }
 
-// list returns the newest jobs first (no logs).
+// listResults are the result keys a job row shows; the others (TOKEN among them) stay with the job itself.
+var listResults = []string{"RESULT", "TUNEBASE", "TUNEDONE", "ATPICK"}
+
+// list returns the newest jobs first, with one line of outcome each instead of the log.
 func (j *jobs) list() []JobView {
 	ids := j.ids()
 	out := []JobView{}
-	for i := len(ids) - 1; i >= 0 && len(out) < 30; i-- {
-		if v, ok := j.get(ids[i]); ok {
-			v.Log, v.Result = nil, nil
-			out = append(out, v)
+	for i := len(ids) - 1; i >= 0 && len(out) < jobsKeep; i-- {
+		v, ok := j.get(ids[i])
+		if !ok {
+			continue
 		}
+		var res map[string]string
+		for _, k := range listResults {
+			if x, ok := v.Result[k]; ok {
+				if res == nil {
+					res = map[string]string{}
+				}
+				res[k] = x
+			}
+		}
+		v.Last, v.Log, v.Result = lastLine(v.Log), nil, res
+		out = append(out, v)
 	}
 	return out
+}
+
+// lastLine is the last line of a log that is not blank and not a KEY=VALUE marker.
+func lastLine(log []string) string {
+	for i := len(log) - 1; i >= 0; i-- {
+		l := strings.TrimSpace(log[i])
+		k, _, marker := strings.Cut(l, "=")
+		if l != "" && !(marker && k != "" && strings.ToUpper(k) == k && !strings.ContainsAny(k, " \t")) {
+			if len(l) > 200 {
+				l = strings.ToValidUTF8(l[:200], "")
+			}
+			return l
+		}
+	}
+	return ""
+}
+
+// tag records which tunnel a job is about, for the tunnel's own job list.
+func (j *jobs) tag(id, tunnel string) {
+	if !validJobID(id) {
+		return
+	}
+	var m jobMeta
+	if b, err := os.ReadFile(j.path(id, "json")); err == nil && json.Unmarshal(b, &m) == nil {
+		m.Tunnel = tunnel
+		j.writeMeta(m)
+	}
 }
 
 func (j *jobs) ids() []string {

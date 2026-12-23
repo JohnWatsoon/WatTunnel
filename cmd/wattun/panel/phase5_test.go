@@ -343,3 +343,57 @@ func TestPanelRejectsAddRevOnShapedCarrier(t *testing.T) {
 		t.Fatalf("addrev on l2tpv3 = %d %s, want 400 mentioning l2tpv3", w.Code, w.Body)
 	}
 }
+
+// The job list says how each job ended and for which tunnel, and never carries a token.
+func TestJobListOutcome(t *testing.T) {
+	j := newJobs(t.TempDir())
+	id, err := j.do("speedtest", "Speed test of a", "owner", func(say func(string, ...any)) error {
+		say("down: 12.00 MB/s in 0.8 s")
+		say("RESULT=12.00/9.00")
+		say("TOKEN=wat1:secret")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.tag(id, "a")
+	for i := 0; j.isRunning(id) && i < 200; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	l := j.list()
+	if len(l) != 1 || l[0].Tunnel != "a" || l[0].Ended == 0 || l[0].Last != "down: 12.00 MB/s in 0.8 s" ||
+		l[0].Result["RESULT"] != "12.00/9.00" || l[0].Result["TOKEN"] != "" || l[0].Log != nil {
+		t.Fatalf("%+v", l)
+	}
+}
+
+// One tunnel's chart: minutes for an hour, quarter hours for a day, both still there after a restart.
+func TestTrafficPerTunnel(t *testing.T) {
+	dir := t.TempDir()
+	tr := newTraffic(dir)
+	now := time.Now().Truncate(quarter).Add(5 * time.Minute)
+	tr.add("a", 6e6, 6e5, now.Add(-20*time.Hour))
+	tr.add("a", 6e7, 6e6, now.Add(-10*time.Minute))
+	tr.saved = time.Time{}
+	tr.add("b", 60, 60, now.Add(-10*time.Minute))
+	tr = newTraffic(dir)
+	h := tr.perTunnel(now.Add(-time.Hour), now)
+	if len(h["a"]) != 1 || h["a"][0][1] != 1e6 || h["b"][0][2] != 1 {
+		t.Fatalf("hour: %v", h)
+	}
+	if d := tr.perTunnel(now.Add(-24*time.Hour), now); len(d["a"]) != 2 {
+		t.Fatalf("day: %v", d)
+	}
+}
+
+func TestOutageList(t *testing.T) {
+	w := newWatchdog("")
+	now := time.Now()
+	w.observe("a", true, false, now.Add(-time.Hour))
+	w.observe("a", true, true, now.Add(-50*time.Minute))
+	w.observe("b", true, false, now.Add(-time.Minute))
+	l := w.list(now.Add(-24*time.Hour).Unix(), now)
+	if len(l) != 2 || l[0].Tunnel != "b" || l[0].End != now.Unix() || !l[0].Open || l[1].Open || l[1].End-l[1].Start != 600 {
+		t.Fatalf("%+v", l)
+	}
+}

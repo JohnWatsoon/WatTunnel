@@ -38,27 +38,57 @@ type traffic struct {
 	// dashboard's throughput chart: a minute the sampler ran in has an entry even when nothing moved, so a gap
 	// means the panel was off. Saved with the open hour.
 	min map[int64][2]float64
+	// per tunnel, for the chart of one tunnel: minutes of the last hour and quarter hours of the last day, so the
+	// file written every minute stays small.
+	fine, coarse map[string]map[int64][2]float64
 }
 
-const minWindow = 24 * time.Hour
+const (
+	minWindow  = 24 * time.Hour
+	fineWindow = 61 * time.Minute
+	quarter    = 15 * time.Minute
+)
+
+// bump adds one sample to the tunnel's bucket AT and drops the buckets older than KEEP when a new one opens.
+func bump(m map[string]map[int64][2]float64, name string, at int64, down, up float64, oldest int64) {
+	b := m[name]
+	if b == nil {
+		b = map[int64][2]float64{}
+		m[name] = b
+	}
+	v, had := b[at]
+	b[at] = [2]float64{v[0] + down, v[1] + up}
+	if !had {
+		for k := range b {
+			if k < oldest {
+				delete(b, k)
+			}
+		}
+	}
+}
 
 func newTraffic(dir string) *traffic {
-	t := &traffic{cur: map[string][2]float64{}, min: map[int64][2]float64{}}
+	t := &traffic{cur: map[string][2]float64{}, min: map[int64][2]float64{},
+		fine: map[string]map[int64][2]float64{}, coarse: map[string]map[int64][2]float64{}}
 	if dir == "" {
 		return t
 	}
 	t.file = filepath.Join(dir, "traffic.jsonl")
 	if b, err := os.ReadFile(t.file + ".cur"); err == nil {
 		var c struct {
-			Hour int64
-			Cur  map[string][2]float64
-			Min  map[int64][2]float64
+			Hour         int64
+			Cur          map[string][2]float64
+			Min          map[int64][2]float64
+			Fine, Coarse map[string]map[int64][2]float64
 		}
 		if json.Unmarshal(b, &c) == nil && c.Cur != nil {
 			t.hour, t.cur = c.Hour, c.Cur
 		}
 		if c.Min != nil {
 			t.min = c.Min
+		}
+		if c.Fine != nil && c.Coarse != nil {
+			t.fine, t.coarse = c.Fine, c.Coarse
 		}
 	}
 	t.prune(time.Now().AddDate(0, 0, -400).Unix())
@@ -113,6 +143,8 @@ func (t *traffic) add(name string, down, up float64, now time.Time) {
 	w[0] += down
 	w[1] += up
 	t.min[m] = w
+	bump(t.fine, name, m, down, up, now.Add(-fineWindow).Unix())
+	bump(t.coarse, name, now.Truncate(quarter).Unix(), down, up, now.Add(-minWindow).Unix())
 	t.saveLocked(now)
 }
 
@@ -135,7 +167,7 @@ func (t *traffic) mark(now time.Time) {
 func (t *traffic) saveLocked(now time.Time) {
 	if t.file != "" && now.Sub(t.saved) > time.Minute {
 		t.saved = now
-		b, _ := json.Marshal(map[string]any{"Hour": t.hour, "Cur": t.cur, "Min": t.min})
+		b, _ := json.Marshal(map[string]any{"Hour": t.hour, "Cur": t.cur, "Min": t.min, "Fine": t.fine, "Coarse": t.coarse})
 		if os.WriteFile(t.file+".cur.tmp", b, 0o600) == nil {
 			os.Rename(t.file+".cur.tmp", t.file+".cur")
 		}
@@ -188,6 +220,33 @@ func (t *traffic) minutes(from int64) [][3]float64 {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i][0] < out[j][0] })
+	return out
+}
+
+// perTunnel is every tunnel's speed since FROM as [unix, down, up] in bytes per second, oldest first: per minute for
+// one hour, per quarter hour for longer.
+func (t *traffic) perTunnel(from time.Time, now time.Time) map[string][][3]float64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	src, step := t.fine, time.Minute
+	if now.Sub(from) > fineWindow {
+		src, step = t.coarse, quarter
+	}
+	out := map[string][][3]float64{}
+	for n, b := range src {
+		var rows [][3]float64
+		for k, v := range b {
+			if k < from.Truncate(step).Unix() {
+				continue
+			}
+			secs := min(step.Seconds(), max(1, float64(now.Unix()-k)))
+			rows = append(rows, [3]float64{float64(k), v[0] / secs, v[1] / secs})
+		}
+		if rows != nil {
+			sort.Slice(rows, func(i, j int) bool { return rows[i][0] < rows[j][0] })
+			out[n] = rows
+		}
+	}
 	return out
 }
 
@@ -245,7 +304,8 @@ func (s *Server) apiThroughput(c *call) {
 		}
 		pts = append(pts, [3]float64{float64(k), b.down / secs, b.up / secs})
 	}
-	c.ok(map[string]any{"h": h, "step": step, "points": pts, "moved_down": md, "moved_up": mu, "peak_down": peak})
+	c.ok(map[string]any{"h": h, "step": step, "points": pts, "moved_down": md, "moved_up": mu, "peak_down": peak,
+		"tunnels": s.tr.perTunnel(now.Add(-time.Duration(h)*time.Hour), now)})
 }
 
 func (s *Server) apiTraffic(c *call) {
@@ -390,7 +450,12 @@ func (a *alerts) list() []alert {
 	for _, al := range a.active {
 		out = append(out, *al)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Since > out[j].Since })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Since != out[j].Since {
+			return out[i].Since > out[j].Since
+		}
+		return out[i].Key < out[j].Key // map order would reshuffle the page at every refresh
+	})
 	return out
 }
 
@@ -434,7 +499,11 @@ func (s *Server) checkAlerts(tun []Tunnel, rows map[string]*liveRow, now time.Ti
 	s.al.set("disk", "disk", fmt.Sprintf("Disk is %.0f%% full", h.DiskPct), h.DiskPct >= cfg.AlertDisk, 0, now)
 	s.al.set("ram", "ram", fmt.Sprintf("RAM is %.0f%% used", h.MemPct), h.MemPct >= cfg.AlertRAM, 2*time.Minute, now)
 	exp, life := s.certs.expires(), s.certs.lifetime()
-	s.al.set("cert", "cert", "The panel certificate expires on "+exp.Format("2006-01-02"),
+	when := "expires on "
+	if exp.Before(now) {
+		when = "expired on "
+	}
+	s.al.set("cert", "cert", "The panel certificate "+when+exp.Format("2006-01-02"),
 		!exp.IsZero() && exp.Sub(now) < min(14*24*time.Hour, life/6), 0, now)
 	n := s.g.recentFails(now, 10*time.Minute)
 	s.al.set("logins", "logins", fmt.Sprintf("%d failed sign-ins in 10 minutes", n), n >= 10, 0, now)
@@ -497,6 +566,27 @@ type schedState struct {
 	Backup int64 `json:"backup"`
 	ACME   int64 `json:"acme"`
 	Clean  int64 `json:"clean"`
+}
+
+// apiSchedule is what runs by itself next, in unix seconds (0 = off).
+func (s *Server) apiSchedule(c *call) {
+	var st schedState
+	if b, err := os.ReadFile(filepath.Join(s.dataDir, "schedule.json")); err == nil {
+		json.Unmarshal(b, &st)
+	}
+	cfg, now := s.conf(), time.Now().Unix()
+	next := func(last int64, every int) int64 {
+		if every <= 0 {
+			return 0
+		}
+		return max(now, last+int64(every)*3600)
+	}
+	var cert int64
+	if cfg.CertKind == "acme" && cfg.ACMEName != "" {
+		cert = max(now, s.certs.expires().Add(-s.certs.lifetime()/3).Unix())
+	}
+	c.ok(map[string]any{"speed": next(st.Speed, cfg.SpeedEvery), "speed_every": cfg.SpeedEvery,
+		"backup": next(st.Backup, cfg.BackupEvery), "backup_every": cfg.BackupEvery, "cert": cert})
 }
 
 // housekeep enforces retention caps across every append-only panel store so a long-running panel never fills the disk.

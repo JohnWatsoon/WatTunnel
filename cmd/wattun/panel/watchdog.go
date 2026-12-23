@@ -3,7 +3,9 @@ package panel
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +28,7 @@ type outage struct {
 	Tunnel string `json:"tunnel"`
 	Start  int64  `json:"start"`
 	End    int64  `json:"end"`
+	Open   bool   `json:"open,omitempty"` // still going; End is the time of the answer
 }
 
 const (
@@ -214,4 +217,32 @@ func (w *watchdog) summary(names []string, now time.Time) []wdTunnel {
 		out = append(out, row)
 	}
 	return out
+}
+
+// list is every outage that ended after FROM, newest first, the ongoing ones included (they end now).
+func (w *watchdog) list(from int64, now time.Time) []outage {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := []outage{}
+	for _, o := range w.past {
+		if o.End > from {
+			out = append(out, o)
+		}
+	}
+	for n, s := range w.open {
+		out = append(out, outage{Tunnel: n, Start: s, End: now.Unix(), Open: true})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Start > out[j].Start })
+	return out
+}
+
+// apiUptime is the outages of the last ?days= days (1-90) for the month view.
+func (s *Server) apiUptime(c *call) {
+	days := 30
+	fmt.Sscan(c.r.URL.Query().Get("days"), &days)
+	if days < 1 || days > 90 {
+		days = 30
+	}
+	now := time.Now()
+	c.ok(map[string]any{"days": days, "outages": s.wd.list(now.AddDate(0, 0, -days).Unix(), now)})
 }

@@ -124,6 +124,8 @@ var routes = []route{
 	{"GET", "traffic.csv", tierRead, 0, (*Server).apiTrafficCSV},
 	{"GET", "speedtests", tierRead, 0, (*Server).apiSpeedTests},
 	{"GET", "alerts", tierRead, 0, (*Server).apiAlerts},
+	{"GET", "uptime", tierRead, 0, (*Server).apiUptime},
+	{"GET", "schedule", tierRead, 0, (*Server).apiSchedule},
 	{"GET", "audit", tierRead, 0, (*Server).apiAudit},
 
 	// settings (account: phase 1; panel, certificate, allowlist, alerts: phase 4)
