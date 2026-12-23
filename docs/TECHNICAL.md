@@ -28,7 +28,7 @@ Version: see `wat/version.go` (`wattun -version`).
    - [Auto mode](#auto-mode)
    - [CDN tuning](#cdn-tuning)
 9. [UDP forwarding](#udp-forwarding)
-   - [Linux forwarding (`kernel-forward`, 4.7.2)](#linux-forwarding-kernel-forward-472)
+   - [Linux forwarding (`kernel-forward`, 5.0.0)](#linux-forwarding-kernel-forward-500)
 10. [Config file](#config-file)
 11. [Command-line flags](#command-line-flags)
 12. [Metrics](#metrics)
@@ -538,7 +538,7 @@ the page: `sessions` 1-16 (and above 1 only for a single udp/pool carrier, not a
 leg), `state-dir`/`state-save`, the FEC loss band (`fec-on-loss`/`fec-off-loss`, shown only with `fec: auto`),
 `shape-data`, `noise`/`noise-bps`/`noise-window`, and on an exit tunnel `allow-clients`/`allow-clients-file`. The page
 is grouped into Performance / Shaping & DPI / Safety / State & data; `win-max` (4-64) and `loss-ceiling` are in
-Performance, and so is Linux forwarding (`kernel-forward`, 4.7.2). The FEC choice itself stays a one-key `off`/`auto`; answering `a` at that prompt opens the loss-band rows
+Performance, and so is Linux forwarding (`kernel-forward`, 5.0.0). The FEC choice itself stays a one-key `off`/`auto`; answering `a` at that prompt opens the loss-band rows
 (3.3.0+). Keys with no UI path (`debug`, `ping-every`, `udp-idle`, `tcp-cc`, `slack-ms`, `hedge`, `lanes`,
 `mem-budget`, `plain`, `header`, `keep-slow`, `tls-small-ch`, `hdr-mask`, `legacy-mask-flip`, `probe-guard`, `tcp-mimic`, `tls-pin`, `fake-ip`,
 `fake-split`, plus `port-offset` and the TLS cert/key paths) are documented as file-only expert
@@ -655,15 +655,15 @@ other carriers, including the shaped UDP tier, run as an ordinary user. The shap
 | `grpc` | CDNs that allow gRPC. | 4096 | no | Requests go to `<path>/Tun`. `plain: true` for cleartext behind a proxy. |
 | `gre` | UDP is dropped but GRE (IP protocol 47) passes. | 1364 | yes (raw socket) | 3.2.0, both ends. `peer` is a bare IP like icmp. Each packet is GRE (with a key from the PSK) carrying an IPv4/UDP packet; a BPF filter keeps other GRE traffic out. No `-reverse`. |
 | `ipip` | Same, for IP-in-IP (protocol 4). | 1372 | yes (raw socket) | 3.2.0, both ends. Like `gre` without the GRE header. |
-| `gre-tcp` | Same as `gre`, with much more speed and less CPU. | 4096 (up to 16384) | yes (`CAP_NET_ADMIN`, `CAP_NET_RAW`, `ip`, `iptables`) | 4.7.2, both ends. The tcp pool inside a GRE tunnel device that Linux builds, see [Kernel tunnel carriers](#kernel-tunnel-carriers-gre-tcp-ipip-tcp-472). |
-| `ipip-tcp` | Same as `ipip`, with much more speed and less CPU. | 4096 (up to 16384) | yes (the same) | 4.7.2, both ends. Like `gre-tcp` in an IP-in-IP device. |
+| `gre-tcp` | Same as `gre`, with much more speed and less CPU. | 4096 (up to 16384) | yes (`CAP_NET_ADMIN`, `CAP_NET_RAW`, `ip`, `iptables`) | 5.0.0, both ends. The tcp pool inside a GRE tunnel device that Linux builds, see [Kernel tunnel carriers](#kernel-tunnel-carriers-gre-tcp-ipip-tcp-500). |
+| `ipip-tcp` | Same as `ipip`, with much more speed and less CPU. | 4096 (up to 16384) | yes (the same) | 5.0.0, both ends. Like `gre-tcp` in an IP-in-IP device. |
 | `fortress` | Legacy CLI alias for blackout mode. | — | yes (includes icmp) | Not a wire protocol: CLI alias expanded to `icmp+tcp+tls+wss+udp` (with fallback listeners `80/tcp`, `443/tcp`, `8443/tcp`, `53/udp` when `listen-*` are omitted). `wattun-manager arm-blackout NAME` writes explicit `carrier: icmp+tcp+tls+wss+udp` with verified random open `listen-*` ports instead. |
 
 Rules for every non-ICMP carrier: the client dials `peer` as `host:port`, and the server listens on `listen`
 (engine CLI default `:4443`; `wattun-manager` picks verified-free random open ports in `10000..32767`). `mtu` is 256 to 1400 for icmp, udp, gre and ipip, and up to 16384 for the pool carriers (a bond
 uses its smallest leg's bound). The 3.3.0 shaped carriers have their own, lower ceilings: see "Shaped carriers".
 
-### Kernel tunnel carriers: `gre-tcp`, `ipip-tcp` (4.7.2)
+### Kernel tunnel carriers: `gre-tcp`, `ipip-tcp` (5.0.0)
 
 `gre` and `ipip` make every packet in WatTunnel. `gre-tcp` and `ipip-tcp` let Linux do it: each end creates a GRE (IP
 protocol 47) or IP-in-IP (protocol 4) device, and the ordinary `tcp` pool runs inside it. A route that passes only the raw
@@ -1536,7 +1536,7 @@ cutting its downlink on the spread: update the exit server to 3.3.9 for full dow
 
 It works in a bond (`udp+tcp`: only the udp leg hops) and with `udp-dns`; it is off on `reverse` (The entry server does not send
 first there). Cost: one new socket per N packets (about 1200 per second at 20 MB/s with `N = 12`) and sendmmsg/recvmmsg
-batching is off on a hopping socket. Until 4.7.1 each new socket was also bound to the local address, which takes about
+batching is off on a hopping socket. Until 5.0.0 each new socket was also bound to the local address, which takes about
 10 ms on current kernels and held an upload near 2 MB/s; now only `-src-ip` binds it. On the 2-core iran2 a raw-socket sprayer topped out near 27 MB/s, so expect this to
 be CPU-bound on small the entry hosts, below reverse tcp where reverse works. The manager offers it under Advanced settings
 (`h`, the entry server udp tunnels), and the entry server auto test adds a `udp hop` row after `udp` when the engine is 3.3.9 or newer.
@@ -1549,7 +1549,7 @@ be CPU-bound on small the entry hosts, below reverse tcp where reverse works. Th
 | `udp` | yes | yes | direct: any; reverse: 3.0.0 |
 | `tcp`, `tls`, `ws`, `wss`, `h2`, `h2c`, `grpc` | yes | yes | direct: 1.3.0; reverse: 1.8.0 |
 | `gre`, `ipip` | yes | no | 3.2.0 (Linux + root) |
-| `gre-tcp`, `ipip-tcp` | yes | no | 4.7.2 (Linux + root) |
+| `gre-tcp`, `ipip-tcp` | yes | no | 5.0.0 (Linux + root) |
 | shaped raw tier (`sit`, `6to4`, `xfrm-ipsec`, `etherip`, `l2tpv3`) | yes | no | 3.3.0 (Linux + root) |
 | `ptcp` (Phantom) | yes (Linux + root, IPv4) | no (`-reverse` refused: the exit server->the entry server direction is unfiltered, a plain `tcp` carrier passes there) | 3.4.3. Fake-TCP segments on a raw socket: Linux-shaped SYN/SYN-ACK/ACK handshake with timestamps, the mimic ClientHello as the first flight, datagrams as PSH+ACK data. The client hops to a fresh source port and handshake every `-ptcp-hop`..1.5x packets (default 12; the 2026-11-14 field run measured a ~30-packet cut per 5-tuple). Server: `-listen` is the fake TCP port (default 443 when `-peer host[:port]` omits it). The engine's own RSTs for the carrier's ports are dropped with an iptables rule written at startup and removed at exit; every rule is comment-tagged `wattun-ptcp` (3.4.3) so `wattun-manager` doctor can spot a crash's leftovers by tag — a crash leaves the rule; the next start cleans it. Caveat: the server-side RST drop matches every destination (many peers), so do NOT run the ptcp server on a port a real TCP service also uses — its legitimate RSTs would be dropped too; pick a dedicated -listen port. Not in the auto-test set. The probe shape is field-proven; the carrier itself is NOT field-measured yet. |
 | `spray` | yes (Linux + root, IPv4) | no (`-reverse` refused: the downlink's rotation rides the client's hops; the field run measured no cut on the exit server->the entry server) | 3.4.3. Raw-UDP 5-tuple rotation: one raw UDP socket per end, the client rotates BOTH ports (fresh tuple every `-spray-hop`..1.5x packets, default 16), the server is one BPF-filtered raw socket on a dport range. No handshake, no iptables. Server: `-listen` is `41000-41999`, or a base port (`41000` means 41000-41999); the range's low port is the server's downlink source port. Client: `-peer host[:port or lo-hi]` deriving the same range (default 41000). Replies go to the newest observed client source port, so downlink tuples rotate with the client's hops. Rotation field-proven 2026-11-20 (98.7% delivery, no tuple over 20 packets, 15k tuples, no block); the carrier itself is not field-measured yet. |
@@ -1630,7 +1630,7 @@ normal wizard continues at port mapping. The token is saved in `/etc/wattun/NAME
 screening run, at most once per 30 minutes). It switches to another working variant only when the current one fails,
 and logs `wattun-heal: switched NAME from X to Y`.
 
-**More presets and your own selection (4.7.2).** Six presets are a part of the Normal and Extended rows: *Quick*
+**More presets and your own selection (5.0.0).** Six presets are a part of the Normal and Extended rows: *Quick*
 (`--test quick`: `tcp`, `tls`, `wss`, `udp`, and reverse `tcp` and `tls`), *Direct only* (`direct`), *Cloudflare only*
 (`cdn`, needs a domain in the plan), *Looks like HTTPS* (`web`: `tls`, `wss`, `h2`, `grpc`, direct, reverse and through
 Cloudflare), *Without TCP* (`nontcp`: `icmp`, `udp` and the raw carriers) and *Everything* (`all`). `--carriers K,K...`
@@ -1663,7 +1663,7 @@ Since 4.0.2 the same helpers also carry **ptcp** (one random TCP port, `ptcp:P`)
 ports P..P+999, opened as one range) when the exit server's engine is 3.4.3+. The engine refuses to bond either, so they are
 never legs of the main unit. The entry server tests them in every preset (they are not shapes); like any carrier they need Linux
 and root on both ends. An auto tunnel made before 4.0.2 has no such entries: re-create it on the exit server to gain them.
-Since 4.7.2 `gre-tcp` and `ipip-tcp` are helpers too, without a port; an older entry server shows them as failed rows.
+Since 5.0.0 `gre-tcp` and `ipip-tcp` are helpers too, without a port; an older entry server shows them as failed rows.
 The bash manager of 4.0.2-4.0.4 did not know this: its heal reopened ptcp and spray into the main bond, which the
 engine refuses at start (`ptcp is a shaped carrier and works as a single carrier`), so the main unit crash-looped and
 every direct carrier answered "no link" in a test or a switch. Since 4.0.5 both managers treat a main bond with ptcp
@@ -1682,7 +1682,7 @@ field evidence:
 | reverse | `conns` 4/8/32 |
 | bond (datagram or pool legs) | `conns` 4/8/32/64 |
 
-Since 4.7.2 a `conns` value is skipped when all sessions together would open more than 64 connections (the exit server
+Since 5.0.0 a `conns` value is skipped when all sessions together would open more than 64 connections (the exit server
 takes 128 from one address).
 
 `sessions` is never tuned on a bond or a reverse tunnel (the engine refuses it there), and `max-mbps`/`fec` are not
@@ -1842,7 +1842,7 @@ ports:
   - 51820/udp    # udp
 ```
 
-## Linux forwarding (`kernel-forward`, 4.7.2)
+## Linux forwarding (`kernel-forward`, 5.0.0)
 
 Normally WatTunnel reads every byte of a user's connection and writes it again, on both servers. With `kernel-forward: true`
 on the entry server, Linux does that work itself for the TCP ports in `ports:`. It is not a carrier: the tunnel keeps its
@@ -1874,7 +1874,7 @@ the CPU is the limit and the route is clean. Not measured on a real route yet.
   the entry server `iptables` sends new connections of the public ports into the device; on the exit server they go to
   `127.0.0.1:PORT`, and the service still sees them come from `127.0.0.1`. The keys are random, new for every device, and
   travel inside the tunnel.
-- **What it needs.** 4.7.2 on both ends, a pairing with the `manage` or `full` capability, a direct tunnel to the exit
+- **What it needs.** 5.0.0 on both ends, a pairing with the `manage` or `full` capability, a direct tunnel to the exit
   server's own IPv4 address (no CDN, no `reverse`), Linux with `iproute2` and `iptables`, and a route that passes ESP (IP
   protocol 50). A cloud firewall must allow that protocol. `kernel-forward: false` on the exit server refuses it.
 - **What stays on the normal tunnel.** UDP, IPv6 users, a port with a rate limit or a quota on either server, a port the exit
@@ -1940,7 +1940,7 @@ The server allowlist is the **target** ports, so the exit server's list contains
 | `hdr-mask` | true | both | Mask the session id and packet number at the start of every packet (3.0.0). An older peer is detected and answered plain; `false` sends the plain header. |
 | `tcp-mimic` | true | both | tcp carrier: open each connection with a TLS ClientHello-shaped hello (SNI `fake-sni`) that carries the auth, and mask the 2-byte lengths (3.0.0). An older peer is detected after 6 s and answered with the plain pool id; `false` sends the plain id. |
 | `udp-dns` | false | both | udp carrier: start every datagram with a DNS header and question (3.0.0), for routes that pass only DNS-looking UDP on port 53. Both ends must set it. Ignored on a shaped carrier (the shape owns the datagram prefix). See "DNS-shaped udp". |
-| `udp-hop` | 0 (off) | client (3.3.9) | udp carrier: send from a new source port every N to 1.5N packets (2-1000), or when the port is 250 ms old (4.7.1), for routes that cut each UDP flow after a packet count. Client only; the server can be any version. Ignored on `reverse`. See "Source-port hopping". |
+| `udp-hop` | 0 (off) | client (3.3.9) | udp carrier: send from a new source port every N to 1.5N packets (2-1000), or when the port is 250 ms old (5.0.0), for routes that cut each UDP flow after a packet count. Client only; the server can be any version. Ignored on `reverse`. See "Source-port hopping". |
 | `shape` | true | both | Pad small packets (acks, keepalives, key exchange) to random sizes and jitter the keepalive interval (3.0.0). Compatible with older peers. |
 | `shape-data` | 0 (off) | both (3.3.0) | Pad packets that carry stream data to randomized realistic sizes, spending at most this percent (0-25) of the stream bytes sent (plus a 4 KB bank). Spends real bandwidth; ignored on bonded carriers. See "Stream padding and idle noise". |
 | `noise` | off | both (3.3.0) | Idle filler traffic, **per session**: `off`, `low` (128 B/s, ~11 MB/day), `med` (1024 B/s, ~88 MB/day) or `custom` with `noise-bps`. Sent only while the session has no user data for about two keepalives, jittered, never acked. `-sessions 2` doubles it; each exit server client's session sends its own. See "Stream padding and idle noise". |
@@ -1951,7 +1951,7 @@ The server allowlist is the **target** ports, so the exit server's list contains
 | `src-ip` | | client | Outbound source IP address for carriers (per-carrier `src-ip-NAME` in a bond). Pin it when the host has several public addresses and the routing table picks one the customers do not use. See [Traffic shape](#traffic-shape-what-a-dpi-sees-300). |
 | `port-offset` | 0 | client | Added to every listen port. Used by the second slot of a handover. |
 | `lanes` | 4 | client | ICMP identifiers to stripe over. |
-| `conns` | 0 (auto) | client (server with `reverse`) | Connections in a pool carrier. 0 picks 8 on a lean host, 16 on a standard one, 24-32 on a high-performance one (3.1.0, see "3.1.0: host-aware defaults"); older versions used 8. With more `sessions` each session gets fewer, so that all of them together open 64 at most (4.7.2): the exit server takes 128 connections from one address, and a restart needs room for two pools. A value you set is used as it is, for every session. The engine caps a pool at 64 connections (the manager refuses larger values); with `reverse`, the exit server dials this many to the entry server. |
+| `conns` | 0 (auto) | client (server with `reverse`) | Connections in a pool carrier. 0 picks 8 on a lean host, 16 on a standard one, 24-32 on a high-performance one (3.1.0, see "3.1.0: host-aware defaults"); older versions used 8. With more `sessions` each session gets fewer, so that all of them together open 64 at most (5.0.0): the exit server takes 128 connections from one address, and a restart needs room for two pools. A value you set is used as it is, for every session. The engine caps a pool at 64 connections (the manager refuses larger values); with `reverse`, the exit server dials this many to the entry server. |
 | `pool-rotate` | 0 (off) | client, or the dialing server of a `reverse` tunnel since 3.0.2 (pool carriers: tcp, tls, ws, wss, h2, grpc) | Recycle each healthy pool connection after this long (`30m`, `4h`), so no single flow shows a months-stable lifetime; each connection's actual budget is jittered ±40 % and re-rolled on every recycle, so redials never line up into a detectable period. The session resends anything in flight, so the cost is one redial on one connection at a time. 0 = off. Since 2.8.0. |
 | `pool-rotate-bytes` | 0 (off) | client, or the dialing server of a `reverse` tunnel since 3.0.2 (pool carriers: tcp, tls, ws, wss, h2, grpc) | With or instead of `pool-rotate`: also recycle each healthy pool connection after this many bytes handed to its socket (`500MB`, `4G`, `300k`; decimal units, 1 MB = 10^6). Jittered +/-25 % like the time axis; whichever limit hits first recycles, so the byte axis does not betray the time axis's jitter. 0 = off. Since 2.8.1. |
 | `mtu` | 0 (carrier default) | both | Datagram size cap, including header and tag. 256-1400 for icmp, udp, gre and ipip; up to 16384 for the pool carriers; a bond uses the smallest bound of its legs. |
@@ -1965,7 +1965,7 @@ The server allowlist is the **target** ports, so the exit server's list contains
 | `max-conns` | 4096 | client | Connections the public TCP listeners hold at once in total, 1 to 1000000 (3.3.5; fixed at 4096 before). One source IP holds at most 1024, or this value when it is lower. File-only in the manager. |
 | `icmp-type` | `echo` | both | ICMP carrier: `echo` or `timestamp` (Linux does not answer `info`/`mask`). Both ends must match. |
 | `loss-ceiling` | false | both | Opt-in loss-aware ceiling for the pacer (see "ICMP path limits and pacing"). Off = delay only. |
-| `kernel-forward` | empty | both | 4.7.2. Entry server: `true` lets Linux carry the TCP connections of `ports:` itself (saves CPU, see [Linux forwarding](#linux-forwarding-kernel-forward-472)). Exit server: `false` refuses it; the default allows it to a paired entry server. |
+| `kernel-forward` | empty | both | 5.0.0. Entry server: `true` lets Linux carry the TCP connections of `ports:` itself (saves CPU, see [Linux forwarding](#linux-forwarding-kernel-forward-500)). Exit server: `false` refuses it; the default allows it to a paired entry server. |
 | `ptcp-hop` | 12 | client (3.4.3) | `ptcp` only: open a new fake-TCP flow (fresh source port, SYN, ClientHello) every N to 1.5N packets. 12 keeps every 5-tuple under the ~30-packet cut the 2026-11-14 field run measured. |
 | `spray-hop` | 16 | client (3.4.3) | `spray` only: rotate the UDP 5-tuple (fresh source AND destination port) every N to 1.5N packets. 16 keeps every tuple under the ~30-packet cut measured in the field (2026-11-20: no tuple over 20 packets at 98.7% delivery). |
 | `slack-ms` | 8 | both | RTT growth tolerated before slowing down. |
@@ -2002,7 +2002,7 @@ The server allowlist is the **target** ports, so the exit server's list contains
 | `fake-ip` | `104.16.0.1` (IPv4 peer) / `2606:4700::6810:1` (IPv6 peer) | client, `fake-mode: fakeip` | Destination of the injected fake SYN+hello, IPv4 or IPv6. A destination-IP allowlist then files the flow as CDN traffic. It has to be of the same family as the connection (`peer`); a mismatched one is replaced by that family's default. IPv6 since 2.10.9. Since 2.10.5. |
 | `fake-split` | 0 (3) | client, `fake-mode: split` | How many TCP segments the fake ClientHello is cut into (2..16), so no single packet carries the SNI. Since 2.10.5. |
 | `fake-ttl` | 0 | client, `fake-mode: ttl` | Hop count of the marker packet: one more than the distance to the filtering DPI box, one less than the distance to the server. Read it off a traceroute to the server. 0 also means auto since 2.7.0: the client learns the peer's inbound TTL from its SYN-ACKs, infers the path length from it (initial TTL 32/64/128/255 minus the arrival TTL) and sends the marker one hop short of the server (2.7.0-2.10.7 used the arrival TTL minus one, which still reached the server; fixed in 2.10.8). Unused by `seq` and `sum`. Since 2.6.0. |
-| `batch` | empty (on) | icmp, udp, raw carriers | recvmmsg/sendmmsg batching (`on`/`off`), on by default for all of them since 4.7.1. Same switch as `WAT_BATCH`, which this overrides. |
+| `batch` | empty (on) | icmp, udp, raw carriers | recvmmsg/sendmmsg batching (`on`/`off`), on by default for all of them since 5.0.0. Same switch as `WAT_BATCH`, which this overrides. |
 | `bond-mode` | `balanced` | both | Bonded carriers: `balanced`, `active-backup`, `replicate` or `adaptive` (see Bond modes). |
 | `bond-switch-after` | `5m` | both, `bond-mode: adaptive` | How long a leg must score at least 20 % better than the active leg, without a break, before it takes over. Since 4.1.2. |
 | `bond-cooldown` | `30m` | both, `bond-mode: adaptive` | Least time between two quality switches. A dead or muted active leg fails over at once and does not start the cooldown. Since 4.1.2. |
@@ -2139,7 +2139,7 @@ Every flag can also be a config key. Flags win over the file.
 | `-src-ip ADDR` | | Client: outbound source IP address for carriers (per-carrier `-src-ip-NAME` in a bond). |
 | `-port-offset N` | 0 | Added to every client listen port. |
 | `-lanes N` | 4 | ICMP identifiers. |
-| `-conns N` | 0 (auto) | Pool connections of each session. Not set: up to 32 by host, and 64 at most over all sessions (4.7.2). |
+| `-conns N` | 0 (auto) | Pool connections of each session. Not set: up to 32 by host, and 64 at most over all sessions (5.0.0). |
 | `-pool-rotate D` | `0` (off) | Client, pool carriers: recycle a healthy connection after this long (`30m`, `4h`, seconds), jittered ±40%; 0 = off (2.8.0; a `reverse` server that dials honours it since 3.0.2). |
 | `-pool-rotate-bytes N` | `0` (off) | With or instead of `-pool-rotate`: also recycle after this many bytes (`500MB`, `4GB`, `300k`), jittered ±25%; 0 = off (2.8.1; `reverse` server since 3.0.2). |
 | `-mtu N` | 0 | Datagram cap. |
@@ -2148,11 +2148,11 @@ Every flag can also be a config key. Flags win over the file.
 | `-mem-budget N` | 0 (eighth of RAM) | MB of stream buffers (send data and grown receive windows) the whole process may hold before every stream shrinks to small buffers (3.2.0; the default is split over the `*.yml` configs in the `-config` directory since 3.3.6, see `mem-budget`; see "3.2.0: fast by default, bounded memory, gre/ipip"). |
 | `-max-mbps F` | 0 | Pace ceiling per direction and session; 0 = 16 with icmp, 1250 otherwise (2.4.18; 200 from 2.3.0). |
 | `-tcp-cc NAME` | `bbr` | Pool sockets' TCP congestion control, Linux (2.4.18). `system` keeps the kernel default. |
-| `-batch on\|off` | empty | sendmmsg batching for icmp, udp and the raw carriers; empty keeps the default (on since 4.7.1; before, off for everything but icmp). Same switch as `WAT_BATCH`, but kept in the config (3.0.0). |
+| `-batch on\|off` | empty | sendmmsg batching for icmp, udp and the raw carriers; empty keeps the default (on since 5.0.0; before, off for everything but icmp). Same switch as `WAT_BATCH`, but kept in the config (3.0.0). |
 | `-keep-slow on\|off` | empty | Pool carriers: `on` never retires a connection for delivering below its share, `off` always checks; empty = on for reverse and direct tcp/tls, off for the HTTP carriers (3.0.0). |
 | `-hdr-mask` | true | Mask the packet header (3.0.0). |
 | `-udp-dns` | false | udp carrier: DNS-shaped datagrams, for port 53 (3.0.0). Ignored on a shaped carrier. |
-| `-udp-hop N` | 0 | udp carrier, client: new source port every N to 1.5N packets, or when it is 250 ms old since 4.7.1 (Wraith, 3.3.9). Any server connects; a 3.3.9 server detects the hopping and paces downlink for it. |
+| `-udp-hop N` | 0 | udp carrier, client: new source port every N to 1.5N packets, or when it is 250 ms old since 5.0.0 (Wraith, 3.3.9). Any server connects; a 3.3.9 server detects the hopping and paces downlink for it. |
 | `-tcp-mimic` | true | tcp carrier: ClientHello-shaped hello and masked frame lengths (3.0.0). |
 | `-shape` | true | Pad small packets and jitter the keepalive (3.0.0). |
 | `-shape-data PCT` | 0 (off) | Both ends (3.3.0): pad data-carrying packets to randomized realistic sizes, spending at most PCT (0-25) percent of the stream bytes sent; ignored on bonded carriers. See "Stream padding and idle noise". |
@@ -2167,7 +2167,7 @@ Every flag can also be a config key. Flags win over the file.
 | `-dns-relay-upstream ADDR` | `8.8.8.8:53` | the exit server: resolver the internal DNS relay queries (port 53, `-ech ladder`); empty = `8.8.8.8:53`. |
 | `-icmp-type T` | `echo` | ICMP carrier: `echo`, `timestamp` (both ends the same; Linux does not answer `info`/`mask`). |
 | `-loss-ceiling` | off | Pacer: also cut the rate when loss jumps far above its learned baseline (opt-in). |
-| `-kernel-forward true\|false` | empty | 4.7.2. Entry server: `true` lets Linux carry the TCP connections of the `ports:` list. Exit server: `false` refuses it. |
+| `-kernel-forward true\|false` | empty | 5.0.0. Entry server: `true` lets Linux carry the TCP connections of the `ports:` list. Exit server: `false` refuses it. |
 | `-governor` | off | Pacer, ICMP paths: learn the path's volume ceiling from the reroute signature (a sudden base-RTT jump after sustained bulk) and hold the rate under it (opt-in, 2.9.0; see ICMP path limits). |
 | `-slack-ms N` | 8 | Tolerated RTT growth. |
 | `-hedge` | off | Duplicate small young packets. |
@@ -2404,7 +2404,7 @@ sends `curl -X POST`).
 | `version` | The wattun version string (for example `2.0.2`). |
 | `carriers` | Only with bonded carriers (`carrier: a+b`): one entry per carrier with `name`, `alive`, `muted` (an operator override, see "Muting one leg by hand" — distinguishable from `alive: false`), `srtt_ms`, `share` (fraction of traffic), `sent`, `acked`, `lost`. |
 | `ports` | Per-port counters (same data as `/ports`). |
-| `kernel_forward` | Since 4.7.2, with `kernel-forward`. `state` (`on`, `starting`, `off`), `reason`, `ports` that Linux carries, `tunnel` (ports that stay on the normal tunnel, with the reason), `bytes_up`, `bytes_down` (part of the totals above), and on the exit server `clients`. |
+| `kernel_forward` | Since 5.0.0, with `kernel-forward`. `state` (`on`, `starting`, `off`), `reason`, `ports` that Linux carries, `tunnel` (ports that stay on the normal tunnel, with the reason), `bytes_up`, `bytes_down` (part of the totals above), and on the exit server `clients`. |
 | `alive` | Server: at least one client session and an authenticated packet from a client in the last 10 s (3.0.1; before, a session whose connections were all dead still counted until it closed, 45 s after its last packet). Client: an authenticated packet from the server arrived in the last 10 s (each side pings at least every 2 s, so an idle link stays alive); with `sessions` > 1, on any session. |
 | `last_rx_age_ms` | Since 2.0.1. Milliseconds since the last authenticated packet from the peer (server: from any client, including sessions that have closed). `-1` = none since the process started. Monitors should use this rather than ping: it only moves on real tunnel packets. |
 | `clients` | Since 2.1.0, servers only. One entry per live client session: `[{"ip":"203.0.113.5","carrier":"tcp","age_ms":1234}]`. Behind a CDN carrier (`ws`, `wss`, `h2`, `h2c`, `grpc`) `ip` is the proxy's address. Auto mode uses it to learn the entry server's IP. |
@@ -2494,7 +2494,7 @@ sampling CPU: 16 streams at 100 MB/s move 200 MB in 2 s.
 `sessions: N` (client only; the server needs no change, it already tells sessions apart by their random id) runs N
 independent sessions to the same server, each with its own carrier (`conns` connections of a pool carrier, or its own
 udp socket), its own pacer and its own session id. Without `conns` in the config each
-session gets a smaller pool, so that all of them together open 64 connections at most (4.7.2). Why: one session has one receive goroutine and one send
+session gets a smaller pool, so that all of them together open 64 connections at most (5.0.0). Why: one session has one receive goroutine and one send
 goroutine, and every stream starts with a 4 MB flow-control window (2.4.0 grows it, see below; before that one stream moved at
 most about 4 MB / RTT) (measured on a simulated lossless link: 59 MB/s at 40 ms, 29 at 100 ms, 15 at 200 ms). Through a CDN
 from the entry server the RTT under load is far above the ICMP path's 40 ms, which is what kept one session at 16-18 MB/s while
@@ -2874,9 +2874,9 @@ outcomes-only for replay.
 
 | Command | Args | Capability | Notes |
 |---|---|---|---|
-| `scepter.hello` | — | tunnel | versions, caps, state_seq (the pairing hello); since 3.6.1 also `host`: load1, cpus, mem_pct, disk_pct, uptime_s, which the entry panel draws on the exit card (an older cockpit ignores the key); 4.7.2 adds `mem_mb`, `swap_pct` (-1: no swap), `swap_mb` and the byte counters `net_rx` and `net_tx` of the default-route interface (-1: unknown); 4.0.1 adds `host.ip`, and 4.0.11 `host.tunnel`, the name of the exit tunnel this channel runs in (a companion `-e-SHAPE` or `-r` half reports its parent). The entry server uses it to find its tunnel's other side, which often has another name (the wizard names them `iran` and `kharej`); with an older exit server it falls back to the same name, then to the exit server's only tunnel |
+| `scepter.hello` | — | tunnel | versions, caps, state_seq (the pairing hello); since 3.6.1 also `host`: load1, cpus, mem_pct, disk_pct, uptime_s, which the entry panel draws on the exit card (an older cockpit ignores the key); 5.0.0 adds `mem_mb`, `swap_pct` (-1: no swap), `swap_mb` and the byte counters `net_rx` and `net_tx` of the default-route interface (-1: unknown); 4.0.1 adds `host.ip`, and 4.0.11 `host.tunnel`, the name of the exit tunnel this channel runs in (a companion `-e-SHAPE` or `-r` half reports its parent). The entry server uses it to find its tunnel's other side, which often has another name (the wizard names them `iran` and `kharej`); with an older exit server it falls back to the same name, then to the exit server's only tunnel |
 | `scepter.ping` | — | tunnel | keepalive |
-| `host.procs` | — | manage | since 4.7.2: the processes that use the most CPU and memory (pid, name, user, share of the whole server's CPU, memory, running time). Names only, never command lines. An older exit server answers that it does not know the command |
+| `host.procs` | — | manage | since 5.0.0: the processes that use the most CPU and memory (pid, name, user, share of the whole server's CPU, memory, running time). Names only, never command lines. An older exit server answers that it does not know the command |
 | `state.get` | — | tunnel | the state document |
 | `tunnels.list` | — | tunnel | the tunnels array |
 | `tunnel.stats` | `{name}` | manage | live telemetry |
@@ -3021,7 +3021,7 @@ file in place (field-3 swap; the entry twin re-pastes or the cockpit fetches it 
 | `tunnel.keyrotate` | `{name, base_seq?, ttl_s?}` | manage | rotates the tunnel PSK remotely: backup -> mint -> rewrite yml+key+token -> restart -> verify, edit-path rollback; answers `{name, key, token?}` (the rebuilt token the entry twin needs); refuses the channel's own unit; a pre-existing UNPARSABLE token file fails the rotate before any move |
 | `pair.rotate` | `{window_s?}` | manage | rotates the CALLING credential in place (same UUID+caps, new key, old-key window kept as store comments); the live channel keeps serving (session keys ride the tunnel PSK) and the handler adopts the new credential immediately; answers `{watp1, uuid, window_s}` — that line is for OTHER cockpits, this one already runs it. Rate-limited 1 per 5 min; a lost response cannot be replayed until the bucket refills. Revocation deliberately has NO channel command: it stays an exit-console action (the D3 trust boundary - the channel must not revoke itself) |
 | `carrier.mute` | `{name, carrier, mute}` | manage | mutes/unmutes a bonded path via the engine's local metrics API; answers `{name?, carrier, muted, changed?, why?}`; non-bond refused; journaled, replay-safe (the ops align to the wanted state before toggling) |
-| `kernel.forward` | `{id, ports:[[public, target]], to?, keys?, spi?}` | manage | 4.7.2, sent by the tunnel itself. With `keys` it builds the device for [Linux forwarding](#linux-forwarding-kernel-forward-472) towards the address the session comes from; without, it changes the ports. Answers `{ports, left:{port:reason}, echo, gen}` or `{why}`; never the keys. Not journaled |
+| `kernel.forward` | `{id, ports:[[public, target]], to?, keys?, spi?}` | manage | 5.0.0, sent by the tunnel itself. With `keys` it builds the device for [Linux forwarding](#linux-forwarding-kernel-forward-500) towards the address the session comes from; without, it changes the ports. Answers `{ports, left:{port:reason}, echo, gen}` or `{why}`; never the keys. Not journaled |
 | `limits.reset` | `{name, port?}` | manage | resets quota counters via the local metrics API; answers `{name, reset:[ports]}`; deliberately NOT journaled (idempotent re-execution) |
 
 **The large-payload convention** (backup.export, audit.tail): big answers ride the tunnel.logs chunking —
@@ -3641,7 +3641,7 @@ built-in `/speedtest`, 16 streams, default settings, `bench/pair.sh`:
   stays at the engine's auto value. Values given with `--sessions`, `--conns`, `--mtu` or a preset are not tested.
   Bonds and reverse tunnels are not tuned. On the test pair: tcp kept the auto values (sessions 4 +7 %, 8 -50 %), udp
   kept `sessions: 4` (61 vs 47 MB/s down+up). It takes 30-70 s. Switching an auto tunnel to another type drops the
-  tuned settings, because a value for one type can break another (the engine refuses `sessions` with icmp). Since 4.7.2
+  tuned settings, because a value for one type can break another (the engine refuses `sessions` with icmp). Since 5.0.0
   this holds for every way to change the carrier, the bond or the direction.
   The unattended re-test of auto-heal does not tune.
 - Not changed: `loss-ceiling` stays opt-in for udp. On this pair (UDP shaped to ~270 Mbit/s) it cut retransmits from
@@ -3803,10 +3803,10 @@ Measured 2026-10-10 on the real entry server <-> The exit server path (only ICMP
   it. Intervals with fewer than 50 packets are ignored, and TCP-based carriers never use it. With it off,
   `ceiling_bps` stays 0. Watch `ceiling_bps` and `loss_pct` in `/stats`.
 - **Batching is on by default on Linux** (sendmmsg / recvmmsg) for icmp, udp, the raw carriers and the shaped
-  ones (4.7.1; before, only for icmp): one icmp flow went from 15 to 25 MB/s and CPU per MB from 0.043 to 0.026 on
+  ones (5.0.0; before, only for icmp): one icmp flow went from 15 to 25 MB/s and CPU per MB from 0.043 to 0.026 on
   the real path. `WAT_BATCH=0` forces it off. Since 3.0.0 the `batch: on|off` key does the same from the config, and reverse
   udp batches its sends too.
-- **Burst sending is on by default on Linux since 4.7.2** for `udp`, `udp-hop` and `spray` (`udp` had it since 3.0.0 as
+- **Burst sending is on by default on Linux since 5.0.0** for `udp`, `udp-hop` and `spray` (`udp` had it since 3.0.0 as
   an opt-in). A run of equal-size datagrams leaves as one UDP GSO write and arrives through GRO; the packets on the
   wire are the same, so the other end can be older. `udp-hop` and `spray` send each port's share as one write and never put
   more packets on a port than before. A kernel, card or path MTU that refuses a burst switches that socket back to single
@@ -3861,7 +3861,7 @@ through to the binary.
 | `/etc/wattun/panel.conf` | Port, secret path, title, user, bcrypt password hash, TOTP secret, last used TOTP step, hashed recovery codes, certificate, allowlist, alert thresholds and schedules. Mode 0600. Deliberately not `.yml`: the managers list every `*.yml` as a tunnel. Keys: `port`, `path`, `title`, `user`, `pass`, `totp`, `totp-last`, `recovery`, `cert`, `cert-key`, `cert-kind` (`self`, `owner`, `ca`, `acme`), `acme-name`, `acme-auto` (`off` stops the automatic Let's Encrypt attempt, 4.5.1), `allow` (comma-separated IPs and ranges, empty = anyone), `alert-loss` (%, default 5), `alert-disk` (%, 90), `alert-ram` (%, 90), `speedtest-every` (hours, 0 = off), `backup-every` (hours, 0 = off), `backup-keep` (7). Edit by hand only with the panel stopped. |
 | `/etc/wattun/.panel.crt`, `.panel.key` | Self-signed ECDSA P-256 certificate, 10 years, SAN = the server's IPs. The other tiers write `.panel-owner.*`, `.panel-ca.*` (leaf) and `.panel-acme.*`; the private CA itself is `.panel-ca.crt` / `.panel-ca.key`. |
 | `/var/lib/wattun/panel/outages.jsonl` | Closed watchdog outages, pruned on disk and in memory to 90 days / 5000 entries / 1 MB (startup, growth, daily; 4.6.0). |
-| `/var/lib/wattun/panel/hosts.json` | CPU, memory, swap, disk and network of this server and every exit server: minute means for 24 hours, half-hour means for 30 days (4.7.2). Written every 5 minutes. |
+| `/var/lib/wattun/panel/hosts.json` | CPU, memory, swap, disk and network of this server and every exit server: minute means for 24 hours, half-hour means for 30 days (5.0.0). Written every 5 minutes. |
 | `/var/lib/wattun/panel/sessions` | Signed-in browsers: sha256 of the cookie (never the cookie), user, IP, browser, created and last seen. A panel restart (an update) keeps everyone signed in. |
 | `/var/lib/wattun/panel/jobs/ID.json`, `.log`, `.rc` | Long actions (new tunnel, delete, update, backup, restore, speed test, ACME). Pruned at runtime and daily to 60 finished jobs, skipping active runs (4.6.0). |
 | `/var/lib/wattun/panel/audit.jsonl` | Every change made in the panel: time, user, IP, action, target, result. Rotated at 2 MB (+ `.1` = 4 MB max, 4.6.0). |
@@ -3933,7 +3933,7 @@ out, and the connection state. On a phone the sidebar becomes a bar of five item
 - **Overview**: speed now with a 5 minute, 1 hour and 24 hour view, the uptime of every tunnel for the last 24 hours,
   the tunnels table with auto tune, speed test and restart in each row, the speed test card, traffic today by the
   hour, the map, the servers, what needs your attention, and the latest jobs.
-- **Linux forwarding** (4.7.2): the switch is in a tunnel's settings under Performance, and the Carrier card of the tunnel
+- **Linux forwarding** (5.0.0): the switch is in a tunnel's settings under Performance, and the Carrier card of the tunnel
   shows whether Linux carries its ports and, if not, why.
 - **Uptime timeline.** One ribbon of fine ticks per tunnel, drawn from the exact start and end of each outage, so a
   short one stays visible. Hover shows the hour under the pointer in clock time with every outage in it, its length
@@ -3960,7 +3960,7 @@ out, and the connection state. On a phone the sidebar becomes a bar of five item
 - **Servers**: this server across the full width and a card for every paired exit server. Each shows CPU, memory, swap,
   disk and network; a click on one opens its history (1 hour, 24 hours, 7 or 30 days, `GET hosts?h=1|24|168|720`).
   "Processes" lists what uses the server, renewed every 4 seconds while it is open (`GET procs`,
-  `GET kharej/HOST/procs`). Swap, network and processes of an exit server need 4.7.2 on that server. The cards also
+  `GET kharej/HOST/procs`). Swap, network and processes of an exit server need 5.0.0 on that server. The cards also
   show the version against the latest release, what the pairing allows, and the tunnels on it as the exit server reports them over the scepter channel
   (polled every 15 s; a host that does not answer within 65 s shows as unreachable). Update, back up, restore (with
   a preview), roll back, one process for all tunnels, fast network mode, Iranian users only and the nightly carrier
@@ -4051,7 +4051,7 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
 - **Re-test carriers** asks for the test preset or the carriers to test, then runs `wattun auto-test NAME --yes
   [--test PRESET | --carriers K,K...] --pick best`. When it ends, every carrier that worked has a checkbox: tick one to
   switch to it, or several to bond them, direct and reverse together. The token of a tunnel is no longer shown after
-  a job on the entry server, which has no use for it (4.7.2). (Before this, `auto-test NAME --yes` still asked the preset and the pick on a
+  a job on the entry server, which has no use for it (5.0.0). (Before this, `auto-test NAME --yes` still asked the preset and the pick on a
   terminal and could not finish unattended.)
 - **Bonding.** A tunnel with a `+` carrier list shows a "Carriers together" card on its page: the bond mode (balanced,
   active-backup, replicate; `wattun bond-mode NAME MODE`, restarts the tunnel) and every leg from `/stats` with
@@ -4077,7 +4077,7 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   them. Move ports and the other exit-side edits find the exit tunnel by `host.tunnel` (see `scepter.hello`),
   not by this tunnel's name; before, a pair named `iran`/`kharej` failed with "the exit server has no tunnel iran".
 - **Auto tune** (4.0.11) keeps the carrier and runs `wattun tune-live NAME`, which tries other values of the settings
-  that change its speed, on the live tunnel. Since 4.7.2 every value is measured the same way, the current one
+  that change its speed, on the live tunnel. Since 5.0.0 every value is measured the same way, the current one
   included: restart, link up, 2 s to settle, one transfer thrown away, then about 4 s in each direction (8 to 256 MB).
   Each value runs once; the best one then meets the current setting again in turns, and it is kept only when the median
   of its three runs is over 5 % faster. Without a value in the config, the number the engine picked for the host is
@@ -4093,7 +4093,7 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
 
   Values that would open more than 64 connections in all sessions together are skipped and shown as `n/a`: the exit
   server takes 128 from one address. `win-max` tries 8/16/32/64, up to a 64th of the host's RAM in MB. A run takes
-  5 to 10 minutes and each try restarts the tunnel. Before 4.7.2 the current setting was measured once without a restart and each candidate right after one,
+  5 to 10 minutes and each try restarts the tunnel. Before 5.0.0 the current setting was measured once without a restart and each candidate right after one,
   with 8 MB split over all sessions and streams, so ramp-up favoured the default. A result of "already at its fastest"
   is still common: the defaults follow the host's CPU count and RAM. Before 4.0.11 Auto tune re-tested every carrier.
 - **Re-test carriers works on every entry tunnel** (4.1.1). An auto tunnel (`NAME.auto`) tests against its own
@@ -4220,7 +4220,7 @@ A restart cuts every connection. WatTunnel avoids restarts on a live system.
 | Startup fails with an unknown key after editing the config | The running binary is older than the keys: `state-dir`, `state-save`, `allow-clients`, `allow-clients-file`, `fec-on-loss`, `fec-off-loss`, `shape-data`, `noise`, `noise-bps` and `noise-window` are 3.3.0 keys. Run `wattun update` on that end, or remove the keys. |
 | A shaped carrier fails at startup | The raw tier (`sit`, `6to4`, `xfrm-ipsec`, `etherip`, `l2tpv3`) needs Linux with CAP_NET_RAW on both ends; the UDP tier needs 3.3.0 on both ends and the same carrier name. Check `wattun -version` on both. |
 | `gre-tcp` or `ipip-tcp` never connects | The log of the entry server says `no answer from IP over IP protocol 47` (or 4): the route or a cloud firewall drops that protocol, the exit server does not run the same carrier, or it refused this address (its log says why). |
-| `kernel-forward` is on but `/stats` or the doctor says `off` | The reason stands beside it. `nothing comes back over ESP`: a cloud firewall or the route drops IP protocol 50. `the exit server needs 4.7.2 or newer`: update it. `the tunnel is not paired`: link it with its token. The normal tunnel carries everything meanwhile. |
+| `kernel-forward` is on but `/stats` or the doctor says `off` | The reason stands beside it. `nothing comes back over ESP`: a cloud firewall or the route drops IP protocol 50. `the exit server needs 5.0.0 or newer`: update it. `the tunnel is not paired`: link it with its token. The normal tunnel carries everything meanwhile. |
 | Two shaped peers connect the socket but carry no data | Both ends must select the same shaped carrier name and share the key (a datagram whose key-derived fields do not match is dropped). These are wattun-internal shapes, not the real protocol: a real IPsec/VXLAN/NTP peer cannot talk to them, and a mismatched name at either end just drops traffic. |
 | `shape-data` or `noise` is set but nothing changes | `shape-data` is ignored on bonded carriers (the log warns); `noise-window` without `noise` is ignored with a warning; `noise` only fires while the session has no user data for about two keepalives. The cost shows in `/stats` as `shape_data_bytes`/`noise_sent`/`noise_bytes` and in the session totals, not in the per-port counters. |
 
@@ -4311,12 +4311,12 @@ tunnel, ships in `dist/` as `wattun-wprobe-<os>-<arch>`, and needs Linux + CAP_N
 Update **both** servers for every release, unless an entry says otherwise. Versions 2.4.9 to 2.4.16 were steps
 toward one fix for CDN tunnels that got slower over time. If you are on any of them, go straight to 2.4.17 or later.
 
-- **4.7.2: less CPU for UDP carriers, `gre-tcp` and `ipip-tcp`, Linux forwarding.** Wire-compatible; either end can be updated
-  first, only the two new carriers and `kernel-forward` need 4.7.2 on both. (1) `udp`, `udp-hop` and `spray` send bursts through UDP GSO and GRO by default on
+- **5.0.0: less CPU for UDP carriers, `gre-tcp` and `ipip-tcp`, Linux forwarding.** Wire-compatible; either end can be updated
+  first, only the two new carriers and `kernel-forward` need 5.0.0 on both. (1) `udp`, `udp-hop` and `spray` send bursts through UDP GSO and GRO by default on
   Linux. (2) New carriers `gre-tcp` and `ipip-tcp`: the tcp pool inside a GRE or IP-in-IP device that Linux builds, part of
   the Extended carrier test. (3) The service units let old `iptables` versions take their lock, so `ptcp` rules work there too.
   (4) New setting `kernel-forward`: Linux carries the users' TCP itself for about half the CPU, see
-  [Linux forwarding](#linux-forwarding-kernel-forward-472). (5) `iran-firewall` no longer saves the rules of running tunnels
+  [Linux forwarding](#linux-forwarding-kernel-forward-500). (5) `iran-firewall` no longer saves the rules of running tunnels
   into `/etc/iptables/rules.v4`. (6) Single-daemon mode: a carrier switch no longer gives up on a tunnel that is still
   starting (based on PR #13 by amirradmansh73-lgtm), and an edit from the entry server's panel or manager is no longer
   refused because of the edited tunnel's own metrics port (update the exit server for this one). (7) All sessions of a
@@ -4326,7 +4326,7 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
   with a left-over `sessions`; an undo puts them back (PR #13).
   (9) A new tunnel from an auto token no longer gets `sessions` or `conns` twice when they are also given with a flag or
   a preset and the test tuned them; the engine refuses a duplicate key.
-- **4.7.1: correct CPU and connection numbers in the panel, working offline bundle.** Wire-compatible; either end can be updated first. (1) The panel no longer shows false 90-100 % CPU spikes. (2) In single-daemon mode each tunnel counts only its own connections (three tunnels used to report the total three times). (3) `wattun bundle` works again: in 4.7.0 it always stopped with `Checksum mismatch for SHA256SUMS`, because it looked for that file inside its own list. (4) The Go manager reads the anti-censorship presets and shaped-carrier MTU limits from the engine instead of keeping copies. (5) Uploads over `ptcp` and over udp with `udp-hop` no longer stall: they stood at 0-2 MB/s on a 1 Gbit, 40 ms bench link and now fill it (update the entry server for this). (6) `spray`: two clients behind one IP address no longer get each other's packets (exit server). (7) Batched system calls are on by default for every datagram carrier, busy streams write to the local socket in larger pieces, and acks are spaced out above about 12,000 packets per second: less CPU at high rates. (8) In single-daemon mode, restarting or deleting a tunnel no longer leaves background loops behind, and a start after a slow stop waits for the old instance. (9) Bonds of udp with a TCP carrier (`udp+tcp`, `udp+tls`, ...) no longer get stuck near 0.2-2 MB/s in one direction after a transfer in the other: on the bench a download after an upload went from 1 to 107 MB/s. The sending end needs the update, so update both. (10) Datagram carriers no longer resend everything on paths with a round trip above about 120 ms: they gave up on every packet before its first ack could arrive. (11) `udp-hop`, `spray`, `ptcp` and bonds with a hopping leg cope with routes of different length: arrived packets are no longer resent, and a longer route is no longer taken for a queue that holds the rate at the floor. The receiving end reports what arrived, so update both ends. (12) A bond no longer freezes when a filter cuts one carrier in one direction only; both ends need the update. (13) A bond that loses the faster of two carriers moves to the other one at speed instead of crawling for 10-17 s. On a real Iran-Kharej pair, capped at 3 MB/s, a `udp+tcp` bond with `udp-hop` downloaded at 2.66-2.70 MB/s in 10 of 10 runs; before, 0-2.2 MB/s. (14) `udp-hop` also changes the port once it is 250 ms old, so the exit server reaches a client that sends little after a filter cut its port (entry server). Routes that cut a flow after fewer than about 100 packets in both directions together still stall a download.
+- **Also in 5.0.0: correct CPU and connection numbers in the panel, working offline bundle.** (1) The panel no longer shows false 90-100 % CPU spikes. (2) In single-daemon mode each tunnel counts only its own connections (three tunnels used to report the total three times). (3) `wattun bundle` works again: in 4.7.0 it always stopped with `Checksum mismatch for SHA256SUMS`, because it looked for that file inside its own list. (4) The Go manager reads the anti-censorship presets and shaped-carrier MTU limits from the engine instead of keeping copies. (5) Uploads over `ptcp` and over udp with `udp-hop` no longer stall: they stood at 0-2 MB/s on a 1 Gbit, 40 ms bench link and now fill it (update the entry server for this). (6) `spray`: two clients behind one IP address no longer get each other's packets (exit server). (7) Batched system calls are on by default for every datagram carrier, busy streams write to the local socket in larger pieces, and acks are spaced out above about 12,000 packets per second: less CPU at high rates. (8) In single-daemon mode, restarting or deleting a tunnel no longer leaves background loops behind, and a start after a slow stop waits for the old instance. (9) Bonds of udp with a TCP carrier (`udp+tcp`, `udp+tls`, ...) no longer get stuck near 0.2-2 MB/s in one direction after a transfer in the other: on the bench a download after an upload went from 1 to 107 MB/s. The sending end needs the update, so update both. (10) Datagram carriers no longer resend everything on paths with a round trip above about 120 ms: they gave up on every packet before its first ack could arrive. (11) `udp-hop`, `spray`, `ptcp` and bonds with a hopping leg cope with routes of different length: arrived packets are no longer resent, and a longer route is no longer taken for a queue that holds the rate at the floor. The receiving end reports what arrived, so update both ends. (12) A bond no longer freezes when a filter cuts one carrier in one direction only; both ends need the update. (13) A bond that loses the faster of two carriers moves to the other one at speed instead of crawling for 10-17 s. On a real Iran-Kharej pair, capped at 3 MB/s, a `udp+tcp` bond with `udp-hop` downloaded at 2.66-2.70 MB/s in 10 of 10 runs; before, 0-2.2 MB/s. (14) `udp-hop` also changes the port once it is 250 ms old, so the exit server reaches a client that sends little after a filter cut its port (entry server). Routes that cut a flow after fewer than about 100 packets in both directions together still stall a download.
 - **4.7.0: single-daemon multi-tunnel supervisor (`wattund.service`), native Go manager/heal (bash removed), remote Kharej daemon switching over Scepter & Web Panel, and per-tunnel isolation.** Wire-compatible with older peers (`daemon.mode` returns `unknown_cmd` on pre-4.7.0 servers). Runs all enabled `/etc/wattun/*.yml` tunnels inside one unified `wattun -daemon` process managed over `/run/wattun/daemon.sock` (`internal/daemonctl`), cutting live RAM on a 52-tunnel exit server from 629 MB to 71–84 MB (−87% to −89%) and a 3-tunnel production entry server (617 active streams) from 110 MB to 53 MB, with `wattun heal` running in ~80–105 ms. Fresh installs default to single-daemon mode (`--per-unit` opts out); upgrades keep existing `wattun@*` units running until switched via `wattun daemon enable` (with automatic 8 s health rollback) or the Web Panel's System / Exit servers controls. Removed legacy bash `wattun-manager` and `test-manager.sh` (`install.sh` symlinks `/usr/local/bin/wattun-manager -> /usr/local/bin/wattun`). Fixed `wattun-panel` `SIGTERM` shutdown (`panel.RunContext`), isolated per-tunnel `Batch`/`LossCeiling`/`Governor`/`tcp-cc`/`dns-relay-upstream`/`ScepterState.SetHostInfo`, and added a 60 s idle heap scavenger. Details: `docs/release-notes/v4.7.0.md`.
 - **4.6.3–4.6.6: core CPU/RAM optimization & field hotfixes.** Eliminated the `poolConn.fill` 100% CPU busy-loop, fixed the `Session.outStack` 52× allocation leak and 32 KB/conn TCP copy heap growth, gated the fake-SNI sniffer behind an idle SYN-only BPF filter, unlocked `udp-hop` congestion floor (1.12 → 26.40 MB/s), auto-scaled bonded `-conns`, fixed trim carriers & low speed limits (PR #10), fixed stuck auto carrier-test state and reverse companion backoff, and added idle heap scavenging. Details: `docs/release-notes/v4.6.3.md` through `v4.6.6.md`.
 - **4.6.2: fix false `Ports refused` on multi-tunnel hosts without a `.link` tunnel.** Entry-server panel/manager fix; wire format is unchanged (updating the entry server clears false `Ports refused` badges immediately). When an entry server pairs with an exit host directly over multiple individual tunnels with no `.link` tunnel, each tunnel's `tunnels.list` only returns its own exit unit: (1) `panel_backend.go` (`Kharej`, `askKharejList`) now merges `tunnels.list` across every active tunnel to that host when `k.Link == ""` so each tunnel is port-checked against its own exit unit; (2) `mgr.KharejTwin` stops falling through to `twinByList`'s single-item fallback when `scepter.hello` explicitly named this tunnel's exit unit, preventing unrelated exit units from being cross-matched. Details: `docs/release-notes/v4.6.2.md`.
@@ -4434,7 +4434,7 @@ toward one fix for CDN tunnels that got slower over time. If you are on any of t
   are refused with `-reverse`; the marker wait follows the RTT and the marker is resent once (see Fake-SNI). (9) Pool
   carriers: byte-bounded queues, an express lane for interactive packets, bulk detection that decays, no lost
   datagrams while the first connection dials, and pool slots after the first dial with a 50-250 ms stagger. (10) New
-  keys `batch` and `keep-slow`; `WAT_GSO=1` for udp (on by default since 4.7.2); `WAT_GRPC_MSG` sets the grpc message size (default 32 KB).
+  keys `batch` and `keep-slow`; `WAT_GSO=1` for udp (on by default since 5.0.0); `WAT_GRPC_MSG` sets the grpc message size (default 32 KB).
   (11) Manager: `rst-fast` preset, `rst` as the fake-mode default, `synrst` selectable. Kernel echo copies are
   now also rate-limited on **the exit server** for normal ICMP tunnels (before, only on the entry server in reverse): the exit server then answers
   at most 10 ordinary pings per second per sender (see Reverse ICMP).

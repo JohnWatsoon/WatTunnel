@@ -437,11 +437,11 @@ func advMenu(n string) {
 			return ask("win-max", "Stream receive window cap in MB (4-64; 0/- = auto)", orStr(Cfg(n, "win-max"), "0"), vWinMax, unsetWord)
 		}})
 		if r == "Iran" {
-			add(binVerOK("4.7.2") && !rev, advRow{"8", "Linux forwarding", onOffVal("kernel-forward"), "off", "", g, func() bool {
-				return toggle("kernel-forward", "Linux carries the users' TCP itself: less CPU on both servers, no extra speed. A filter sees IPsec between the two servers, so leave it off where the carrier's disguise matters. Needs a pairing and 4.7.2 on the exit server.")
+			add(binVerOK("5.0.0") && !rev, advRow{"8", "Linux forwarding", onOffVal("kernel-forward"), "off", "", g, func() bool {
+				return toggle("kernel-forward", "Linux carries the users' TCP itself: less CPU on both servers, no extra speed. A filter sees IPsec between the two servers, so leave it off where the carrier's disguise matters. Needs a pairing and 5.0.0 on the exit server.")
 			}})
 		} else {
-			add(binVerOK("4.7.2") && !rev, advRow{"8", "Linux forwarding", map[string]string{"false": "refused"}[Cfg(n, "kernel-forward")], "allowed", "", g, func() bool {
+			add(binVerOK("5.0.0") && !rev, advRow{"8", "Linux forwarding", map[string]string{"false": "refused"}[Cfg(n, "kernel-forward")], "allowed", "", g, func() bool {
 				Hint("Entry servers may ask Linux here to carry their users' TCP.")
 				if Cfg(n, "kernel-forward") == "false" {
 					UnsetValue(n, "kernel-forward")

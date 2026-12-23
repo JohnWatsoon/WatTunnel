@@ -60,7 +60,7 @@ func (mgrBackend) Host() panel.Host {
 // Samples are rate-limited to at least minCPUSample (2 s) and minCPUJiffies (50): without a minimum window,
 // back-to-back callers (/api/overview + SSE refresh + /api/updates on the panel, or concurrent scepter.hello
 // calls across tunnels inside wattund.service) divide by 1-5 jiffies while the process itself is busy handling
-// the request and produce phantom 90-100% CPU spikes (4.7.1).
+// the request and produce phantom 90-100% CPU spikes (5.0.0).
 const (
 	minCPUSample  = 2 * time.Second
 	minCPUJiffies = 50.0
@@ -211,7 +211,7 @@ func buildScepterHostInfo(tun string) map[string]any {
 	// daemon (4.7.0): whether this server is running single-daemon mode (wattund.service).
 	info := map[string]any{"load1": h.Load1, "cpus": h.CPUs, "mem_pct": h.MemPct, "disk_pct": h.DiskPct, "uptime_s": h.Uptime,
 		"ip": mgr.OwnPublicIP(), "tunnel": tun, "wat_mem_mb": watMem, "wat_procs": watProcs, "daemon": activeSupervisor() != nil,
-		// 4.7.2: swap (-1 = none) and the default interface's byte counters (-1 = unknown), for the panel's history
+		// 5.0.0: swap (-1 = none) and the default interface's byte counters (-1 = unknown), for the panel's history
 		"mem_mb": h.MemMB, "swap_pct": h.SwapPct, "swap_mb": h.SwapMB, "net_rx": h.NetRx, "net_tx": h.NetTx}
 	if cpu >= 0 {
 		info["cpu_pct"] = cpu
@@ -623,7 +623,7 @@ func askKharej(k *panel.Kharej, via string) error {
 				engMode = "per-unit"
 			}
 		}
-		opt := func(k string) float64 { // -1: an exit server before 4.7.2 does not send it
+		opt := func(k string) float64 { // -1: an exit server before 5.0.0 does not send it
 			if v, ok := m[k].(float64); ok {
 				return v
 			}

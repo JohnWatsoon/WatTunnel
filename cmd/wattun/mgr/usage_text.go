@@ -89,7 +89,7 @@ Unattended mode (no tty, nothing is asked; --yes turns it on, and so does any --
 or NONINTERACTIVE=1). Plain output, errors on stderr, exit code 0 = done, 1 = failed:
   kharej --carrier C --name NAME [--listen PORT] [--path /wat] [--addr HOST] [--udp-dns]
          C = wss|grpc|tcp|tls|ws|h2|h2c|udp|icmp|gre|ipip|auto, gre-tcp|ipip-tcp (tcp inside a GRE or IPIP tunnel that
-         Linux builds: bare-IP peer, no listen port, one entry server, 4.7.2 on both ends, single carrier only), or one F19 shaped carrier (single carrier only, no + bond):
+         Linux builds: bare-IP peer, no listen port, one entry server, 5.0.0 on both ends, single carrier only), or one F19 shaped carrier (single carrier only, no + bond):
          sit|6to4|xfrm-ipsec|etherip|l2tpv3 (raw tier: bare-IP peer, Linux + root, no listen port, no reverse) and
          fou-gre|gue-ipip|vxlan|geneve|dnscrypt-udp|ntp-direct|openvpn-dco|srtp-direct (UDP tier: conventional port
          5555/6080/4789/6081/443/123/1194/5004 unless --listen gives one). F19 shapes are wattun-internal: both ends

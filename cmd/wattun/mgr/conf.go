@@ -837,7 +837,7 @@ func IsRawCarrier(c string) bool {
 	return c == "icmp" || c == "gre" || c == "ipip" || isKernTun(c) || shapedRaw[c]
 }
 
-// isKernTun (4.7.2): the tcp pool inside a GRE or IPIP device that Linux builds (engine main.go kernTunCarrier). It takes
+// isKernTun (5.0.0): the tcp pool inside a GRE or IPIP device that Linux builds (engine main.go kernTunCarrier). It takes
 // sessions and conns like tcp.
 func isKernTun(c string) bool { return c == "gre-tcp" || c == "ipip-tcp" }
 

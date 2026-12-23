@@ -94,7 +94,7 @@ func TunnelOptions(n string) []Option {
 		kf.Help = "Lets entry servers have Linux carry their users' TCP, for less CPU on both servers."
 		kf.Choices = []OptChoice{{Value: "", Label: "allowed"}, {Value: "false", Label: "refused"}}
 	}
-	add(binVerOK("4.7.2") && !rev, kf)
+	add(binVerOK("5.0.0") && !rev, kf)
 	add(binVerOK("3.0.0"), Option{Key: "loss-ceiling", Label: "Slow down on loss", Group: g,
 		Help: "Also lowers the rate on sudden loss. Off by default: on these routes loss is rarely congestion.", Choices: optOnOff})
 
@@ -406,9 +406,9 @@ func ACPreset(n, p string) (argv []string, err error) {
 }
 
 // batchOption tells whether the engine's batch key does anything for carrier cr, and its default: on for every datagram
-// carrier since 4.7.1, before that only icmp and udp had it, on for icmp.
+// carrier since 5.0.0, before that only icmp and udp had it, on for icmp.
 func batchOption(cr string) (show bool, def string) {
-	switch now := binVerOK("4.7.1"); {
+	switch now := binVerOK("5.0.0"); {
 	case cr == "icmp" || now && cr == "udp":
 		return true, "on"
 	case cr == "udp":

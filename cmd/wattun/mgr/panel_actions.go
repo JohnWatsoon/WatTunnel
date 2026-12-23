@@ -56,7 +56,7 @@ func KharejCall(via, cmd string, args map[string]any) (params map[string]any, re
 			}
 		}
 		if res.Code == scepterCodeUnknownCmd && cmd == "host.procs" {
-			return res.Params, "This exit server shows its processes from version 4.7.2 on. Update it first.", nil
+			return res.Params, "This exit server shows its processes from version 5.0.0 on. Update it first.", nil
 		}
 		return res.Params, KharejRefusal(res.Code, res.Params), nil
 	}

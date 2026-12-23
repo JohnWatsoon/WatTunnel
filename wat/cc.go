@@ -47,15 +47,15 @@ type cc struct {
 	anyRel   bool // bond: at least one live path is TCP-based, so judge delay by tickMin even alongside udp (3.3.8)
 	bond     bool // the session has several paths, see mixed
 	spread   bool // Profile.Spread: path spread is not our queue, judge delay by tickMin (udp-hop, 3.3.9)
-	// 4.7.1: the delay the current routes have without a queue of ours, 0 until learned (see routeTicks)
+	// 5.0.0: the delay the current routes have without a queue of ours, 0 until learned (see routeTicks)
 	routeRTT, cutFrom time.Duration
 	minCand           time.Duration // fastest sample since minRTT was set
 	flat              int           // cuts in a row that left the delay where it was
-	ackAge            time.Duration // spread: the oldest a packet lately was when its ack came (4.7.1), see lossTime
+	ackAge            time.Duration // spread: the oldest a packet lately was when its ack came (5.0.0), see lossTime
 	tickMin           time.Duration
 	// relLeg: the next sample comes from the TCP leg of a bond that is paced by delay (a udp leg is live). It says
 	// nothing about a queue: the kernel paces a socket that has sent little at ~1 MB/s, so a 16 KB datagram takes 14 ms
-	// longer on it, and cutting for that held an upload after a download at the floor for good (udp+tcp, 4.7.1).
+	// longer on it, and cutting for that held an upload after a download at the floor for good (udp+tcp, 5.0.0).
 	relLeg bool
 	relN   int
 
@@ -460,7 +460,7 @@ func (c *cc) reliableLossV2(sent, lost int) bool {
 }
 
 // floor is the lowest rate the delay rule may cut to.
-// mixed: samples come from routes or carriers of different length (4.7.1). On a bond an ack may also return over another
+// mixed: samples come from routes or carriers of different length (5.0.0). On a bond an ack may also return over another
 // carrier than its packet took, so when a carrier dies the round trip of the others grows for good.
 func (c *cc) mixed() bool { return c.spread || c.anyRel || c.bond }
 
@@ -688,7 +688,7 @@ func (c *cc) tick(now time.Time) {
 			c.lowTicks = relLowTicks
 			c.diag.DeepTrips++
 		}
-		// anyRel (4.7.1): a download's queue also delays the few packets the idle direction sends. Cutting for it left that
+		// anyRel (5.0.0): a download's queue also delays the few packets the idle direction sends. Cutting for it left that
 		// direction at the floor, where 16 KB datagrams give too few samples to climb back in under ~5 s.
 		if avg > base+slack && ((!c.reliable && !c.spread && !c.anyRel) || c.limited) {
 			if c.rateTune && avg <= prevAvg {
@@ -728,7 +728,7 @@ func (c *cc) tick(now time.Time) {
 	c.rttSum, c.rttN, c.relN, c.limited = 0, 0, 0, false
 }
 
-// Spread carriers and bonds (mixed), 4.7.1: two ways a delay that is not our queue pinned them at the floor.
+// Spread carriers and bonds (mixed), 5.0.0: two ways a delay that is not our queue pinned them at the floor.
 // Routes 115 and 150 ms long (Iran-Kharej): one fast sample made the usual route look like a queue. Our own queue grows
 // or drains as we slow down, so a delay that stays flat through routeTicks cuts (0.6 s) belongs to the route.
 // At a low rate a tick sees only one or two routes, so the slower we sent the slower the path looked. A delay cut now
@@ -928,7 +928,7 @@ func (c *cc) pto() time.Duration {
 	if d < 120*time.Millisecond {
 		d = 120 * time.Millisecond
 	}
-	if c.srtt == 0 && !c.reliable { // no sample yet: a packet given up before its ack comes would never bring one (4.7.1)
+	if c.srtt == 0 && !c.reliable { // no sample yet: a packet given up before its ack comes would never bring one (5.0.0)
 		d = unsampledRTT
 	}
 	if c.reliable {
@@ -952,7 +952,7 @@ func (c *cc) lossTime() time.Duration {
 		d = unsampledRTT
 	}
 	// srtt follows the fastest route, because its packet is the newest one acked. Routes of 50 and 150 ms made half of
-	// all packets look lost (4.7.1).
+	// all packets look lost (5.0.0).
 	if a := c.ackAge + c.ackAge/8; c.spread && a > d {
 		d = max(d, min(a, c.pto()))
 	}

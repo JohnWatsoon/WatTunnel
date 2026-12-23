@@ -6,7 +6,7 @@ package wat
 // IPv4 header, we write the 8-byte UDP header with a real checksum — the field probe sent checksum 0, legal
 // on IPv4, but a verifying middlebox drops a wrong one and ours costs one pass over ~1400 B). The client
 // rotates BOTH ports: a fresh (sport, dport) tuple every N..1.5N packets (-spray-hop, default 16), sports picked by the
-// kernel (4.7.2; 61000-64999, above the ephemeral range, when it sends hand-made packets), dports inside the server's range. The rotation itself
+// kernel (5.0.0; 61000-64999, above the ephemeral range, when it sends hand-made packets), dports inside the server's range. The rotation itself
 // is field-proven (2026-11-20, PLAN-carriers.md: 98.7-98.8% delivery at 5-100 MB/s targets, no tuple over
 // 20 packets, no block over 15k tuples); the carrier around it is not field-measured yet.
 //
@@ -99,7 +99,7 @@ func (r *sprayRot) next() (sport, dport uint16, fresh bool) {
 }
 
 // rawConn is a raw IPv4 socket on Go's poller with the batched receive and send of batch_linux.go. The raw fds spray and
-// ptcp used before 4.7.1 woke twice a second when idle, lost a burst's tail to per-packet reads, and were closed while
+// ptcp used before 5.0.0 woke twice a second when idle, lost a burst's tail to per-packet reads, and were closed while
 // another goroutine could still be reading them (with several tunnels in one process the number may be another
 // tunnel's socket by then).
 type rawConn struct {
@@ -175,7 +175,7 @@ type SprayClient struct {
 	live    [1 << 16]atomic.Int64 // per sport: unix ns of its last packet, either way
 	one     [1]rxItem             // Recv goroutine only
 
-	// Bursts (4.7.2): each tuple is a short-lived kernel UDP socket, so its share of a burst leaves in one UDP_SEGMENT
+	// Bursts (5.0.0): each tuple is a short-lived kernel UDP socket, so its share of a burst leaves in one UDP_SEGMENT
 	// write instead of one hand-made packet per datagram (bench 2026-12-23, sender only: 522 -> 1792 MB/s per core).
 	// Replies still arrive on the raw socket. All under mu.
 	gso    gsoTx
@@ -379,7 +379,7 @@ func (c *SprayClient) Close() error {
 
 // SprayServer is the server RawIO: one raw socket, BPF-filtered to the dport range, payload delivered after the headers.
 // Replies go to the address SendTo names, which the session keeps at its newest authenticated source port. (A table of
-// the newest source per client IP overrode it until 4.7.1: it grew with every spoofed source, and two sessions from one
+// the newest source per client IP overrode it until 5.0.0: it grew with every spoofed source, and two sessions from one
 // IP received each other's packets.)
 type SprayServer struct {
 	raw      *rawConn

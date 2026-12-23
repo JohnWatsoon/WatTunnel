@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// The resource history of this server and of every exit server (4.7.2): CPU, memory, swap and disk in percent and
+// The resource history of this server and of every exit server (5.0.0): CPU, memory, swap and disk in percent and
 // the default interface's speed in bytes per second, as means per minute for a day and per half hour for 30 days.
 // The exit servers' numbers come with the hello the panel sends them anyway.
 

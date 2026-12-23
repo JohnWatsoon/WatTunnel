@@ -281,7 +281,7 @@ func TestScepterEditInDaemonMode(t *testing.T) {
 }
 
 // sessions set, conns left to the engine: all sessions together stay under the server's limit per address (128).
-// 4.7.1 opened its normal number per session, 512 for 16 sessions on a 4-CPU host.
+// 4.7.0 opened its normal number per session, 512 for 16 sessions on a 4-CPU host.
 func TestAutoConnsSharedBySessions(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

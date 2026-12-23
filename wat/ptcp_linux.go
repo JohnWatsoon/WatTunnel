@@ -51,7 +51,7 @@ const (
 	ptcpAckEvery = 4    // pure ACKs per direction: enough to look alive, not one per segment
 )
 
-// Flows are opened ahead of need (4.7.1). Until then every hop sent its SYN and waited for the SYN-ACK with the
+// Flows are opened ahead of need (5.0.0). Until then every hop sent its SYN and waited for the SYN-ACK with the
 // session's pump asleep: one round trip per ~15 packets, 0.4 MB/s of upload at 40 ms and as slow for the ACKs of a
 // download. Now a hop takes a flow whose handshake is already complete; how many are kept ready follows the hop rate.
 const (
@@ -132,7 +132,7 @@ type ptcpSess struct {
 	at    time.Time
 }
 
-// A server flow is forgotten once it is of no use; before 4.7.1 none ever was, and a client opens one every ~15
+// A server flow is forgotten once it is of no use; before 5.0.0 none ever was, and a client opens one every ~15
 // packets.
 const (
 	ptcpFinKeep  = 2 * time.Second // after the client's FIN: replies in flight to the old port (hopGrace on its side)

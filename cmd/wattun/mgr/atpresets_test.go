@@ -25,7 +25,7 @@ func TestSelectPresets(t *testing.T) {
 	scepterCarrierTestConf(t)
 	old, oldP := engineVer, atPreset
 	defer func() { engineVer, atPreset, atOnly, atMissing = old, oldP, nil, "" }()
-	engineVer = func() string { return "4.7.2" }
+	engineVer = func() string { return "5.0.0" }
 
 	all, normal, ext := presetKeys(t, "all"), presetKeys(t, "normal"), presetKeys(t, "extended")
 	if len(all) != len(normal)+len(ext) || len(ext) == 0 {

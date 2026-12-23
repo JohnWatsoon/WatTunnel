@@ -11,7 +11,7 @@ func TestKernFwdText(t *testing.T) {
 		`null`:                         {"", ""},
 		`{"state":"on","ports":[443]}`: {"on, 1 port", ""},
 		`{"state":"on","ports":[80,443],"tunnel":{"9000":"has a limit","8443":"has a limit"}}`:     {"on, 2 ports", "on the normal tunnel: port 8443 has a limit, port 9000 has a limit"},
-		`{"state":"off","ports":null,"reason":"the exit server needs 4.7.2 or newer","tunnel":{}}`: {"off", "the exit server needs 4.7.2 or newer"},
+		`{"state":"off","ports":null,"reason":"the exit server needs 5.0.0 or newer","tunnel":{}}`: {"off", "the exit server needs 5.0.0 or newer"},
 	} {
 		var v any
 		if err := json.Unmarshal([]byte(in), &v); err != nil {

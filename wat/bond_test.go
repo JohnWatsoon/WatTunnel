@@ -312,7 +312,7 @@ func TestBondBlockMidTransfer(t *testing.T) {
 	}
 }
 
-// The filter cuts one direction of the faster carrier (4.7.1): the client keeps sending its acks into it, so no carrier
+// The filter cuts one direction of the faster carrier (5.0.0): the client keeps sending its acks into it, so no carrier
 // of the server gets an ack, and the healthy one was the first to be declared dead. The transfer never came back.
 func TestBondOneWayCutRecovers(t *testing.T) {
 	links := []*bondLink{newBondLink(t, 10*time.Millisecond, 6e6), newBondLink(t, 25*time.Millisecond, 6e6)}
@@ -339,7 +339,7 @@ func TestBondOneWayCutRecovers(t *testing.T) {
 	}
 }
 
-// The faster of two unequal carriers dies (4.7.1): the survivor's acks no longer return over the fast one, which looked
+// The faster of two unequal carriers dies (5.0.0): the survivor's acks no longer return over the fast one, which looked
 // like a queue and held the rate at the floor for 15 s.
 func TestBondFasterLegDies(t *testing.T) {
 	links := []*bondLink{newBondLink(t, 10*time.Millisecond, 6e6), newBondLink(t, 25*time.Millisecond, 6e6)}
@@ -356,7 +356,7 @@ func TestBondFasterLegDies(t *testing.T) {
 }
 
 // Losses with no ack from any carrier: no carrier can be trusted, so packets take turns over all of them, also the
-// ones declared dead. The first ack ends that (4.7.1).
+// ones declared dead. The first ack ends that (5.0.0).
 func TestPathSetTriesEveryLegWhenDeaf(t *testing.T) {
 	for _, mode := range []string{"balanced", "active-backup", "adaptive"} {
 		ps := newPathSet([]string{"a", "b"}, true, PathTimings{Mode: mode}, false)
@@ -391,7 +391,7 @@ func TestPathSetTriesEveryLegWhenDeaf(t *testing.T) {
 	}
 }
 
-// A client asks once after its last unanswered packet and stops when the answer arrives; a server never does (4.7.1).
+// A client asks once after its last unanswered packet and stops when the answer arrives; a server never does (5.0.0).
 func TestPathSetProbesAfterLastPacket(t *testing.T) {
 	for _, srv := range []bool{false, true} {
 		ps := newPathSet([]string{"a"}, true, PathTimings{}, srv)

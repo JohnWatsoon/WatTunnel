@@ -62,7 +62,7 @@ type RawBatchSender interface {
 	SendBatchTo(ps [][]byte, lanes []int, dst net.Addr) error
 }
 
-// batchWanted: a carrier that can put several datagrams in one system call does, unless WAT_BATCH=0. Until 4.7.1 only
+// batchWanted: a carrier that can put several datagrams in one system call does, unless WAT_BATCH=0. Until 5.0.0 only
 // icmp and the pool carriers did by default; udp and the raw carriers paid one system call per datagram.
 func batchWanted() bool { return batchWantedFor(0) }
 

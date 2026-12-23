@@ -423,7 +423,7 @@ var (
 		"quick": true, "direct": true, "cdn": true, "web": true, "nontcp": true, "all": true}
 	picks   = map[string]bool{"": true, "best": true, "bond": true}
 	labelRe = regexp.MustCompile(`^[A-Za-z0-9 :./_+()·-]{1,64}$`) // "l2tpv3 (shape only)", "wss · chrome+ech"
-	// one row of a carrier test: carrier/kind, d direct, c through Cloudflare, r reverse (4.7.2)
+	// one row of a carrier test: carrier/kind, d direct, c through Cloudflare, r reverse (5.0.0)
 	carrierKeyRe = regexp.MustCompile(`^[a-z0-9-]{1,16}/(d|c|r|d/hop)$`)
 )
 
@@ -777,7 +777,7 @@ func (s *Server) apiNew(c *call) {
 	var in struct {
 		Where, Token, Map, Name, Via, Carrier, Test, Pick, Domain string
 		Use                                                       []string // tested rows of the pairing test: no new test (4.5.1)
-		Carriers                                                  []string // the ticked rows of a test (4.7.2)
+		Carriers                                                  []string // the ticked rows of a test (5.0.0)
 	}
 	if c.json(&in) != nil {
 		c.fail(http.StatusBadRequest, "bad request")

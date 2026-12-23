@@ -858,7 +858,7 @@ func NewScepterState(pair *PairingConfig, src ScepterSource, journalPath string)
 }
 
 // Stop ends the state's background watchers. Close calls it: in single-daemon mode a state lives as long as its
-// tunnel, and until 4.7.1 every restart left two pollers behind. Tests call it before they restore the poll interval.
+// tunnel, and until 5.0.0 every restart left two pollers behind. Tests call it before they restore the poll interval.
 func (ss *ScepterState) Stop() {
 	ss.mu.Lock()
 	ws, wd := ss.watchStop, ss.watchDone
@@ -1194,7 +1194,7 @@ var scepterCmds = map[string]scepterCmd{
 	"tunnel.logs":   {minCap: CapManage, fn: cmdTunnelLogs},
 	"events.since":  {minCap: CapManage, fn: cmdEventsSince},
 	"history":       {minCap: CapManage, fn: cmdHistory},
-	"host.procs":    {minCap: CapManage, fn: cmdHostProcs}, // 4.7.2
+	"host.procs":    {minCap: CapManage, fn: cmdHostProcs}, // 5.0.0
 
 	"tunnel.create":    {minCap: CapCreate, fn: cmdTunnelCreate, needsOps: true},
 	"tunnel.edit":      {minCap: CapManage, fn: cmdTunnelEdit, needsOps: true},
@@ -1233,7 +1233,7 @@ var scepterCmds = map[string]scepterCmd{
 	"backup.export": {minCap: CapFull, fn: cmdBackupExport, needsOps: true}, // Handoff 4 R5: every tunnel key rides it
 	"audit.tail":    {minCap: CapManage, fn: cmdAuditTail, needsOps: true},
 
-	// 4.7.2: Linux forwards the ports of this tunnel. Its keys ride in the arguments, never in the answer.
+	// 5.0.0: Linux forwards the ports of this tunnel. Its keys ride in the arguments, never in the answer.
 	"kernel.forward": {minCap: CapManage, fn: cmdKernelForward},
 }
 

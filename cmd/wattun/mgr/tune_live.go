@@ -14,7 +14,7 @@ import (
 // Each try restarts the tunnel, so open connections drop for a few seconds per try. A reverse tunnel's conns live on
 // Kharej (the dialing side) and are set there through the pairing; the rest is this side's config.
 //
-// Until 4.7.1 the current setting was measured once, warm, without a restart, against candidates measured right after
+// Until 5.0.0 the current setting was measured once, warm, without a restart, against candidates measured right after
 // one, with 8 MB split over every session and stream: ramp-up decided the result and the default nearly always won.
 func TuneLive(name string) error {
 	if Role(name) != "Iran" {

@@ -192,7 +192,7 @@ type Stats struct {
 	Carriers []Carrier
 }
 
-// KernFwdText says what /stats "kernel_forward" reports (4.7.2): the state in a few words, and why it is not (fully)
+// KernFwdText says what /stats "kernel_forward" reports (5.0.0): the state in a few words, and why it is not (fully)
 // on. Both are "" when the tunnel does not use it.
 func KernFwdText(v any) (state, why string) {
 	m, _ := v.(map[string]any)

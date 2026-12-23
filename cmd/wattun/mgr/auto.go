@@ -108,7 +108,7 @@ func isShapedCarrierName(c string) bool {
 }
 
 // isExtCarrier: a plan entry Kharej runs as a hidden single-carrier helper (NAME-e-<c>), never a bond leg:
-// the 13 shapes, ptcp/spray (4.0.2) and gre-tcp/ipip-tcp (4.7.2), which the engine refuses to bond.
+// the 13 shapes, ptcp/spray (4.0.2) and gre-tcp/ipip-tcp (5.0.0), which the engine refuses to bond.
 func isExtCarrier(c string) bool {
 	return IsShapedCarrier(c) || noBondHop[c]
 }
@@ -125,7 +125,7 @@ func carrierMinVer(c string) string {
 	case strings.HasSuffix(c, ":up") || strings.HasSuffix(c, ":down"):
 		return "3.3.9"
 	case isKernTun(c):
-		return "4.7.2"
+		return "5.0.0"
 	case c == "ptcp" || c == "spray":
 		return "3.4.3"
 	case c == "gre" || c == "ipip":

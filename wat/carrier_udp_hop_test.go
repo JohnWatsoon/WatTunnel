@@ -10,7 +10,7 @@ import (
 )
 
 // Wraith: every source port carries at most 1.5N packets, and replies to the newest port reach Recv.
-// A client with little to send must not stay on a port the filter may have cut (4.7.1).
+// A client with little to send must not stay on a port the filter may have cut (5.0.0).
 func TestUDPHopReplacesOldPort(t *testing.T) {
 	u, err := NewUDPClient("127.0.0.1:9")
 	if err != nil {
@@ -124,7 +124,7 @@ func TestUDPHopSessionBulk(t *testing.T) {
 }
 
 // A burst is split at the port's quota and every datagram arrives whole: a port never carries more than 1.5N packets
-// however many the session hands over at once (4.7.2 sends each port's share in one write).
+// however many the session hands over at once (5.0.0 sends each port's share in one write).
 func TestUDPHopBurst(t *testing.T) {
 	srv, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

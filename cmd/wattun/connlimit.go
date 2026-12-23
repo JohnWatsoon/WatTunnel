@@ -24,7 +24,7 @@ var (
 )
 
 // connLimiter caps accepted connections in total and per source IP, and tracks its own active/drop counts
-// so multiple tunnels sharing one single-daemon process never multiply each other's connection counts (4.7.1).
+// so multiple tunnels sharing one single-daemon process never multiply each other's connection counts (5.0.0).
 type connLimiter struct {
 	mu     sync.Mutex
 	perIP  map[string]int

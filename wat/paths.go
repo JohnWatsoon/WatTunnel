@@ -344,7 +344,7 @@ type pathSet struct {
 	fullMask atomic.Uint64 // 3.3.8: bit i set while path i's pool send queues are full (refreshed per pump round)
 
 	burstPath, burstLeft int
-	lostRun, turn        int         // losses since any path got an ack, and whose turn it is, see deafLeg (4.7.1)
+	lostRun, turn        int         // losses since any path got an ack, and whose turn it is, see deafLeg (5.0.0)
 	bulkHeld             atomic.Bool // true when only tiny-weight paths remain non-full and have spent their earned credit
 
 	// adaptive mode: the leg that carries traffic, the challenger that currently scores better and since when,
@@ -937,7 +937,7 @@ func (ps *pathSet) eval(now time.Time) {
 	}
 }
 
-// deafLeg (4.7.1): packets are being lost and no path got an ack for a while. The path a lone ack last came from is then
+// deafLeg (5.0.0): packets are being lost and no path got an ack for a while. The path a lone ack last came from is then
 // no better than the others: the peer may be sending its acks into a carrier that is cut in its direction only, which
 // froze a bond for good. All paths, also dead ones, take turns until an ack arrives. ok is false in normal operation.
 func (ps *pathSet) deafLeg(now time.Time, size int) (leg int, ok bool) {
@@ -1245,7 +1245,7 @@ func (ps *pathSet) tick() []int {
 			p.nextProbe = now.Add(p.gap)
 			out = append(out, i)
 		case p.state == pLive && (now.Sub(p.lastSend) > ps.cfg.IdleProbe ||
-			// 4.7.1: a downloading client sends only acks, and nothing at all once the server cannot reach it. Ask after
+			// 5.0.0: a downloading client sends only acks, and nothing at all once the server cannot reach it. Ask after
 			// the last ones. Client only: two ends doing this would answer each other's probes forever.
 			!ps.srv && !p.firstUnacked.IsZero() && now.Sub(p.lastSend) > ps.cfg.Silence):
 			p.lastSend = now

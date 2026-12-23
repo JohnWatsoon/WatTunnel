@@ -27,7 +27,7 @@ const (
 )
 
 // WAT_BATCH=0 turns the multi-datagram system calls off everywhere. On by default for icmp since v1.8.0 (real path,
-// 2026-10-10: one flow 15 -> 25 MB/s, CPU per MB 0.043 -> 0.026) and for every datagram carrier since 4.7.1.
+// 2026-10-10: one flow 15 -> 25 MB/s, CPU per MB 0.043 -> 0.026) and for every datagram carrier since 5.0.0.
 func batchDisabled() bool { return os.Getenv("WAT_BATCH") == "0" }
 
 // mmsghdr is struct mmsghdr on 64-bit Linux (amd64/arm64, the release targets).
@@ -123,7 +123,7 @@ func (r *mmsgRx) pending() bool { return len(r.rest) > 0 || r.i < r.n }
 
 // next returns the next datagram; it is valid until the next call that refills the batch.
 // A datagram larger than its buffer is skipped like any junk packet: returning an error put the receive loop to sleep,
-// so anybody could stall a tunnel with oversized pings (4.7.1).
+// so anybody could stall a tunnel with oversized pings (5.0.0).
 func (r *mmsgRx) next() ([]byte, net.Addr, error) {
 	if len(r.rest) > 0 { // GRO: the next datagram of a coalesced message
 		k := min(r.seg, len(r.rest))
@@ -386,7 +386,7 @@ type udpBatch struct {
 	gso gsoTx
 }
 
-// UDP generic segmentation and receive offload (3.0.0 behind WAT_GSO=1, on by default since 4.7.2, WAT_GSO=0 turns it
+// UDP generic segmentation and receive offload (3.0.0 behind WAT_GSO=1, on by default since 5.0.0, WAT_GSO=0 turns it
 // off): a run of equal-size datagrams to one peer leaves in one sendmsg with UDP_SEGMENT and the kernel splits it (in the
 // NIC when it can); with UDP_GRO the kernel hands several received datagrams over in one buffer. Bench 2026-12-23: 38-47 %
 // less CPU per byte than sendmmsg/recvmmsg, ceiling 390 -> 965 MB/s. Datagrams of mixed sizes (the DNS shape's random

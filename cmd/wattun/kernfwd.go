@@ -1,6 +1,6 @@
 package main
 
-// kernel-forward (4.7.2, both ends): Linux carries the TCP connections of the public ports itself, so no program copies
+// kernel-forward (5.0.0, both ends): Linux carries the TCP connections of the public ports itself, so no program copies
 // their bytes. Each end has a GRE device with its own key, and ESP (AES-128-GCM) encrypts exactly that GRE. The entry
 // server sends new connections into the device (DNAT); the exit server hands them to the service on 127.0.0.1. The normal
 // tunnel stays up: it carries the setup, UDP and every port Linux cannot take, and it takes over when the path fails.

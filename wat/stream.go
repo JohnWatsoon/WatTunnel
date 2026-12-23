@@ -365,7 +365,7 @@ type multiChunkWriter interface {
 	WriteChunks(chunks [][]byte) (int, error)
 }
 
-// Gathering (4.7.1): over a datagram carrier WriteTo woke for almost every packet, so a download cost one write to the
+// Gathering (5.0.0): over a datagram carrier WriteTo woke for almost every packet, so a download cost one write to the
 // local socket per 1.4 KB, about 40 % of the client's CPU. A stream that moved gatherAfter without a pause and wrote less
 // than gatherEvery ago now lets data pile up until then (or to gatherMin). Everything else is written at once: a
 // response of up to 1 MB on a kept connection would otherwise end 1 ms later.

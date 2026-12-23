@@ -697,7 +697,7 @@ func (f *kernFwd) ask(args map[string]any) (a kfAnswer) {
 	case err != nil:
 		a.err = "no answer from the exit server: " + err.Error()
 	case code == wat.CodeUnknownCmd:
-		a.err = "the exit server needs 4.7.2 or newer"
+		a.err = "the exit server needs 5.0.0 or newer"
 	case code == wat.CodeDenied && why == "":
 		a.err = "the pairing with the exit server does not allow it"
 	case code != wat.CodeOK && why == "":

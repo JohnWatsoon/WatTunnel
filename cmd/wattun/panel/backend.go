@@ -86,7 +86,7 @@ type Host struct {
 	CPUs    int     `json:"cpus"`
 	MemPct  float64 `json:"mem_pct"`
 	DiskPct float64 `json:"disk_pct"`
-	// 4.7.2: MemMB and SwapMB are totals; SwapPct -1 = no swap, or an exit server that does not send it. NetRx and
+	// 5.0.0: MemMB and SwapMB are totals; SwapPct -1 = no swap, or an exit server that does not send it. NetRx and
 	// NetTx are byte counters of the default interface (-1 = unknown).
 	MemMB    float64 `json:"mem_mb"`
 	SwapPct  float64 `json:"swap_pct"`
@@ -147,7 +147,7 @@ type Counters struct {
 	Conns    int64
 	PktsOut  float64 // totals since the tunnel started: the live loss is retrans/pkts_out over a window
 	Retrans  float64
-	// KernFwd: what Linux forwards by itself ("on, 2 ports"), KernFwdWhy: why it is not (fully) on (4.7.2)
+	// KernFwd: what Linux forwards by itself ("on, 2 ports"), KernFwdWhy: why it is not (fully) on (5.0.0)
 	KernFwd, KernFwdWhy string
 }
 

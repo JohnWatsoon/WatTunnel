@@ -1132,7 +1132,7 @@ func (s *Session) nextWake(now time.Time, batchFull bool) time.Duration {
 // ackDue: enough packets wait for an ack. Above ~12k packets/s an ack every 6 packets is only wakeups and syscalls on
 // both ends (13k acks/s for a 110 MB/s download, a sixth of the receiver's CPU), so the acks are then spaced by
 // ackGap, or 32 packets. At lower rates, ICMP's default ceiling included, nothing changes. Carriers
-// that rotate ports keep every ack: the peer answers to the newest port, so acks are what moves a download on (4.7.1).
+// that rotate ports keep every ack: the peer answers to the newest port, so acks are what moves a download on (5.0.0).
 func (s *Session) ackDue(now time.Time) bool {
 	return s.ackPend >= s.ackEvery && (s.ackPend >= 32 || s.chooser != nil || s.cc.spread || now.Sub(s.ackAt) >= ackGap)
 }
@@ -1701,7 +1701,7 @@ func (s *Session) build(now time.Time) (outPkt, bool) {
 		// feedback and a dead one would go unnoticed: every 16th such packet on a path carries a PING.
 		if len(sp.frames) == 0 && len(sp.ctrl) == 0 && !sp.dgram && lane >= 0 && lane < len(s.pcc) {
 			pc := &s.pcc[lane]
-			// 4.7.1: or the second one after ackPingGap, because a stalled transfer brings only a few acks per second. Not the
+			// 5.0.0: or the second one after ackPingGap, because a stalled transfer brings only a few acks per second. Not the
 			// first one: two idle ends would answer each other's PING with a PING forever.
 			if pc.ackOnly++; pc.ackOnly >= 16 || pc.ackOnly >= 2 && now.Sub(pc.pingAt) >= ackPingGap {
 				pc.ackOnly, pc.pingAt = 0, now
@@ -3082,7 +3082,7 @@ func (s *Session) ackOne(sp *sentPkt, largest uint64, delay time.Duration, now t
 func (s *Session) noteSrcPort(src net.Addr) {
 	port, hops := &s.srcPort, &s.srcHops
 	var leg *pathCC
-	if t, ok := src.(*TaggedAddr); ok { // a bond: count per leg, two udp legs are two fixed ports (4.7.1)
+	if t, ok := src.(*TaggedAddr); ok { // a bond: count per leg, two udp legs are two fixed ports (5.0.0)
 		if t.Idx < 0 || t.Idx >= len(s.pcc) || s.pcc[t.Idx].spread {
 			return
 		}
@@ -3110,7 +3110,7 @@ func (s *Session) noteSrcPort(src net.Addr) {
 
 const spreadHops = 8
 
-// trackSpread (4.7.1): packets on routes of different delay leave more holes than the 20 ranges a plain datagram
+// trackSpread (5.0.0): packets on routes of different delay leave more holes than the 20 ranges a plain datagram
 // carrier reports and the 64 it remembers. What an ack leaves out is resent although it arrived.
 func (s *Session) trackSpread() {
 	s.ackMax, s.rxKeep, s.lateAck = 64, 512, !noLateAck

@@ -7,10 +7,10 @@ import (
 	"net/netip"
 )
 
-// gre-tcp and ipip-tcp (4.7.2): the tcp pool carrier inside a GRE (IP protocol 47) or IP-in-IP (protocol 4) device that
+// gre-tcp and ipip-tcp (5.0.0): the tcp pool carrier inside a GRE (IP protocol 47) or IP-in-IP (protocol 4) device that
 // Linux builds. The gre and ipip carriers make every packet in this program; here the kernel does, with TCP's own
 // segmentation on top, so a path that lets only raw protocols through carries what the tcp carrier carries (bench
-// 2026-12-23: 320 -> 803 MB/s on two cores a side). Both ends need 4.7.2 and the same carrier name.
+// 2026-12-23: 320 -> 803 MB/s on two cores a side). Both ends need 5.0.0 and the same carrier name.
 //
 // Neither device protects its content, and it needs none: the pool's bytes are the session's sealed packets. A packet
 // forged into the device is an ordinary packet from a stranger, so the device accepts nothing but the pool's own port.

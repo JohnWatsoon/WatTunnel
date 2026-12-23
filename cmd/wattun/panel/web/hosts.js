@@ -6,12 +6,12 @@ import {plot} from './plot.js';
 const DAY=t=>new Date(t*1000).toLocaleDateString('en-GB',{day:'numeric',month:'short'}),pct=v=>v.toFixed(v<10?1:0)+' %',gb=m=>m>=1024?(m/1024).toFixed(m<10240?1:0)+' GB':Math.round(m)+' MB';
 const of=(t,p)=>t>=1024?(t*p/102400).toFixed(1)+' of '+(t/1024).toFixed(t<10240?1:0)+' GB':Math.round(t*p/100)+' of '+Math.round(t)+' MB',MiB=1048576;
 export const cpuOf=r=>!r?0:r.cpu_pct!=null&&r.cpu_pct>=0?Math.min(100,r.cpu_pct):r.cpus?Math.min(100,r.load1/r.cpus*100):0;
-/* servers before 4.7.2 send no totals, no swap and no network counters */
+/* servers before 5.0.0 send no totals, no swap and no network counters */
 const old=r=>!r.mem_mb;
 /* key, name, column in the history, value now (null = none), the line under it */
 const MET=[['cpu','CPU',1,cpuOf,r=>(r.cpus||'?')+(r.cpus===1?' core':' cores')],
   ['mem','Memory',2,r=>r.mem_pct,r=>r.mem_mb?of(r.mem_mb,r.mem_pct):'in use'],
-  ['swap','Swap',3,r=>old(r)||r.swap_pct<0?null:r.swap_pct,r=>old(r)?'from 4.7.2':r.swap_pct<0?'none here':of(r.swap_mb,r.swap_pct)],
+  ['swap','Swap',3,r=>old(r)||r.swap_pct<0?null:r.swap_pct,r=>old(r)?'from 5.0.0':r.swap_pct<0?'none here':of(r.swap_mb,r.swap_pct)],
   ['disk','Disk',4,r=>r.disk_pct,()=>'main disk'],['net','Network',5,null,null]];
 const RG=[[1,'1 h'],[24,'24 h'],[168,'7 days'],[720,'30 days']];let hours=24;const PICK={},subs=new Set();
 hooks.hosts=()=>subs.forEach(f=>f());
@@ -24,11 +24,11 @@ export function hostPanel(key,get,H){let m=PICK[key]||'cpu';const M=()=>MET.find
   const data=()=>{const L=rowsOf(key),st=J().step||300,c=m==='net'?'var(--green)':'var(--violet)',s=[{c,p:line(L,M()[2],st)}];if(net())s.push({c:'var(--blue)',p:line(L,6,st)});opt.max=net()?0:100;opt.min=net()?1:0;if(s[0].p.length<2)return null;const end=L[L.length-1][0];return{id:hours+m,end,span:Math.max(600,Math.min(hours*3600,end-L[0][0])),step:0,series:s}};
   const ch=plot(data,opt),box=h('div.hch',null,ch,say),T={};
   const tiles=h('div.hms',{role:'group','aria-label':'What to show'},MET.map(([k,l])=>{const v=h('b.n'),s=h('span.n'),i=h('i');T[k]={v,s,i,b:h('button.hm',{type:'button','aria-pressed':k===m,onclick:()=>{m=PICK[key]=k;MET.forEach(x=>T[x[0]].b.setAttribute('aria-pressed',x[0]===k));put()}},h('span',null,l),v,s,k!=='net'&&h('div.trk',null,i))};return T[k].b}));
-  const now=()=>{const r=get();MET.forEach(([k,,,f,sub])=>{const t=T[k];if(!r){t.v.textContent='–';t.s.textContent='no reading';t.i.style.width=0;return}if(k==='net'){const n=(J().now||{})[key]||[-1,-1],ok=n[0]>=0;t.v.textContent=ok?rate(n[0])+' MB/s':'–';t.s.textContent=ok?rate(n[1])+' sent':key!=='here'&&(old(r)||r.net_rx<0)?'from 4.7.2':'measuring';return}
+  const now=()=>{const r=get();MET.forEach(([k,,,f,sub])=>{const t=T[k];if(!r){t.v.textContent='–';t.s.textContent='no reading';t.i.style.width=0;return}if(k==='net'){const n=(J().now||{})[key]||[-1,-1],ok=n[0]>=0;t.v.textContent=ok?rate(n[0])+' MB/s':'–';t.s.textContent=ok?rate(n[1])+' sent':key!=='here'&&(old(r)||r.net_rx<0)?'from 5.0.0':'measuring';return}
       const v=f(r);t.v.textContent=v==null?'–':pct(v||0);t.s.textContent=sub(r);t.i.style.width=(v||0)+'%';t.i.parentNode.classList.toggle('hot',v>=90)})};
   /* the numbers under the chart, for the range it shows */
   const put=()=>{const L=rowsOf(key).filter(r=>r[M()[2]]>=0),v=L.map(r=>r[M()[2]]),has=v.length>1;box.classList.toggle('none',!has);const r=get()||{};
-    say.textContent=has?'':m==='swap'&&!old(r)&&r.swap_pct<0?'This server has no swap.':(m==='swap'||net())&&old(r)?'This server sends its '+(net()?'network':'swap')+' readings from version 4.7.2 on.':get()?'The history starts now. The first line is here in two minutes.':'No readings in this time.';
+    say.textContent=has?'':m==='swap'&&!old(r)&&r.swap_pct<0?'This server has no swap.':(m==='swap'||net())&&old(r)?'This server sends its '+(net()?'network':'swap')+' readings from version 5.0.0 on.':get()?'The history starts now. The first line is here in two minutes.':'No readings in this time.';
     const sum=a=>a.reduce((x,y)=>x+y,0),F=!has?[]:net()?[['Received',bytes(sum(v)*J().step)],['Sent',bytes(sum(L.map(r=>Math.max(0,r[6])))*J().step)],['Fastest',rate(Math.max(...v))+' MB/s']]:[['Average',pct(sum(v)/v.length)],['Highest',pct(Math.max(...v))],['Lowest',pct(Math.min(...v))]];
     facts.replaceChildren(...F.map(([a,b])=>h('span',null,a+' ',h('b',null,b))),has?'':h('span',null,'\u00a0'));now();ch.redraw()};
   const rg=seg(RG,hours,k=>{hours=k;subs.forEach(f=>f(k));loadHosts(hours)},'Time range'),on=k=>{if(!rg.isConnected&&k===undefined)return;if(k!==undefined)rg.querySelectorAll('button').forEach((b,i)=>b.setAttribute('aria-pressed',RG[i][0]===k)),rg.put&&rg.put();put()};

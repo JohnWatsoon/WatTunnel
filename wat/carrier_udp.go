@@ -67,7 +67,7 @@ type udpHop struct {
 
 const hopGrace = 500 * time.Millisecond // > the path RTT (~40-100 ms): replies to the old port still land
 
-// hopAge (4.7.1): a port is also replaced once it is this old. The server answers the newest port and the filter counts its
+// hopAge (5.0.0): a port is also replaced once it is this old. The server answers the newest port and the filter counts its
 // packets too: a client that had little to send stayed on a cut port, and the server could not reach it any more.
 const hopAge = 250 * time.Millisecond
 
@@ -80,7 +80,7 @@ func (u *UDPClient) SetHop(n int) error {
 	ra, _ := u.c.RemoteAddr().(*net.UDPAddr)
 	// Bind only for -src-ip. A dialed socket always reports a concrete local address, and binding every hop socket to it
 	// cost 10 ms per hop (bind to an address waits for an RCU grace period on current kernels, connect alone takes
-	// 5 us): the session's pump slept there, and upload stood at 2 MB/s on a gigabit link (4.7.1).
+	// 5 us): the session's pump slept there, and upload stood at 2 MB/s on a gigabit link (5.0.0).
 	// shortcut: with -src-ip every hop still pays that bind, use IP_PKTINFO on an unbound socket if it matters
 	var la *net.UDPAddr
 	if u.laddr != nil && u.laddr.IP != nil && !u.laddr.IP.IsUnspecified() {
@@ -94,7 +94,7 @@ func (u *UDPClient) SetHop(n int) error {
 	}
 	h.pool.New = func() any { return new([4096]byte) } // > udpProfile MTU plus DNS framing; pointer avoids interface boxing
 	// recvmmsg state is per socket; a hop socket lives for a few packets. Each one sends its share of a burst in one
-	// UDP_SEGMENT write (4.7.2): 12 packets, 12 system calls before.
+	// UDP_SEGMENT write (5.0.0): 12 packets, 12 system calls before.
 	u.bx = nil
 	h.c = u.c // left 0: the first Send moves to a fresh plain socket (u.c carries UDP_GRO, which h.read does not split) and retires this one
 	u.hop = h

@@ -178,8 +178,8 @@ func pickCarrier(auto bool, head func(io.Writer)) string {
 	add("0", "h2c", "HTTP/2 without TLS (a CDN or proxy that ends TLS)")
 	add("", "gre", "GRE (IP protocol 47); raw IP like icmp, root and Linux only")
 	add("", "ipip", "IP-in-IP (protocol 4); raw IP like icmp, root and Linux only")
-	add("", "gre-tcp", "tcp inside a GRE tunnel that Linux builds; faster than gre with less CPU (4.7.2 both ends)")
-	add("", "ipip-tcp", "tcp inside an IP-in-IP tunnel that Linux builds (4.7.2 both ends)")
+	add("", "gre-tcp", "tcp inside a GRE tunnel that Linux builds; faster than gre with less CPU (5.0.0 both ends)")
+	add("", "ipip-tcp", "tcp inside an IP-in-IP tunnel that Linux builds (5.0.0 both ends)")
 	add("m", "more…", "13 shaped carriers · both ends 3.3.0 · single carrier only")
 	h := func(w io.Writer) {
 		head(w)

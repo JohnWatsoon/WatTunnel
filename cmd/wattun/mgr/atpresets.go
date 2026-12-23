@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// The test presets that are a selection of the Normal and Extended rows (4.7.2). A preset names rows by avKey
+// The test presets that are a selection of the Normal and Extended rows (5.0.0). A preset names rows by avKey
 // (carrier/kind: d direct, c through Cloudflare, r reverse), so it keeps working when labels change.
 type atSelect struct {
 	label, desc, est, key string // key: the letter in the console's box
