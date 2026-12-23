@@ -1,31 +1,38 @@
 // The shell: sign-in, router, sidebar, phone bar, theme.
-import {RM,$,$$,h,ico,ib,btn,tip,tb,spin,menu,modal,closeAll,dlg,leave,live,tickLive,tipOff,toast,store,NS} from './ui.js';
-import {S,api,get,act,hooks,tunnels,statusOf,isUp,loadOverview,openLive,stopStore,pollJobs,running,reconnecting,behind,latest} from './store.js';
+import {RM,$,$$,h,ico,ib,btn,tip,tb,spin,menu,modal,closeAll,dlg,leave,renew,place as put,live,tickLive,tipOff,toast,store,NS} from './ui.js';
+import {S,api,get,act,hooks,tunnels,statusOf,isUp,loadOverview,openLive,stopStore,pollJobs,running,reconnecting,behind,latest,loadAllPorts,loadTraffic,loadTests,loadUptime,loadRange,loadHosts} from './store.js';
 import {startGlobe,stopGlobe} from './map.js';
 import {openJob,jobsPage,pct,runSpeed,runTune,askTest} from './jobs.js';
-import {overviewPage,overviewKey} from './overview.js';
-import {tunnelsPage,tunnelsKey,edits,bulk} from './tunnels.js';
-import {serversPage,serversKey,updateAll} from './servers.js';
-import {trafficPage,trafficKey} from './traffic.js';
+import {overviewPage} from './overview.js';
+import {tunnelsPage,edits,bulk} from './tunnels.js';
+import {serversPage,updateAll} from './servers.js';
+import {trafficPage} from './traffic.js';
 import {activityPage,needs} from './activity.js';
 import {settingsPage} from './settings.js';
 import {newTunnel,addServer} from './wizard.js';
 /* ================= router: #page/part/part ================= */
 const activityKey=()=>JSON.stringify([(S.ov.alerts||[]).map(a=>a.key),(S.ov.watchdog||[]).map(w=>[w.outages,w.ongoing_since]),S.ov.twofa]);
-const PG={overview:[overviewPage,overviewKey],tunnels:[tunnelsPage,tunnelsKey],servers:[serversPage,serversKey],traffic:[trafficPage,trafficKey],jobs:[jobsPage,()=>''],activity:[activityPage,activityKey],settings:[settingsPage,()=>JSON.stringify([S.me&&S.me.twofa])]},ORDER=Object.keys(PG);
-let page='',parts=[],shownAt='',key='',late=false,started=false,moved=false;
+/* page: [build, key, loads]. A page made of parts has no key: it is built again with every overview, and only the parts
+   whose data changed are swapped. loads is what it reads besides the overview. */
+const PG={overview:[overviewPage,null,()=>[loadAllPorts(),loadTraffic(30),loadTests()]],tunnels:[tunnelsPage,null,()=>[loadAllPorts(),loadTraffic(30)]],servers:[serversPage,null,()=>[loadHosts()]],traffic:[trafficPage,null,()=>[loadTraffic(30),loadUptime(),loadAllPorts(),loadTests(),loadRange(24)]],
+  jobs:[jobsPage,()=>'',()=>[]],activity:[activityPage,activityKey,()=>[loadUptime()]],settings:[settingsPage,()=>JSON.stringify([S.me&&S.me.twofa]),()=>[]]},ORDER=Object.keys(PG);
+let page='',parts=[],shownAt='',key='',late=false,turn=0,endT=0;
 export const go=p=>{closeAll();const x='#'+p.split('/').map(encodeURIComponent).join('/');if(location.hash===x)route();else location.hash=x};
 const parse=()=>{let a;try{a=location.hash.slice(1).split('/').map(decodeURIComponent)}catch(e){a=[]}const p={kharej:'servers',system:'servers'}[a[0]]||a[0];return[PG[p]?p:'overview',PG[p]?a.slice(1).filter(Boolean):[]]};
-function route(){if(!S.ov)return;const was=page,at=location.hash;[page,parts]=parse();const same=was===page&&shownAt===at;shownAt=at;const back=ORDER.indexOf(page)<ORDER.indexOf(was);moved=true;render(same?'':back?'up':'in');if(!same)scrollTo(0,0);side()}
-function render(enter){late=false;const y=scrollY,m=$('#main');leave();edits.n=0;m.className='main'+(enter?' enter'+(enter==='up'?' upw':''):'');key=PG[page][1]();m.replaceChildren(...PG[page][0](...parts).flat(9).filter(x=>x!=null&&x!==false&&x!==''));m.querySelectorAll('.card,.tool').forEach((c,i)=>c.style.setProperty('--k',Math.min(i,14)));if(!enter){scrollTo(0,y);rehover()}moved=false;side()}
+/* a page opens with its data in place: it waits for its first load, but never longer than a blink */
+async function route(){if(!S.ov)return;const was=page,at=location.hash,same0=shownAt===at,me=++turn;[page,parts]=parse();const same=was===page&&same0;shownAt=at;const back=ORDER.indexOf(page)<ORDER.indexOf(was);side();
+  await Promise.race([Promise.allSettled(PG[page][2]()),new Promise(r=>setTimeout(r,450))]);if(me!==turn||!S.ov)return;render(same?'':back?'up':'in');if(!same)scrollTo(0,0);side();reload()}
+const reload=()=>{const me=turn,p=PG[page];p[2]().forEach(x=>x.then(ok=>ok&&me===turn&&!p[1]&&redraw()))};
+function render(enter){late=false;const y=scrollY,m=$('#main'),p=PG[page];clearTimeout(rt);rt=0;if(enter||p[1])leave();else renew();if(enter){edits.n=0;m.className='main enter'+(enter==='up'?' upw':'');clearTimeout(endT);endT=setTimeout(()=>m.className='main',1800)}key=p[1]?p[1]():'';
+  const lost=put(m,p[0](...parts).flat(9).filter(x=>x!=null&&x!==false&&x!==''));m.querySelectorAll('.card,.tool').forEach((c,i)=>c.style.setProperty('--k',Math.min(i,14)));if(!enter){if(scrollY!==y)scrollTo(0,y);if(lost||p[1])rehover()}}
 /* a rebuild swaps the element under a resting pointer: tell the new one, so an open hover card stays open */
 let ptr=null;addEventListener('pointermove',e=>{if(e.isTrusted)ptr=e.pointerType==='mouse'?[e.clientX,e.clientY]:null},{passive:true});document.addEventListener('pointerleave',()=>ptr=null);
 function rehover(){if(!ptr)return;const at=document.elementFromPoint(...ptr);if(!at||!$('#main').contains(at))return;const o={clientX:ptr[0],clientY:ptr[1],pointerType:'mouse'};for(let e=at;e&&e.id!=='main';e=e.parentElement)e.dispatchEvent(new PointerEvent('pointerenter',o));at.dispatchEvent(new PointerEvent('pointermove',{...o,bubbles:true}))}
 /* a page is rebuilt only when what it is made of changed, and never under an open dialog, menu or a field in use;
    numbers move in place in between (live() in ui.js) */
-const held=()=>modal()||edits.n>0||(document.activeElement&&$('#main').contains(document.activeElement)&&/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)&&(document.activeElement.value!==''||document.activeElement.type!=='hidden'));
-let rt=0;export function redraw(force){if(!S.ov||!S.me)return;clearTimeout(rt);rt=setTimeout(()=>{if(held()&&!force||modal()){late=true;return}render('')},30)}
-const check=()=>{if(S.ov&&page&&PG[page][1]()!==key)redraw()};
+const held=force=>modal()||!force&&!!PG[page][1]&&(document.activeElement&&$('#main').contains(document.activeElement)&&/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)&&document.activeElement.type!=='hidden');
+let rt=0;export function redraw(force){if(!S.ov||!S.me||!page||rt)return;rt=setTimeout(()=>{rt=0;if(held(force)){late=true;return}render('')},60)}
+const check=()=>{const p=PG[page];if(!p[1]||p[1]()!==key)redraw()};
 addEventListener('dialogclosed',()=>setTimeout(()=>late&&redraw(),60));document.addEventListener('focusout',()=>setTimeout(()=>late&&!held()&&redraw(),60));document.addEventListener('toggle',e=>{if(e.newState==='closed'&&late)setTimeout(()=>late&&redraw(),80)},true);
 /* ================= sidebar ================= */
 const NAV=[['Network'],['overview','grid','Overview'],['tunnels','route','Tunnels'],['servers','server','Servers'],['traffic','bars','Traffic'],['This server'],['jobs','list','Jobs'],['activity','pulse','Activity'],['settings','gear','Settings']];
@@ -48,7 +55,7 @@ function bot(){const b=$('#bot'),N=[['overview','grid','Overview'],['tunnels','r
 function more(){const nd=needs().length,r=running().length;const d=dlg('sheet',h('h2',null,'More'),h('div.mlist',null,[['traffic','bars','Traffic'],['jobs','list','Jobs',r?r+' running':''],['activity','pulse','Activity',nd||''],['settings','gear','Settings']].map(([k,i,l,c],w)=>h('button',{type:'button',css:{'--w':w},onclick:()=>{d.close();go(k)}},ico(i),h('span',null,l),h('span.cnt.n',null,c)))),h('div.wb.mt',null,behind().length>0&&btn('Update','pri',()=>{d.close();updateAll()},'down'),btn('Theme','',e=>flip(e),'sun'),btn('Sign out','',()=>{d.close();logout()},'out')))}
 /* ================= quick actions ================= */
 function quick(){const T=tunnels(),ir=T.filter(t=>t.role==='Iran'),kh=S.ov.host.role==='kharej',t=ir.find(x=>x.name===(parts[0]||S.quickT))||ir.find(isUp)||ir[0],n=t&&t.name,B=behind(),up=t&&isUp(t);const pick=ir.length>1?h('div.qsel',null,h('span.mut',null,'For'),ir.slice(0,8).map(x=>h('button.qt',{type:'button','aria-pressed':x.name===n,onclick:()=>{S.quickT=x.name;parts=[];d.close();quick()}},h('i.d',{css:{color:isUp(x)?'var(--green)':'var(--red)'}}),x.name))):null;
-  const d=dlg('q',h('div.qw',null,pick,h('div.tiles',null,[!kh&&['plus','New tunnel','to an exit server',()=>newTunnel()],up&&['gauge','Speed test',n+', a few seconds',()=>runSpeed(n)],up&&['gear','Auto tune',n+', about 3 minutes',()=>runTune(n)],up&&['swap','Test carriers',n+', 1 to 3 minutes',()=>askTest(n)],T.length>0&&['restart','Restart all',T.length+(T.length===1?' tunnel':' tunnels'),()=>bulk('restart')],['box','Back up','this server',()=>act('backups')],['down',B.length>1?'Update all':'Update',B.length?latest()+' is out':'everything is current',()=>B.length?updateAll():act('update-check').then(r=>r&&toast('Version '+r.latest+' is the newest'))],kh?['server','Pairing token','for the entry server',()=>go('servers')]:['server','Add a server','with a pairing token',addServer],T.length>0&&['list','Jobs',running().length?running().length+' running':'earlier results',()=>go('jobs')]].filter(Boolean).slice(0,8).map(([i,a,b,f],k)=>h('button.tile',{type:'button',css:{'--w':k},onclick:()=>{d.close();f()}},ico(i),h('span',null,a,h('span',null,b)))))))}
+  const d=dlg('q',h('div.qw',null,pick,h('div.tiles',null,[!kh&&['plus','New tunnel','to an exit server',()=>newTunnel()],up&&['gauge','Speed test',n+', a few seconds',()=>runSpeed(n)],up&&['gear','Auto tune',n+', 5 to 10 minutes',()=>runTune(n)],up&&['swap','Test carriers',n+', 1 to 3 minutes',()=>askTest(n)],T.length>0&&['restart','Restart all',T.length+(T.length===1?' tunnel':' tunnels'),()=>bulk('restart')],['box','Back up','this server',()=>act('backups')],['down',B.length>1?'Update all':'Update',B.length?latest()+' is out':'everything is current',()=>B.length?updateAll():act('update-check').then(r=>r&&toast('Version '+r.latest+' is the newest'))],kh?['server','Pairing token','for the entry server',()=>go('servers')]:['server','Add a server','with a pairing token',addServer],T.length>0&&['list','Jobs',running().length?running().length+' running':'earlier results',()=>go('jobs')]].filter(Boolean).slice(0,8).map(([i,a,b,f],k)=>h('button.tile',{type:'button',css:{'--w':k},onclick:()=>{d.close();f()}},ico(i),h('span',null,a,h('span',null,b)))))))}
 addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&S.me&&!modal()){e.preventDefault();quick()}});
 /* ================= theme ================= */
 export const themeNow=()=>store.get('wt-theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');
@@ -69,7 +76,7 @@ let sending=false;f2.addEventListener('submit',async e=>{e.preventDefault();cons
 const seen=new Set();let primed=false;
 function notify(){const a=S.ov.alerts||[];if(primed&&store.get('notify')==='1'&&window.Notification&&Notification.permission==='granted')a.forEach(x=>{if(!seen.has(x.key))try{new Notification(document.title,{body:x.text,tag:x.key})}catch(e){}});a.forEach(x=>seen.add(x.key));primed=true}
 hooks.signedOut=()=>{if($('#login').hidden)showLogin()};hooks.openJob=openJob;hooks.jobs=()=>S.ov&&side();
-hooks.overview=()=>{if(!S.me)return;notify();if(!page)return route();side();check()};
+hooks.overview=()=>{if(!S.me)return;notify();if(!page)return route();side();check();reload()};
 hooks.live=ch=>{if(!page||!S.ov)return;if(ch){side();check()}};
 async function enter(m){m=m||await get('me');if(!m)return showLogin();S.me=m;stopGlobe();clearInterval(ck);document.documentElement.dataset.theme=themeNow();if(m.product)document.title=m.product;$('#login').hidden=true;$('#app').hidden=false;await loadOverview();openLive();pollJobs();clearInterval(ov);ov=setInterval(()=>!document.hidden&&loadOverview(),10000);if(!S.ov)$('#main').replaceChildren(h('p.mut.hollow',null,'No answer from the server. Trying again.'))}
 addEventListener('hashchange',()=>{if(S.me&&S.ov){tipOff();route()}});document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.me){loadOverview();tickLive()}});

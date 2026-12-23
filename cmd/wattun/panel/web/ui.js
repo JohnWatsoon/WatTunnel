@@ -1,5 +1,6 @@
 // The panel's building blocks: elements, icons, hover cards, dialogs, menus, toasts, small charts. No product name in
 // any static file: they are served before sign-in. The CSP blocks style="" inside markup, so styles go through setProperty.
+import {board,dotable} from './matrix.js';
 export const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
 export const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 /* h('div.card',{onclick,css:{'--k':1},'aria-label':x},...children): strings become text nodes, never markup */
@@ -37,13 +38,26 @@ export function dayWord(t){const d=new Date(t*1000),n=new Date();if(isoDay(d)===
 export const when=t=>dayWord(t)+' '+hm(t);
 export const ago=t=>{const s=Date.now()/1000-t;return s<60?'just now':s<3600?Math.round(s/60)+' min ago':s<86400?Math.round(s/3600)+' h ago':dur(s)+' ago'};
 export const spl=(v,u,cls)=>{const s=String(v),i=s.indexOf('.');return h('span.n'+(cls?'.'+cls:''),null,i<0?s:s.slice(0,i),i<0?null:h('span.fr',null,s.slice(i)),u?h('span.u',null,u):null)};
-/* ---- a page's life: what it subscribes to ends when the page is redrawn ---- */
-let offs=[];const LIVE=new Set();
-export const onLeave=f=>offs.push(f);
-export function leave(){const o=offs;offs=[];o.forEach(f=>f());LIVE.clear();tipOff()}
-export const live=f=>{LIVE.add(f);f(true)};
-export const tickLive=()=>LIVE.forEach(f=>f());
-export const sized=(e,draw)=>{let w=0,H=0;const r=()=>{const a=e.clientWidth,b=e.clientHeight;if(a&&(a!==w||b!==H)){w=a;H=b;draw(w,H)}};const o=new ResizeObserver(r);o.observe(e);onLeave(()=>o.disconnect());return()=>w&&draw(w,H)};
+/* ---- a page's life ----
+   A page is made of parts. Each part remembers what it was made of and holds its own subscriptions, so that new data
+   replaces the parts it touches and leaves the rest of the page, its charts and its open menus alone. */
+const PAGE={offs:[],L:new Set()},PARTS=new Map();let cur=null;const own=()=>cur||PAGE,end=s=>{s.offs.splice(0).forEach(f=>f());s.L.clear()};
+export const onLeave=f=>own().offs.push(f);
+export function leave(){PARTS.forEach(end);PARTS.clear();end(PAGE);tipOff()}
+export const live=f=>{own().L.add(f);f(true)};
+export const tickLive=()=>[PAGE,...PARTS.values()].forEach(s=>s.L.forEach(f=>f()));
+/* part(id, key, build): build() runs only when key differs from the part now on the page */
+export function part(id,key,build){const k=JSON.stringify(key),o=PARTS.get(id);if(o&&o.k===k&&o.el.isConnected){const e=h('i',{'data-part':id});e.keep=o;return e}
+  const s={offs:[],L:new Set(),k,id},was=cur;cur=s;try{s.el=build()}finally{cur=was}if(!s.el){end(s);return null}s.el.dataset.part=id;s.el.made=s;return s.el}
+const bare=e=>e.outerHTML?e.outerHTML.replace(/ style="[^"]*"/g,''):e.textContent;
+/* the parts of a that are not in b stay; a node without parts is swapped only when what it says changed */
+function patch(a,b){const x=[...a.childNodes],y=[...b.childNodes],id=e=>e.dataset&&e.dataset.part;if(x.length!==y.length||x.some((e,i)=>id(e)!==id(y[i])||e.nodeName!==y[i].nodeName&&!y[i].keep||!id(e)&&e.className!==y[i].className))return a.replaceChildren(...y);
+  x.forEach((e,i)=>{const n=y[i];if(id(e)){if(!n.keep)e.replaceWith(n)}else if(n.querySelector&&n.querySelector('[data-part]')&&e.querySelector('[data-part]'))patch(e,n);else if(bare(e)!==bare(n))e.replaceWith(n)})}
+/* place(root, nodes): the first time everything goes in; after that only the parts that changed */
+export function place(root,kids){const b=h('div',null,...kids),made=[...b.querySelectorAll('[data-part]')];if(PARTS.size&&made.length)patch(root,b);else root.replaceChildren(...b.childNodes);
+  root.querySelectorAll('i[data-part]').forEach(e=>e.keep&&e.replaceWith(e.keep.el));const now=new Set();made.forEach(e=>{const s=e.made;now.add(e.dataset.part);if(s){const o=PARTS.get(s.id);if(o)end(o);PARTS.set(s.id,s)}});PARTS.forEach((s,k)=>{if(!now.has(k)){end(s);PARTS.delete(k)}});const lost=!!tipEl&&!tipEl.isConnected;if(lost)tipOff();return lost}
+/* what the page itself holds, outside its parts, is set up anew by every redraw */
+export const renew=()=>PARTS.size?end(PAGE):leave();
 /* ---- the hover card: one for everything ---- */
 const TIP=h('div.tipx.n',{role:'tooltip',popover:'manual'});document.body.append(TIP);let tipEl=null;
 export const tipOff=e=>{if(e&&tipEl!==e)return;tipEl=null;if(TIP.matches(':popover-open'))TIP.hidePopover()};
@@ -112,13 +126,12 @@ export const kv=(k,v)=>h('div.kv',null,h('span',null,k),h('span.n',null,v));
 export const row=(l,d,x)=>h('div.set.sm',null,h('div',null,h('b',null,l),d&&h('p',null,d)),x);
 export const bar=(n,p,v,c)=>[h('span',null,n),h('div.trk'+(c?'.'+c:''),null,h('i',{css:{width:Math.max(0,Math.min(100,p||0))+'%'}})),h('span.n',null,v)];
 export const pillOf=(cls,t)=>h('span.pill.'+cls,null,h('i'),t);
-export const flaps=w=>h('div.flaps',{role:'img','aria-label':w},[...String(w).toUpperCase()].slice(0,16).map((c,i)=>h('span.flap'+(c===' '?'.sp':''),{'aria-hidden':'true',css:{'--w':i}},c)));
+/* a server's name: dot letters, or plain tiles when the name has letters the board does not know */
+export const flaps=w=>dotable(w)?board([...String(w)].slice(0,16).join('')):h('div.flaps',{role:'img','aria-label':w},[...String(w).toUpperCase()].slice(0,16).map((c,i)=>h('span.flap'+(c===' '?'.sp':''),{'aria-hidden':'true',css:{'--w':i}},c)));
 export const head=(t,p,...acts)=>h('div.head',null,h('div',null,h('h1',null,t),p&&h('p',null,...[].concat(p))),h('div.acts',null,...acts));
 export const copy=async t=>{try{await navigator.clipboard.writeText(t);toast('Copied')}catch(e){const a=h('textarea',{css:{position:'fixed',opacity:0}});a.value=t;(document.querySelector('dialog[open]')||document.body).append(a);a.select();document.execCommand('copy');a.remove();toast('Copied')}};
 /* rolling digits: each digit is a column of 0-9 that slides to its value */
 export function odo(e,val,dec=1,unit='MB/s'){const s=(+val||0).toFixed(dec);if(e.dataset.l!==s.length+unit){e.dataset.l=s.length+unit;const o=h('span.odo',{'aria-hidden':'true'});[...s].forEach((ch,i)=>o.append(/\d/.test(ch)?h('span.c'+(i>s.indexOf('.')&&dec?'.dec':''),null,...Array.from({length:10},(_,d)=>h('span',null,''+d))):h('span.dec',null,ch)));e.replaceChildren(o,unit&&h('span.u',null,unit)||'')}
   e.setAttribute('aria-label',s+' '+unit);let k=0;const cs=e.querySelectorAll('.c');[...s].forEach(ch=>{if(/\d/.test(ch))cs[k++].style.transform='translateY(-'+ch+'em)'})}
 export function gauge(l,p,sub){p=Math.max(0,Math.min(100,Math.round(p||0)));const g=sv('svg',{viewBox:'0 0 120 64','aria-hidden':'true'});for(let i=0;i<31;i++){const a=Math.PI*(1-i/30),c=Math.cos(a),q=Math.sin(a),o=i/30<=p/100&&p>0;const n=sv('line',{x1:60+52*c,y1:58-52*q,x2:60+42*c,y2:58-42*q,class:o?p>85?'g2':'g1':'g0','stroke-width':2.6,'stroke-linecap':'round'});n.style.setProperty('--w',i);g.append(n)}return h('div.ga',null,h('div',null,g),h('b.n',null,p+'%'),h('span',null,l+(sub?', '+sub:'')))}
-/* dot columns: vals are heights, null is a slot not reached yet */
-export function dots(vals,rows,o={}){const m=Math.max(...vals.filter(v=>v!=null),1e-9);const d=h('div.dots',{css:{'--dotc':o.c||'var(--dim)'}});vals.forEach((v,i)=>{const c=h('div'+(i===o.now?'.now':''),null,...Array.from({length:rows},(_,k)=>h('i'+(v&&k<Math.max(1,Math.round(v/m*rows))?'.f':''),{css:{'--y':k,'--x':i}})));if(v!=null&&o.t)tip(c,()=>o.t(v,i));d.append(c)});return d}
 document.addEventListener('pointerdown',e=>{const b=e.target.closest&&e.target.closest('.btn,.tool,.tile,.quick');if(!b||RM||b.disabled)return;const q=b.getBoundingClientRect(),i=h('i.rip',{css:{left:e.clientX-q.left+'px',top:e.clientY-q.top+'px','--r':Math.max(q.width,q.height)*2+'px'}});b.append(i);setTimeout(()=>i.remove(),650)});

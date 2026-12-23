@@ -1,29 +1,5 @@
-// The panel's charts: the live area chart, the uptime ribbon, the speed dial, the run history, the clock and the month.
-import {RM,h,sv,NS,$$,tip,tipAt,tipOff,tb,sized,hm,hms,dur,when,dayName,spl,sum} from './ui.js';
-const nice=v=>{const p=10**Math.floor(Math.log10(v));return [1,1.5,2,3,4,5,6,8,10].map(x=>x*p).find(x=>x>=v*.999)};
-let uid=0;
-/* a smooth line through the samples that never overshoots them (monotone cubic), so a flat stretch stays flat */
-function smooth(p){const n=p.length;if(n<3)return p.map((q,i)=>(i?'L':'M')+q[0].toFixed(1)+' '+q[1].toFixed(1)).join('');
-  const d=[],m=[];for(let i=0;i<n-1;i++)d.push((p[i+1][1]-p[i][1])/(p[i+1][0]-p[i][0]||1));m[0]=d[0];m[n-1]=d[n-2];
-  for(let i=1;i<n-1;i++)m[i]=d[i-1]*d[i]<=0?0:2*d[i-1]*d[i]/(d[i-1]+d[i]);
-  let s='M'+p[0][0].toFixed(1)+' '+p[0][1].toFixed(1);for(let i=0;i<n-1;i++){const x=(p[i+1][0]-p[i][0])/3;s+='C'+(p[i][0]+x).toFixed(1)+' '+(p[i][1]+m[i]*x).toFixed(1)+' '+(p[i+1][0]-x).toFixed(1)+' '+(p[i+1][1]-m[i+1]*x).toFixed(1)+' '+p[i+1][0].toFixed(1)+' '+p[i+1][1].toFixed(1)}return s}
-/* area(get,{label,h,bare,ms}): get() gives {series:[{v,c,n}],labels,at(i),rows(i)}; redraw(true) slides one step in ms */
-export function area(get,o){const box=h('div.chart',{role:'img','aria-label':o.label,css:o.h?{'min-height':o.h+'px'}:{}}),id='p'+(++uid);let hover=-1,geo=null,first=!RM&&o.intro!==false,top=0;const hold=h('div');box.append(hold);
-  const draw=(w,H,slide)=>{const g=get(),{series,labels}=g,n=series[0].v.length,b=o.bare,L=b?0:36,R=b?6:8,T=8,B=b?4:24;if(n<2)return;
-    const want=nice(Math.max(o.min||.1,...series.flatMap(s=>s.v))*1.08);if(want>top||want<top*.55||!slide)top=want;
-    const X=i=>L+i*(w-L-R)/(n-1),Y=v=>T+(1-v/top)*(H-T-B),dx=(w-L-R)/(n-1);geo={...g,X,Y,n,L,R,w,H};
-    let s=`<svg class="${first?'intro':''}" width="${w}" height="${H}" aria-hidden="true"><defs><clipPath id="${id}c"><rect x="${L}" width="${w-L-R+1}" height="${H}"/></clipPath><pattern id="${id}" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="2.5" cy="2.5" r=".95" fill="${series[0].c}" opacity=".6"/></pattern><linearGradient id="${id}g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="${id}m" maskUnits="userSpaceOnUse" x="-40" y="0" width="${w+80}" height="${H}"><rect x="-40" width="${w+80}" height="${H-B}" fill="url(#${id}g)"/></mask></defs>`;
-    if(!b)for(let k=0;k<=4;k++){const v=top*k/4;if(k%2===0)s+=`<text x="0" y="${Y(v)+4}">${+v.toFixed(2)}</text>`;s+=`<line class="gl" x1="${L}" x2="${w-R}" y1="${Y(v)}" y2="${Y(v)}"/>`}
-    s+=`<g clip-path="url(#${id}c)"><g class="mv">`;
-    series.forEach((q,k)=>{const d=smooth(q.v.map((v,i)=>[X(i),Y(v)]));if(!k)s+=`<path class="ar" d="${d}L${X(n-1)} ${Y(0)}L${L} ${Y(0)}Z" fill="url(#${id})" mask="url(#${id}m)"/>`;s+=`<path class="ln" pathLength="1" d="${d}" fill="none" stroke="${q.c}" stroke-width="${k?1.4:2}" stroke-linejoin="round"/>`});s+='</g></g>';
-    series.forEach((q,k)=>{const y=Y(q.v[n-1]);if(!k&&!RM)s+=`<circle class="dp" r="3.5" cx="${X(n-1)}" cy="${y}" fill="${q.c}"/>`;s+=`<circle r="${k?2.5:3.5}" fill="${q.c}" cx="${X(n-1)}" cy="${y}"/>`});
-    labels.forEach((l,i)=>{s+=`<text x="${L+i*(w-L-R)/(labels.length-1)}" y="${H-4}" text-anchor="${i?i===labels.length-1?'end':'middle':'start'}">${l}</text>`});
-    if(hover>=0){s+=`<line class="hx" x1="${X(hover)}" x2="${X(hover)}" y1="${T}" y2="${H-B}"/>`;series.forEach(q=>s+=`<circle class="hd" r="4.5" cx="${X(hover)}" cy="${Y(q.v[hover])}" fill="${q.c}"/>`)}
-    hold.innerHTML=s+'</svg>';if(slide&&hover<0&&!RM){const m=hold.querySelector('.mv');m.style.setProperty('--dx',dx+'px');m.style.setProperty('--ms',(o.ms||1000)+'ms');m.classList.add('sl')}};
-  const re=sized(box,(w,H)=>{draw(w,H);if(first)setTimeout(()=>first=false,1300)});box.redraw=sl=>{if(first&&sl)return;geo?draw(geo.w,geo.H,sl):re();if(hover>=0)show()};
-  const show=()=>{const r=box.getBoundingClientRect(),x=geo.X(hover),q=geo.series;tipAt(box,r.left+x,r.top+geo.Y(Math.max(...q.map(s=>s.v[hover]))),r.bottom,geo.tip?geo.tip(hover):tb(geo.at(hover),'↓ '+q[0].v[hover].toFixed(2)+' MB/s',geo.rows?geo.rows(hover):[],q[1]?'↑ '+q[1].v[hover].toFixed(2)+' MB/s':''))};
-  box.onpointermove=e=>{if(!geo)return;const r=box.getBoundingClientRect(),i=Math.max(0,Math.min(geo.n-1,Math.round((e.clientX-r.left-geo.L)/((geo.w-geo.L-geo.R)/(geo.n-1)))));if(i!==hover){hover=i;draw(geo.w,geo.H)}show()};
-  box.onpointerleave=()=>{hover=-1;tipOff(box);geo&&draw(geo.w,geo.H)};return box}
+// The panel's other pictures of data: the uptime ribbon, the speed dial, the run history, the clock and the month.
+import {RM,h,sv,$$,tip,tipAt,tipOff,tb,hm,hms,dur,when,dayName,spl,sum} from './ui.js';
 /* ---- the uptime ribbon: one continuous band per tunnel, cut exactly where the link was lost ----
    w is the panel's watchdog row: from, seen, spans [[start,end]], hours, ongoing_since. One time line runs through every
    ribbon of a card, so an outage that hit all tunnels at once reads as one event. */
@@ -78,10 +54,3 @@ export function month(outages,first,n=30){const box=h('div.m30');const d0=new Da
     const by={};o.forEach(x=>{by[x.tunnel]=(by[x.tunnel]||0)+Math.min(e,x.end)-Math.max(s,x.start)});
     box.append(tip(h('i'+(none?'.o':!o.length?'':lost>1800?'.x':'.s'),{css:{'--w':n-1-i}}),()=>tb(dayName(a,{weekday:'short',month:'short',day:'numeric'}),none?'no data':o.length?o.length+(o.length>1?' outages':' outage'):'no outage',Object.entries(by).slice(0,5).map(([k,v])=>({l:k,v:'down '+dur(v)})),i===0?'today so far':'')))}
   return box}
-/* ---- stacked columns: D[i][k] bytes, cols[k] colour; o: lab(i), names, val(v), tipRows ---- */
-export function stacks(D,cols,o){const box=h('div.chart',{role:'img','aria-label':o.label,css:{'min-height':(o.h||270)+'px'}}),hold=h('div');box.append(hold);let first=!RM;
-  sized(box,(w,H)=>{const L=52,B=24,top=nice(Math.max(...D.map(d=>sum(d)),1)*1.05),bw=(w-L)/D.length,Y=v=>8+(1-v/top)*(H-B-8),every=Math.ceil(D.length/(w<500?4:8));const g=document.createElementNS(NS,'svg');g.setAttribute('width',w);g.setAttribute('height',H);if(first)g.setAttribute('class','grow');
-    for(let k=0;k<=4;k++){g.append(sv('line',{class:'gl',x1:L,x2:w,y1:Y(top*k/4),y2:Y(top*k/4)}));if(k%2===0)g.append(sv('text',{x:0,y:Y(top*k/4)+4},document.createTextNode(o.val(top*k/4))))}
-    D.forEach((d,i)=>{let y=0;const c=sv('g',{class:'col'});c.style.setProperty('--w',i);d.forEach((v,k)=>{const a=Y(y+v),b=Y(y);y+=v;if(b-a>.6)c.append(sv('rect',{x:L+i*bw+bw*.14,width:bw*.72,y:a,height:Math.max(.5,b-a-1.5),rx:Math.min(3,bw*.2),fill:cols[k]}))});g.append(c);
-      if(i%every===0&&i<D.length-Math.max(1,every*.8)||i===D.length-1)g.append(sv('text',{x:i===D.length-1?w:L+i*bw+bw/2,y:H-4,'text-anchor':i===D.length-1?'end':'middle'},document.createTextNode(o.lab(i))))});hold.replaceChildren(g);setTimeout(()=>{first=false;g.classList.remove('grow')},1500);
-    box.onpointermove=e=>{const b=box.getBoundingClientRect(),i=Math.max(0,Math.min(D.length-1,Math.floor((e.clientX-b.left-L)/bw))),a=sum(D[i]);g.classList.add('hot');g.querySelectorAll('.col').forEach((c,k)=>c.classList.toggle('on',k===i));tipAt(box,b.left+L+i*bw+bw/2,b.top+Y(a),b.bottom,o.tip(i,a))};box.onpointerleave=()=>{tipOff(box);g.classList.remove('hot')}});return box}

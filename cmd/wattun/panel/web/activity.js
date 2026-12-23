@@ -24,9 +24,9 @@ export function needs(){if(!S.ov)return[];const out=[];
     else if(k!=='update'&&k!=='down')out.push(['warn',a.text,since(a),'See',()=>go('activity')])});
   if(!S.ov.twofa)out.push(['warn','Two-step sign-in is off','only your password protects this','Turn on',()=>go('settings/account')]);
   return out.sort((a,b)=>(a[0]==='bad'?0:1)-(b[0]==='bad'?0:1))}
-export const needRows=()=>{const n=needs();return n.length?n.map((x,i)=>h('div.set.sm.need.'+x[0],{css:{'--w':i}},h('div',null,h('b',null,h('i.d'),x[1]),h('p',null,x[2])),btn(x[3],'',x[4]))):[h('div.calm',null,h('div.calmd',{'aria-hidden':'true'},Array.from({length:35},(_,i)=>h('i',{css:{'--x':i%7,'--y':Math.floor(i/7)}}))),h('p',null,'Nothing needs you.'))]};
+export const needRows=max=>{const n=needs().slice(0,max);return n.length?n.map((x,i)=>h('div.set.sm.need.'+x[0],{css:{'--w':i}},h('div',null,h('b',null,h('i.d'),x[1]),h('p',null,x[2])),btn(x[3],'',x[4]))):[h('div.calm',null,h('div.calmd',{'aria-hidden':'true'},Array.from({length:35},(_,i)=>h('i',{css:{'--x':i%7,'--y':Math.floor(i/7)}}))),h('p',null,'Nothing needs you.'))]};
 const monthOf=()=>{const m=h('div'),W=(S.ov.watchdog||[]).map(w=>w.seen||Infinity),f=()=>S.uptime&&m.replaceChildren(month(S.uptime,Math.min(...W,Date.now()/1000)));f();if(!S.uptime)loadUptime().then(f);return m};
-export const needCard=c=>card(c,['Needs you',needs().length?small(needs().length):null],null,...needRows(),needs().length<4&&tunnels().length>0&&h('div.m30b',null,h('p.mut.sm13',null,'Outages, last 30 days'),monthOf()));
+export const needCard=c=>card(c,['Needs you',needs().length?small(needs().length):null],needs().length>4?btn('All '+needs().length,'',()=>go('activity')):null,...needRows(4),needs().length<3&&tunnels().length>0&&h('div.m30b',null,h('p.mut.sm13',null,'Outages, last 30 days'),monthOf()));
 /* ---- the list ---- */
 const ACT={start:['play','started'],stop:['stop','stopped'],restart:['restart','restarted']},okRe=/^(ok|accepted|job )/;
 async function events(){const [al,up,au]=await Promise.all([get('alerts'),get('uptime?days=30'),get('audit')]);const ev=[];

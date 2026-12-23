@@ -103,6 +103,8 @@ export const loadPorts=(n,ms=15000)=>every('p:'+n,ms,async()=>{const j=await get
 export const loadAllPorts=()=>Promise.all(tunnels().filter(t=>t.active).map(t=>loadPorts(t.name))).then(a=>a.some(Boolean));
 export const loadTraffic=(d=30,ms=60000)=>every('tr'+d,ms,async()=>{const j=await get('traffic?days='+d);if(j){S.tr=j;S.trDays=d}});
 export const loadRange=h=>every('tp'+h,h>1?60000:15000,async()=>{const j=await get('throughput?h='+h);if(j)S.tp[h]=j});
+/* the hour-by-hour record of every server: CPU, memory, disk and network */
+export const loadHosts=()=>every('hosts',60000,async()=>{const j=await get('hosts');if(j)S.hosts=j});
 export const loadUptime=()=>every('up',60000,async()=>{const j=await get('uptime?days=30');if(j)S.uptime=(j.outages||[]).map(o=>o.open?{...o,now:true}:o)});
 export const todayOf=n=>{const x=S.tr&&S.tr.totals&&S.tr.totals[n];return x&&x.today?x.today[0]+x.today[1]:0};
 export const portsOf=t=>(t.ports||[]).map(raw=>{const s=String(raw).trim(),m=/^(\d+)(?:(?::|→|->)(\d+))?(?:\/(\w+))?$/.exec(s);const here=m?m[1]:s,udp=m&&m[3]==='udp',u=(S.ports[t.name]||[]).find(p=>p.port===here||p.port===here+'/udp');return{raw:s,here,exit:(m&&m[2])||here,udp,u:u||null}});

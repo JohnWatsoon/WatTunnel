@@ -1,33 +1,36 @@
 // The live pieces several pages share: the speed card, latency lanes, the uptime card, the start-up overlay.
-import {h,sum,live,onLeave,odo,small,card,btn,seg,tip,tb,spl,dur,hms,hm,rate,mb,bytes} from './ui.js';
+import {led} from './matrix.js';
+import {h,sum,live,onLeave,small,card,btn,seg,tb,spl,dur,rate,mb,bytes} from './ui.js';
 import {S,series,seed,loadRange,tunnels,tun,colOf,isUp,act,enc,loadOverview,hooks} from './store.js';
-import {area,ribbons} from './charts.js';
+import {ribbons} from './charts.js';
+import {plot} from './plot.js';
 import {go} from './app.js';
-let range='5m';const RG={'5m':['5 min',150,2],'1h':['1 h',1],'24h':['24 h',24]};
+let range='5m';const RG={'5m':['5 min'],'1h':['1 h',1],'24h':['24 h',24]};
+/* the stream as points in time: only buckets that are complete, so a point never changes after it was drawn */
+export function points(names,key,span,step,f=x=>x){const n=Math.ceil(span/step)+5,a=series(names,key,n,step),b=Math.floor(S.t/step),full=(S.t+1)%step===0;const p=a.map((v,i)=>[(b-n+1+i+.5)*step,f(v)]);return full?p:p.slice(0,-1)}
 /* what the chart draws: the last 5 minutes from the stream, longer ranges from the server's own buckets */
-function data(names,key){const one=names.length===1,col=one?colOf(names[0]):'var(--green)';if(range==='5m'){const [,n,st]=RG['5m'],d=series(names,'d',n,st),u=series(names,'u',n,st),by=one?null:names.map(m=>[m,series([m],'d',n,st)]);
-    return{series:[{v:d.map(mb),c:col},{v:u.map(mb),c:'var(--blue)'}],labels:['5 min ago','2½ min','now'],at:i=>hms((Math.floor(S.t/st)-(n-1-i))*st),rows:by&&(i=>by.filter(x=>x[1][i]>0).sort((a,b)=>b[1][i]-a[1][i]).slice(0,6).map(([m,v])=>({c:colOf(m),l:m,v:rate(v[i])+' MB/s'}))),secs:n*st}}
-  const H=RG[range][1],a=S.tp[H],p=a?(one?(a.tunnels||{})[names[0]]||[]:a.points):[];if(!p.length)return{series:[{v:[0,0],c:col},{v:[0,0],c:'var(--blue)'}],labels:['','collecting',''],at:()=>'',empty:true,secs:H*3600};
-  const by=one?null:Object.entries(a.tunnels||{}).filter(([m])=>names.includes(m)).map(([m,v])=>[m,new Map(v.map(x=>[x[0],x[1]]))]);const pts=p.length>1?p:[p[0],p[0]],mid=pts[Math.floor(pts.length/2)];
-  return{series:[{v:pts.map(x=>mb(x[1])),c:col},{v:pts.map(x=>mb(x[2])),c:'var(--blue)'}],labels:[hm(pts[0][0]),hm(mid[0]),'now'],at:i=>hm(pts[i][0]),rows:by&&(i=>by.map(([m,q])=>[m,q.get(pts[i][0])||0]).filter(x=>x[1]>0).sort((x,y)=>y[1]-x[1]).slice(0,6).map(([m,v])=>({c:colOf(m),l:m,v:rate(v)+' MB/s'}))),secs:H*3600}}
-export function liveCard(names,cls){const num=h('div.big.n'),st={},one=names.length===1;const cell=(k,l)=>h('div',null,h('span',null,l),st[k]=h('b.n'));let last=0;
-  const ch=area(()=>data(names),{label:'Speed over time',h:cls?200:240,ms:2000}),rng=h('div.rng.n');
-  const facts=()=>{const d=data(names),v=d.series[0].v,a=sum(v)/v.length,t=isFinite(a)?a*d.secs*1048576:0;rng.replaceChildren(...[['Average',a.toFixed(2)+' MB/s'],['Peak',Math.max(...v).toFixed(2)+' MB/s'],['Lowest',Math.min(...v).toFixed(2)+' MB/s'],['Downloaded',bytes(t)]].map(([k,x])=>h('span',null,k+' ',h('b',null,x))))};
+function data(names){const one=names.length===1,col=one?colOf(names[0]):'var(--green)',id=range+names.join();if(range==='5m'){const by=one?null:names.map(m=>[m,points([m],'d',300,2)]);
+    return{id,live:true,beat:S.t,span:300,step:2,series:[{c:col,p:points(names,'d',300,2,mb)},{c:'var(--blue)',p:points(names,'u',300,2,mb)}],rows:by&&(t=>share(by,t)),secs:300}}
+  const a=S.tp[RG[range][1]],p=a?(one?(a.tunnels||{})[names[0]]||[]:a.points):[];if(!p.length)return null;const pts=p.length>1?p:[[p[0][0]-60,p[0][1],p[0][2]],p[0]],end=pts[pts.length-1][0],by=one?null:Object.entries(a.tunnels||{}).filter(([m])=>names.includes(m));
+  return{id,end,span:Math.max(600,end-pts[0][0]),step:0,series:[{c:col,p:pts.map(x=>[x[0],mb(x[1])])},{c:'var(--blue)',p:pts.map(x=>[x[0],mb(x[2])])}],rows:by&&(t=>share(by,t)),secs:RG[range][1]*3600}}
+const near=(p,t)=>{let a=p[0];for(const q of p){if(Math.abs(q[0]-t)<Math.abs(a[0]-t))a=q}return a?a[1]:0};
+const share=(by,t)=>by.map(([m,p])=>[m,near(p,t)]).filter(x=>x[1]>0).sort((a,b)=>b[1]-a[1]).slice(0,6).map(([m,v])=>({c:colOf(m),l:m,v:rate(v)+' MB/s'}));
+export function liveCard(names,cls){const nl=led({p:6.4,dim:true}),num=h('div.big.lbig',null,nl.el,h('span.u',null,'MB/s')),st={},one=names.length===1;const cell=(k,l)=>h('div',null,h('span',null,l),st[k]=h('b.n'));let last=0;
+  const ch=plot(()=>data(names),{key:'live'+(one?names[0]:''),label:'Speed over time',h:cls?200:240}),rng=h('div.rng.n'),fb={};['Average','Peak','Lowest','Downloaded'].forEach(k=>rng.append(h('span',null,k+' ',fb[k]=h('b',null,'–'))));
+  const facts=()=>{const d=data(names);if(!d)return;const v=d.series[0].p.map(q=>q[1]),a=sum(v)/v.length,t=isFinite(a)?a*d.secs*1048576:0;fb.Average.textContent=a.toFixed(2)+' MB/s';fb.Peak.textContent=Math.max(...v).toFixed(2)+' MB/s';fb.Lowest.textContent=Math.min(...v).toFixed(2)+' MB/s';fb.Downloaded.textContent=bytes(t)};
   const stats=h('div.st',null,cell('up','Upload'),cell('us','Connections'),cell('rt','Latency'),cell('lo',one?'Loss':'Worst loss'));
-  live(init=>{const L=names.map(n=>S.live[n]).filter(Boolean),ok=L.filter(l=>l.metrics&&l.alive);odo(num,mb(sum(L,l=>l.down)),one?2:1);st.up.textContent=rate(sum(L,l=>l.up))+' MB/s';st.us.textContent=ok.length?sum(ok,l=>l.conns):'–';const rt=ok.filter(l=>l.rtt);st.rt.textContent=rt.length?Math.round(sum(rt,l=>l.rtt)/rt.length)+' ms':'–';st.lo.textContent=ok.length?Math.max(...ok.map(l=>l.loss)).toFixed(1)+' %':'–';
-    if(range==='5m'){const i=Math.floor(S.t/2);if(i!==last){last=i;facts();ch.redraw(!init)}}});
+  live(()=>{const L=names.map(n=>S.live[n]).filter(Boolean),ok=L.filter(l=>l.metrics&&l.alive);{const v=mb(sum(L,l=>l.down)),s=v.toFixed(v>=100?0:one&&v<10?2:1);nl.set(s,s+' MB/s down')}st.up.textContent=rate(sum(L,l=>l.up))+' MB/s';st.us.textContent=ok.length?sum(ok,l=>l.conns):'–';const rt=ok.filter(l=>l.rtt);st.rt.textContent=rt.length?Math.round(sum(rt,l=>l.rtt)/rt.length)+' ms':'–';st.lo.textContent=ok.length?Math.max(...ok.map(l=>l.loss)).toFixed(1)+' %':'–';
+    if(range==='5m'&&S.t!==last){last=S.t;facts();ch.redraw()}});
   const more=()=>{if(range!=='5m')loadRange(RG[range][1]).then(ok=>{if(ok&&ch.isConnected){facts();ch.redraw()}})};const iv=setInterval(more,15000);onLeave(()=>clearInterval(iv));names.forEach(n=>seed(n).then(()=>{if(ch.isConnected&&range==='5m'){facts();ch.redraw()}}));facts();more();
   const body=[h('div.liveh',null,num,stats),ch,rng],right=h('div.lrt',null,h('span.key',null,h('i',{css:{background:one?colOf(names[0]):'var(--green)'}}),'Down'),h('span.key',null,h('i',{css:{background:'var(--blue)'}}),'Up'),seg(Object.entries(RG).map(([k,v])=>[k,v[0]]),range,k=>{range=k;facts();ch.redraw();more()},'Time range'));
   return cls?card(cls,'Speed now',right,...body):h('div.lcb',null,h('div.ch',null,h('h2',null,'Speed now'),right),...body)}
 /* the small chart on a tunnel's card */
-export function mini(n,H){let last=0;const c=area(()=>{const d=series([n],'d',60,2),u=series([n],'u',60,2);return{series:[{v:d.map(mb),c:colOf(n)},{v:u.map(mb),c:'var(--dim)'}],labels:[],at:i=>i===59?'now':(59-i)*2+' s ago'}},{label:'Speed of '+n,h:H,bare:true,ms:2000});
-  live(()=>{const i=Math.floor(S.t/2);if(i!==last){const f=last>0;last=i;c.redraw(f)}});seed(n).then(()=>c.isConnected&&c.redraw());return c}
-export function spark(names,col){names=[].concat(names);let last=0;const W=100,H=30,p=document.createElementNS('http://www.w3.org/2000/svg','path'),s=document.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('viewBox','0 0 100 30');s.setAttribute('preserveAspectRatio','none');s.setAttribute('class','spark');s.setAttribute('aria-hidden','true');p.setAttribute('fill','none');p.setAttribute('stroke',col||colOf(names[0]));p.setAttribute('stroke-width','1.6');p.setAttribute('vector-effect','non-scaling-stroke');s.append(p);
-  live(()=>{const i=Math.floor(S.t/3);if(i===last)return;last=i;const v=series(names,'d',40,3),m=Math.max(...v,1);p.setAttribute('d',v.map((x,k)=>(k?'L':'M')+(k/39*W).toFixed(1)+' '+(H-2-x/m*(H-5)).toFixed(1)).join(''))});return s}
-/* latency: one lane of dots per tunnel, the newest on the right */
-export function latCard(cls,ts){const g=h('div.lat');ts.slice(0,6).forEach(t=>{const n=t.name,v=h('b.n'),d=h('div.ld');const N=48,ds=Array.from({length:N},(_,i)=>h('i',{css:{left:i/(N-1)*100+'%'}}));d.append(...ds);let lo=0,hi=0;
-    live(()=>{const a=(S.hist[n]||[]).slice(-N),r=a.filter(x=>x.r>0).map(x=>x.r),l=S.live[n],ok=l&&l.metrics&&l.alive&&l.rtt;lo=r.length?Math.min(...r):0;hi=r.length?Math.max(...r):0;v.textContent=ok?l.rtt.toFixed(0)+' ms':isUp(t)?'–':'no link';const top=Math.max(hi*1.02,lo+6);ds.forEach((e,i)=>{const x=a[i-(N-a.length)],on=x&&x.r>0;e.className=on?'':'o';e.style.bottom=(on?8+(x.r-lo)/(top-lo||1)*80:8)+'%';e.style.background=on?colOf(n):'';e.style.opacity=on?.3+i/N*.7:1})});
-    g.append(h('div',null,h('div',null,h('span',null,n),v),tip(d,()=>{const l=S.live[n]||{};return tb(n+' latency',l.rtt?l.rtt.toFixed(0)+' ms':'–',[{l:'Lowest',v:lo.toFixed(0)+' ms'},{l:'Highest',v:hi.toFixed(0)+' ms'},{l:'Loss',v:(l.loss||0).toFixed(1)+' %'}],'over the last '+N+' seconds')})))});return card(cls,['Latency',small('live')],null,g)}
+export function mini(n,H){let last=0;const c=plot(()=>({id:n,live:true,beat:S.t,span:120,step:2,series:[{c:colOf(n),p:points([n],'d',120,2,mb)},{c:'var(--dim)',p:points([n],'u',120,2,mb)}]}),{key:'mini'+n,label:'Speed of '+n,h:H,bare:true});
+  live(()=>{if(S.t!==last){last=S.t;c.redraw()}});seed(n).then(()=>c.isConnected&&c.redraw());return c}
+export function spark(names,col){names=[].concat(names);let last=0;const c=plot(()=>({id:'s',live:true,beat:S.t,span:120,step:3,series:[{c:col||colOf(names[0]),p:points(names,'d',120,3,mb)}]}),{key:'spark'+names.join(),label:'Speed of '+names.join(', ')+', last 2 minutes',bare:true,quiet:true});c.classList.add('spark');live(()=>{if(S.t!==last){last=S.t;c.redraw()}});return c}
+/* latency: one line per tunnel over the last two minutes */
+export function latCard(cls,ts){const g=h('div.lat');ts.slice(0,5).forEach(t=>{const n=t.name,v=h('b.n');let last=0;const P=()=>isUp(t)?points([n],'r',120,3):[],c=plot(()=>{const p=P(),r=p.map(q=>q[1]).filter(x=>x>0),lo=r.length?Math.min(...r)*.8:0;return{id:n,live:true,beat:S.t,span:120,step:3,series:[{c:colOf(n),p:p.map(q=>[q[0],Math.max(0,q[1]-lo)])}],lo}},{key:'lat'+n,label:'Latency of '+n,bare:true,min:4,tip:(_,V,D)=>{const l=S.live[n]||{};return tb(n+' latency',V[0]>0?(V[0]+D.lo).toFixed(0)+' ms':'–',[{l:'Loss now',v:(l.loss||0).toFixed(1)+' %'}])}});
+    live(()=>{const l=S.live[n];v.textContent=l&&l.metrics&&l.alive&&l.rtt?l.rtt.toFixed(0)+' ms':isUp(t)?'–':'no link';if(S.t!==last){last=S.t;c.redraw()}});g.append(h('div.lar',null,h('span',null,n),c,v))});return card(cls,['Latency',small('last 2 min')],null,g)}
 /* uptime: the watchdog's ribbons, worst first when there are many */
 export const wdOf=n=>((S.ov&&S.ov.watchdog)||[]).find(w=>w.name===n);
 export function upCard(cls){const all=(S.ov.watchdog||[]).slice(),W=[...all].sort((a,b)=>(b.ongoing_since?1:0)-(a.ongoing_since?1:0)||(a.uptime_pct-b.uptime_pct)),shown=(all.length>5?W.slice(0,5):all).map(w=>({...w,off:!(tun(w.name)||{}).active})),seen=all.filter(w=>w.seen),avg=seen.length?sum(seen,w=>w.uptime_pct)/seen.length:0,n=sum(all,w=>w.outages),lg=Math.max(0,...all.map(w=>w.longest_s));
