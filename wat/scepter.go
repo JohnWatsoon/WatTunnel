@@ -1191,6 +1191,7 @@ var scepterCmds = map[string]scepterCmd{
 	"tunnel.logs":   {minCap: CapManage, fn: cmdTunnelLogs},
 	"events.since":  {minCap: CapManage, fn: cmdEventsSince},
 	"history":       {minCap: CapManage, fn: cmdHistory},
+	"host.procs":    {minCap: CapManage, fn: cmdHostProcs}, // 4.7.2
 
 	"tunnel.create":    {minCap: CapCreate, fn: cmdTunnelCreate, needsOps: true},
 	"tunnel.edit":      {minCap: CapManage, fn: cmdTunnelEdit, needsOps: true},
@@ -1501,6 +1502,17 @@ func cmdHello(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
 // ScepterHostInfo, when set by the binary, adds this host's load, cores, memory, disk and uptime to the hello
 // answer so the cockpit can show them.
 var ScepterHostInfo func() map[string]any
+
+// ScepterHostProcs, when set by the binary, answers host.procs: what runs on this server and what it uses (names only,
+// never arguments, which can hold secrets).
+var ScepterHostProcs func() map[string]any
+
+func cmdHostProcs(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
+	if ScepterHostProcs == nil {
+		return nil, CodeUnknownCmd
+	}
+	return ScepterHostProcs(), CodeOK
+}
 
 func cmdPing(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
 	return map[string]any{"pong": true}, CodeOK

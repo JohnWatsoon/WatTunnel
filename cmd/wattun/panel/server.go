@@ -74,6 +74,7 @@ type Server struct {
 	jobs   *jobs
 	certs  *certStore
 	tr     *traffic
+	hh     *hostHist
 	al     *alerts
 	hostMu sync.Mutex
 	host   Host
@@ -102,6 +103,7 @@ func New(cfg *Config, be Backend, dataDir string) *Server {
 		khWake: make(chan struct{}, 1), geoWake: make(chan struct{}, 1)}
 	s.wd = newWatchdog(filepath.Join(dataDir, "outages.jsonl"))
 	s.jobs, s.certs, s.tr, s.al = newJobs(""), &certStore{}, newTraffic(dataDir), newAlerts(dataDir)
+	s.hh = newHostHist(dataDir)
 	s.geoLoad()
 	if dataDir != "" {
 		s.g.loadSessions(filepath.Join(dataDir, "sessions"))
@@ -793,6 +795,13 @@ func (s *Server) windowLoss(name string, c Counters, now time.Time) float64 {
 
 func (s *Server) syncKharej() {
 	kh := s.be.Kharej()
+	now := time.Now()
+	s.hh.add("here", s.be.Host(), now)
+	for _, k := range kh {
+		if k.Online && k.Res != nil {
+			s.hh.add(k.Host, *k.Res, now)
+		}
+	}
 	prevB, _ := json.Marshal(s.kharejSnap())
 	nextB, _ := json.Marshal(kh)
 	s.khMu.Lock()

@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -179,37 +178,20 @@ func cpuUseSample(now time.Time, readFn func() (busy, total, memMB float64, proc
 	return cpu, wat, mem, pr
 }
 
-// hostRes fills the cheap /proc numbers: uptime, load, cores, memory and disk use.
+// hostRes fills the cheap /proc numbers.
 func hostRes(h *panel.Host) {
-	h.CPUs = runtime.NumCPU()
-	if b, err := os.ReadFile("/proc/uptime"); err == nil {
-		f, _ := strconv.ParseFloat(strings.Fields(string(b) + " 0")[0], 64)
-		h.Uptime = int64(f)
-	}
-	if b, err := os.ReadFile("/proc/loadavg"); err == nil {
-		h.Load1, _ = strconv.ParseFloat(strings.Fields(string(b) + " 0")[0], 64)
-	}
-	if b, err := os.ReadFile("/proc/meminfo"); err == nil {
-		var total, avail float64
-		for _, l := range strings.Split(string(b), "\n") {
-			f := strings.Fields(l)
-			if len(f) < 2 {
-				continue
-			}
-			v, _ := strconv.ParseFloat(f[1], 64)
-			switch f[0] {
-			case "MemTotal:":
-				total = v
-			case "MemAvailable:":
-				avail = v
-			}
-		}
-		if total > 0 {
-			h.MemPct = (total - avail) * 100 / total
-		}
-	}
-	h.DiskPct = diskUsedPct("/")
+	m := sysutil.ReadHostMetrics()
+	h.CPUs, h.Uptime, h.Load1, h.DiskPct = m.CPUs, m.Uptime, m.Load1, m.DiskPct
+	h.MemPct, h.MemMB, h.SwapPct, h.SwapMB, h.NetRx, h.NetTx = m.MemPct, m.MemMB, m.SwapPct, m.SwapMB, m.NetRx, m.NetTx
 }
+
+// hostProcs is the answer of host.procs and of the panel's own process list.
+func hostProcs() map[string]any {
+	l, n := sysutil.TopProcs(40)
+	return map[string]any{"procs": l, "total": n}
+}
+
+func (mgrBackend) Procs() map[string]any { return hostProcs() }
 
 // engineTunnel is the tunnel this engine process runs in standalone mode (a companion -e-SHAPE or -r half is
 // reported as its parent), sent in scepter.hello so Iran learns its twin's name on Kharej (4.0.11).
@@ -228,7 +210,9 @@ func buildScepterHostInfo(tun string) map[string]any {
 	// cpu_pct (4.6.7): real /proc/stat CPU utilization so the exit server gauge does not misread Linux loadavg as 100% CPU.
 	// daemon (4.7.0): whether this server is running single-daemon mode (wattund.service).
 	info := map[string]any{"load1": h.Load1, "cpus": h.CPUs, "mem_pct": h.MemPct, "disk_pct": h.DiskPct, "uptime_s": h.Uptime,
-		"ip": mgr.OwnPublicIP(), "tunnel": tun, "wat_mem_mb": watMem, "wat_procs": watProcs, "daemon": activeSupervisor() != nil}
+		"ip": mgr.OwnPublicIP(), "tunnel": tun, "wat_mem_mb": watMem, "wat_procs": watProcs, "daemon": activeSupervisor() != nil,
+		// 4.7.2: swap (-1 = none) and the default interface's byte counters (-1 = unknown), for the panel's history
+		"mem_mb": h.MemMB, "swap_pct": h.SwapPct, "swap_mb": h.SwapMB, "net_rx": h.NetRx, "net_tx": h.NetTx}
 	if cpu >= 0 {
 		info["cpu_pct"] = cpu
 		info["wat_cpu_pct"] = watCPU
@@ -240,6 +224,7 @@ func buildScepterHostInfo(tun string) map[string]any {
 // leaves them out and the card shows none)
 func init() {
 	engineTunnel.Store("")
+	wat.ScepterHostProcs = hostProcs
 	wat.ScepterHostInfo = func() map[string]any {
 		tun, _ := engineTunnel.Load().(string)
 		return buildScepterHostInfo(tun)
@@ -635,7 +620,14 @@ func askKharej(k *panel.Kharej, via string) error {
 				engMode = "per-unit"
 			}
 		}
+		opt := func(k string) float64 { // -1: an exit server before 4.7.2 does not send it
+			if v, ok := m[k].(float64); ok {
+				return v
+			}
+			return -1
+		}
 		k.Res = &panel.Host{
+			MemMB: f("mem_mb"), SwapPct: opt("swap_pct"), SwapMB: f("swap_mb"), NetRx: opt("net_rx"), NetTx: opt("net_tx"),
 			Load1: f("load1"), CPUs: int(f("cpus")), MemPct: f("mem_pct"), DiskPct: f("disk_pct"), Uptime: int64(f("uptime_s")),
 			CPUPct: cpuPct, WatCPUPct: f("wat_cpu_pct"), WatMemMB: f("wat_mem_mb"), WatProcs: int(f("wat_procs")),
 			EngineMode: engMode,

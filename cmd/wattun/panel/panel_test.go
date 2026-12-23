@@ -21,7 +21,8 @@ import (
 
 type fakeBE struct{}
 
-func (fakeBE) Host() Host { return Host{Name: "box", Version: "x", IP: "203.0.113.9"} }
+func (fakeBE) Host() Host            { return Host{Name: "box", Version: "x", IP: "203.0.113.9"} }
+func (fakeBE) Procs() map[string]any { return map[string]any{"procs": []any{}, "total": 0} }
 func (fakeBE) Paths(n string) (string, []Path) {
 	return "balanced", []Path{{Name: "tcp", Alive: true}, {Name: "udp", Alive: true, Muted: true}}
 }

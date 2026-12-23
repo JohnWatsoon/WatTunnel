@@ -2785,8 +2785,9 @@ outcomes-only for replay.
 
 | Command | Args | Capability | Notes |
 |---|---|---|---|
-| `scepter.hello` | — | tunnel | versions, caps, state_seq (the pairing hello); since 3.6.1 also `host`: load1, cpus, mem_pct, disk_pct, uptime_s, which the entry panel draws on the exit card (an older cockpit ignores the key); 4.0.1 adds `host.ip`, and 4.0.11 `host.tunnel`, the name of the exit tunnel this channel runs in (a companion `-e-SHAPE` or `-r` half reports its parent). The entry server uses it to find its tunnel's other side, which often has another name (the wizard names them `iran` and `kharej`); with an older exit server it falls back to the same name, then to the exit server's only tunnel |
+| `scepter.hello` | — | tunnel | versions, caps, state_seq (the pairing hello); since 3.6.1 also `host`: load1, cpus, mem_pct, disk_pct, uptime_s, which the entry panel draws on the exit card (an older cockpit ignores the key); 4.7.2 adds `mem_mb`, `swap_pct` (-1: no swap), `swap_mb` and the byte counters `net_rx` and `net_tx` of the default-route interface (-1: unknown); 4.0.1 adds `host.ip`, and 4.0.11 `host.tunnel`, the name of the exit tunnel this channel runs in (a companion `-e-SHAPE` or `-r` half reports its parent). The entry server uses it to find its tunnel's other side, which often has another name (the wizard names them `iran` and `kharej`); with an older exit server it falls back to the same name, then to the exit server's only tunnel |
 | `scepter.ping` | — | tunnel | keepalive |
+| `host.procs` | — | manage | since 4.7.2: the processes that use the most CPU and memory (pid, name, user, share of the whole server's CPU, memory, running time). Names only, never command lines. An older exit server answers that it does not know the command |
 | `state.get` | — | tunnel | the state document |
 | `tunnels.list` | — | tunnel | the tunnels array |
 | `tunnel.stats` | `{name}` | manage | live telemetry |
@@ -3762,6 +3763,7 @@ through to the binary.
 | `/etc/wattun/panel.conf` | Port, secret path, title, user, bcrypt password hash, TOTP secret, last used TOTP step, hashed recovery codes, certificate, allowlist, alert thresholds and schedules. Mode 0600. Deliberately not `.yml`: the managers list every `*.yml` as a tunnel. Keys: `port`, `path`, `title`, `user`, `pass`, `totp`, `totp-last`, `recovery`, `cert`, `cert-key`, `cert-kind` (`self`, `owner`, `ca`, `acme`), `acme-name`, `acme-auto` (`off` stops the automatic Let's Encrypt attempt, 4.5.1), `allow` (comma-separated IPs and ranges, empty = anyone), `alert-loss` (%, default 5), `alert-disk` (%, 90), `alert-ram` (%, 90), `speedtest-every` (hours, 0 = off), `backup-every` (hours, 0 = off), `backup-keep` (7). Edit by hand only with the panel stopped. |
 | `/etc/wattun/.panel.crt`, `.panel.key` | Self-signed ECDSA P-256 certificate, 10 years, SAN = the server's IPs. The other tiers write `.panel-owner.*`, `.panel-ca.*` (leaf) and `.panel-acme.*`; the private CA itself is `.panel-ca.crt` / `.panel-ca.key`. |
 | `/var/lib/wattun/panel/outages.jsonl` | Closed watchdog outages, pruned on disk and in memory to 90 days / 5000 entries / 1 MB (startup, growth, daily; 4.6.0). |
+| `/var/lib/wattun/panel/hosts.json` | CPU, memory, swap, disk and network of this server and every exit server: minute means for 24 hours, half-hour means for 30 days (4.7.2). Written every 5 minutes. |
 | `/var/lib/wattun/panel/sessions` | Signed-in browsers: sha256 of the cookie (never the cookie), user, IP, browser, created and last seen. A panel restart (an update) keeps everyone signed in. |
 | `/var/lib/wattun/panel/jobs/ID.json`, `.log`, `.rc` | Long actions (new tunnel, delete, update, backup, restore, speed test, ACME). Pruned at runtime and daily to 60 finished jobs, skipping active runs (4.6.0). |
 | `/var/lib/wattun/panel/audit.jsonl` | Every change made in the panel: time, user, IP, action, target, result. Rotated at 2 MB (+ `.1` = 4 MB max, 4.6.0). |
@@ -3826,8 +3828,8 @@ up at once; a pair that does not load leaves the old one in place):
 ### What the pages show
 
 The sidebar has two groups: Overview, Tunnels, Servers and Traffic for the network, and Jobs, Activity and Settings
-for this server. Under them sit Quick actions (speed test, auto tune, carrier test, diagnose, add a port or restart,
-for a tunnel you pick), the running job with its progress, the two most urgent alerts, a card when a newer release is
+for this server. Under them sit Quick actions (pick this server, an exit server or a tunnel, and get the eight
+actions that fit it), the running job with its progress, the two most urgent alerts, a card when a newer release is
 out, and the connection state. On a phone the sidebar becomes a bar of five items at the bottom.
 
 - **Overview**: speed now with a 5 minute, 1 hour and 24 hour view, the uptime of every tunnel for the last 24 hours,
@@ -3855,8 +3857,11 @@ out, and the connection state. On a phone the sidebar becomes a bar of five item
   here. Also start at boot (a switch, no restart) and the anti-censorship preset: applied here when this end dials
   (the console's `preset NAME P`, with "Test what passes the filter" = `test-anticensor`), or on the exit server through
   `preset.apply` for a reverse tunnel, whose exit server dials.
-- **Servers**: this server and every paired exit server with CPU, memory and disk, version against the latest
-  release, what the pairing allows, and the tunnels on it as the exit server reports them over the scepter channel
+- **Servers**: this server across the full width and a card for every paired exit server. Each shows CPU, memory, swap,
+  disk and network; a click on one opens its history (1 hour, 24 hours, 7 or 30 days, `GET hosts?h=1|24|168|720`).
+  "Processes" lists what uses the server, renewed every 4 seconds while it is open (`GET procs`,
+  `GET kharej/HOST/procs`). Swap, network and processes of an exit server need 4.7.2 on that server. The cards also
+  show the version against the latest release, what the pairing allows, and the tunnels on it as the exit server reports them over the scepter channel
   (polled every 15 s; a host that does not answer within 65 s shows as unreachable). Update, back up, restore (with
   a preview), roll back, one process for all tunnels, fast network mode, Iranian users only and the nightly carrier
   check are here. On an exit server the page shows the pairing token and its state instead.
@@ -4010,9 +4015,9 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   least, 4.0.11); a stalled carrier used to hold the test for over a minute.
 - **Where a tunnel's tools are.** Auto tune, Test carriers, Speed test and Why slow (Diagnose) are the four tiles at
   the top of the tunnel's page, and the first three are also on its card in Tunnels and in the row menu on Overview.
-  Limits, quota reset, moving and closing a port are in each port's row. Everything else (add a leg, test the legs
-  again, tune the Cloudflare path, edit all ports, token, rename, reset traffic, forget pairing, delete) is under
-  "More tools" further down the page. A tunnel reads "Checking" until its first live numbers arrive.
+  Limits, quota reset, moving and closing a port are in each port's row. Everything else is under "More tools" further
+  down the page, in three groups: Connection (add a leg, test the legs again, tune the Cloudflare path, forget pairing),
+  Ports (add, edit all, move, limit) and This tunnel (token, rename, reset traffic, delete). A tunnel reads "Checking" until its first live numbers arrive.
 - **Rename** (4.0.11, `wattun rename OLD NEW`): stops the tunnel and its helper units, moves every file named
   after them (config, key, token, auto plan, counters), fixes the paths inside the configs and starts them under
   the new name. The other server keeps its own name.

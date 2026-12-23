@@ -5,6 +5,7 @@ package panel
 // shows and never parses a config file of its own. Tests use a fake.
 type Backend interface {
 	Host() Host
+	Procs() map[string]any // {procs: the busiest processes of this server, total}
 	Tunnels() []Tunnel
 	Stats(name string) (Counters, bool) // false: no metrics server or not answering
 	History(name string) []byte         // the unit's /stats/history JSON (5 min of 5 s samples), nil if none
@@ -77,14 +78,21 @@ type Speed struct {
 }
 
 type Host struct {
-	Name     string  `json:"name"`
-	IP       string  `json:"ip"`
-	Version  string  `json:"version"`
-	Uptime   int64   `json:"uptime_s"`
-	Load1    float64 `json:"load1"`
-	CPUs     int     `json:"cpus"`
-	MemPct   float64 `json:"mem_pct"`
-	DiskPct  float64 `json:"disk_pct"`
+	Name    string  `json:"name"`
+	IP      string  `json:"ip"`
+	Version string  `json:"version"`
+	Uptime  int64   `json:"uptime_s"`
+	Load1   float64 `json:"load1"`
+	CPUs    int     `json:"cpus"`
+	MemPct  float64 `json:"mem_pct"`
+	DiskPct float64 `json:"disk_pct"`
+	// 4.7.2: MemMB and SwapMB are totals; SwapPct -1 = no swap, or an exit server that does not send it. NetRx and
+	// NetTx are byte counters of the default interface (-1 = unknown).
+	MemMB    float64 `json:"mem_mb"`
+	SwapPct  float64 `json:"swap_pct"`
+	SwapMB   float64 `json:"swap_mb"`
+	NetRx    float64 `json:"net_rx"`
+	NetTx    float64 `json:"net_tx"`
 	ClockNTP bool    `json:"clock_synced"`
 	// CPU use since the previous reading (the panel reads every 10 s; 0 on the first): the whole machine, and
 	// every wattun process on it (tunnels, panel, heal) with their memory (4.0.1). -1 = unknown (not Linux).

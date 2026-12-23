@@ -1,15 +1,14 @@
 // The shell: sign-in, router, sidebar, phone bar, theme.
-import {RM,$,$$,h,ico,ib,btn,tip,tb,spin,menu,modal,closeAll,dlg,leave,renew,place as put,live,tickLive,tipOff,toast,store,NS} from './ui.js';
-import {S,api,get,act,hooks,tunnels,statusOf,isUp,loadOverview,openLive,stopStore,pollJobs,running,reconnecting,behind,latest,loadAllPorts,loadTraffic,loadTests,loadUptime,loadRange,loadHosts} from './store.js';
+import {RM,$,$$,h,ico,ib,btn,tip,tb,spin,menu,modal,closeAll,dlg,leave,renew,place as put,live,tickLive,tipOff,store,NS} from './ui.js';
+import {S,api,get,hooks,tunnels,statusOf,isUp,loadOverview,openLive,stopStore,pollJobs,running,reconnecting,behind,latest,loadAllPorts,loadTraffic,loadTests,loadUptime,loadRange,loadHosts,cityOf,hereName} from './store.js';
 import {startGlobe,stopGlobe} from './map.js';
-import {openJob,jobsPage,pct,runSpeed,runTune,askTest} from './jobs.js';
+import {openJob,jobsPage,pct} from './jobs.js';
 import {overviewPage} from './overview.js';
-import {tunnelsPage,edits,bulk} from './tunnels.js';
-import {serversPage,updateAll} from './servers.js';
+import {tunnelsPage,edits,quickTunnel} from './tunnels.js';
+import {serversPage,updateAll,quickHere,quickExit} from './servers.js';
 import {trafficPage} from './traffic.js';
 import {activityPage,needs} from './activity.js';
 import {settingsPage} from './settings.js';
-import {newTunnel,addServer} from './wizard.js';
 /* ================= router: #page/part/part ================= */
 const activityKey=()=>JSON.stringify([(S.ov.alerts||[]).map(a=>a.key),(S.ov.watchdog||[]).map(w=>[w.outages,w.ongoing_since]),S.ov.twofa]);
 /* page: [build, key, loads]. A page made of parts has no key: it is built again with every overview, and only the parts
@@ -54,8 +53,12 @@ function bot(){const b=$('#bot'),N=[['overview','grid','Overview'],['tunnels','r
   const cur=['overview','tunnels','servers'].includes(page)?page:'more';b.querySelectorAll('button').forEach(x=>{const on=x.dataset.k===cur;on?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current');if(on&&x.offsetWidth){b.firstChild.style.transform='translateX('+x.offsetLeft+'px)';b.firstChild.style.width=x.offsetWidth+'px'}});const bad=tunnels().some(t=>statusOf(t)[0]==='down');b.querySelector('[data-k=tunnels]').classList.toggle('al',bad);b.querySelector('[data-k=more]').classList.toggle('al',needs().some(x=>x[0]==='bad'))}
 function more(){const nd=needs().length,r=running().length;const d=dlg('sheet',h('h2',null,'More'),h('div.mlist',null,[['traffic','bars','Traffic'],['jobs','list','Jobs',r?r+' running':''],['activity','pulse','Activity',nd||''],['settings','gear','Settings']].map(([k,i,l,c],w)=>h('button',{type:'button',css:{'--w':w},onclick:()=>{d.close();go(k)}},ico(i),h('span',null,l),h('span.cnt.n',null,c)))),h('div.wb.mt',null,behind().length>0&&btn('Update','pri',()=>{d.close();updateAll()},'down'),btn('Theme','',e=>flip(e),'sun'),btn('Sign out','',()=>{d.close();logout()},'out')))}
 /* ================= quick actions ================= */
-function quick(){const T=tunnels(),ir=T.filter(t=>t.role==='Iran'),kh=S.ov.host.role==='kharej',t=ir.find(x=>x.name===(parts[0]||S.quickT))||ir.find(isUp)||ir[0],n=t&&t.name,B=behind(),up=t&&isUp(t);const pick=ir.length>1?h('div.qsel',null,h('span.mut',null,'For'),ir.slice(0,8).map(x=>h('button.qt',{type:'button','aria-pressed':x.name===n,onclick:()=>{S.quickT=x.name;parts=[];d.close();quick()}},h('i.d',{css:{color:isUp(x)?'var(--green)':'var(--red)'}}),x.name))):null;
-  const d=dlg('q',h('div.qw',null,pick,h('div.tiles',null,[!kh&&['plus','New tunnel','to an exit server',()=>newTunnel()],up&&['gauge','Speed test',n+', a few seconds',()=>runSpeed(n)],up&&['gear','Auto tune',n+', 5 to 10 minutes',()=>runTune(n)],up&&['swap','Test carriers',n+', 1 to 3 minutes',()=>askTest(n)],T.length>0&&['restart','Restart all',T.length+(T.length===1?' tunnel':' tunnels'),()=>bulk('restart')],['box','Back up','this server',()=>act('backups')],['down',B.length>1?'Update all':'Update',B.length?latest()+' is out':'everything is current',()=>B.length?updateAll():act('update-check').then(r=>r&&toast('Version '+r.latest+' is the newest'))],kh?['server','Pairing token','for the entry server',()=>go('servers')]:['server','Add a server','with a pairing token',addServer],T.length>0&&['list','Jobs',running().length?running().length+' running':'earlier results',()=>go('jobs')]].filter(Boolean).slice(0,8).map(([i,a,b,f],k)=>h('button.tile',{type:'button',css:{'--w':k},onclick:()=>{d.close();f()}},ico(i),h('span',null,a,h('span',null,b)))))))}
+/* one row of chips says for what, and the eight tiles are what that kind of thing can do. They change in place. */
+function quick(){const X=S.ov.kharej,T=tunnels(),L=[['here',hereName(),'violet',quickHere],...X.map(k=>['x:'+k.host,cityOf(k.host)||k.host,k.online?'green':'red',()=>quickExit(S.ov.kharej.find(x=>x.host===k.host)||k)]),...T.slice(0,12).map(t=>['t:'+t.name,t.name,isUp(t)?'green':t.active?'red':'dim',()=>quickTunnel(tunnels().find(x=>x.name===t.name)||t)])];let cur=L.findIndex(x=>x[0]===(page==='tunnels'&&parts[0]?'t:'+parts[0]:'here'));if(cur<0)cur=0;
+  const mk=h('i.qmk'),box=h('div.tiles'),chip=(x,i)=>h('button.qt',{type:'button','aria-pressed':i===cur,onclick:()=>{if(i===cur)return;const dir=i>cur?1:-1;cur=i;sel.querySelectorAll('.qt').forEach((b,k)=>b.setAttribute('aria-pressed',k===i));mark2();fill(dir)}},h('i.d',{css:{color:'var(--'+x[2]+')'}}),x[1]),row=(l,from,to)=>to>from&&h('div.qln',null,h('span.mut',null,l),L.slice(from,to).map((x,i)=>chip(x,from+i))),n=1+X.length;
+  const sel=h('div.qsel',{role:'group','aria-label':'For what'},mk,row('Servers',0,n),row('Tunnels',n,L.length)),mark2=()=>{const b=sel.querySelectorAll('.qt')[cur];mk.style.width=b.offsetWidth+'px';mk.style.height=b.offsetHeight+'px';mk.style.transform='translate('+b.offsetLeft+'px,'+b.offsetTop+'px)'};
+  const fill=dir=>{box.replaceChildren(...L[cur][3]().map(([i,a,b,f,off],k)=>h('button.tile'+(dir?dir>0?'.in-r':'.in-l':''),{type:'button',disabled:!!off,css:{'--w':k%4+(k>3?1:0)},onclick:()=>{d.close();f()}},ico(i),h('span',null,a,h('span',null,b)))))};
+  const d=dlg('q',h('div.qw',null,sel,box));fill(0);mk.style.transition='none';mark2();requestAnimationFrame(()=>{mark2();void mk.offsetWidth;mk.style.transition=''})}
 addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&S.me&&!modal()){e.preventDefault();quick()}});
 /* ================= theme ================= */
 export const themeNow=()=>store.get('wt-theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');
