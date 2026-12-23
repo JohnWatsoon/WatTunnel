@@ -53,16 +53,16 @@ export const latest=()=>S.ov&&[S.ov.latest,S.ov.host.version,...S.ov.kharej.map(
 export const behind=()=>{const o=S.ov,L=o&&o.latest;return L?[o.host.version&&newer(L,o.host.version)&&'this server',...o.kharej.filter(k=>k.online&&k.version&&newer(L,k.version)).map(k=>cityOf(k.host)||k.host)].filter(Boolean):[]};
 /* ---- live: one sample a second, five minutes kept per tunnel ---- */
 const KEEP=320;
-export async function seed(n){if(S.hist[n]&&S.hist[n].seeded)return;const a=S.hist[n]=S.hist[n]||[];a.seeded=true;const d=await get('tunnels/'+enc(n)+'/history'),t=tun(n);if(!Array.isArray(d)||d.length<2)return;
-  const now=S.t||Date.now()/1000,out=[],real=d.every(x=>x.bytes_in!==undefined);
-  for(let i=1;i<d.length;i++){const dt=real?Math.max(1,d[i].t-d[i-1].t):5;let dn=real?(d[i].bytes_in-d[i-1].bytes_in)/dt:(d[i].rate_bps||0),up=real?(d[i].bytes_out-d[i-1].bytes_out)/dt:0;if(dn<0||up<0)dn=up=0;if(t&&t.role==='Kharej'&&real)[dn,up]=[up,dn];
-    out.push({t:d[i].t||now-(d.length-1-i)*5,d:dn,u:up,r:d[i].srtt_ms||0,l:0})}
+export async function seed(n){if(S.hist[n]&&S.hist[n].seeded)return;const a=S.hist[n]=S.hist[n]||[];a.seeded=true;const d=await get('tunnels/'+enc(n)+'/history'),t=tun(n);if(!Array.isArray(d)||d.length<2||d.some(x=>x.bytes_in===undefined))return; // an engine before 4.0.1 kept no byte totals
+  const out=[];
+  for(let i=1;i<d.length;i++){const dt=Math.max(1,d[i].t-d[i-1].t);let dn=(d[i].bytes_in-d[i-1].bytes_in)/dt,up=(d[i].bytes_out-d[i-1].bytes_out)/dt;if(dn<0||up<0)dn=up=0;if(t&&t.role==='Kharej')[dn,up]=[up,dn];
+    out.push({t:d[i].t,d:dn,u:up,r:d[i].srtt_ms||0,l:0})}
   const first=a.length?a[0].t:Infinity;a.unshift(...out.filter(x=>x.t<first))}
 function sample(d){S.t=d.t;S.live={};d.tunnels.forEach(t=>{S.live[t.name]=t;const a=S.hist[t.name]=S.hist[t.name]||[];a.push({t:d.t,d:t.down,u:t.up,r:t.rtt,l:t.loss,c:t.conns});while(a.length>KEEP||a.length&&a[0].t<d.t-KEEP)a.shift()});
   for(const n in S.hist)if(!S.live[n])delete S.hist[n]}
 /* series(names, key, n, step): n buckets of step seconds ending now; the gaps between samples are filled in */
 export function series(names,key,n,step){const out=new Array(n).fill(0),now=Math.floor((S.t||0)/step);
-  names.forEach(m=>{const s=new Array(n).fill(0),c=new Array(n).fill(0);(S.hist[m]||[]).forEach(x=>{const i=n-1-(now-Math.floor(x.t/step));if(i>=0&&i<n){s[i]+=x[key]||0;c[i]++}});let p=-1;for(let i=0;i<n;i++){if(!c[i])continue;s[i]/=c[i];/* the server's own samples are 5 s apart: draw a line between them */if(p<0?i<4:i-p<5)for(let k=p+1;k<i;k++)s[k]=p<0?s[i]:s[p]+(s[i]-s[p])*(k-p)/(i-p);else if(p>=0)s.fill(s[p],p+1,i);p=i}if(p>=0)s.fill(s[p],p+1);s.forEach((x,i)=>out[i]+=x)});return out}
+  names.forEach(m=>{const s=new Array(n).fill(0),c=new Array(n).fill(0);(S.hist[m]||[]).forEach(x=>{const i=n-1-(now-Math.floor(x.t/step));if(i>=0&&i<n){s[i]+=x[key]||0;c[i]++}});let p=-1;for(let i=0;i<n;i++){if(!c[i])continue;s[i]/=c[i];/* the server's own samples are 5 s apart: draw a line between them */if(p<0?i*step<=20:(i-p)*step<=12)for(let k=p+1;k<i;k++)s[k]=p<0?s[i]:s[p]+(s[i]-s[p])*(k-p)/(i-p);else if(p>=0)s.fill(s[p],p+1,i);p=i}if(p>=0)s.fill(s[p],p+1);s.forEach((x,i)=>out[i]+=x)});return out}
 export const liveSum=k=>sum(tunnels(),t=>(S.live[t.name]||{})[k]||0);
 export function openLive(){if(S.es)S.es.close();const es=S.es=new EventSource('api/live');const st=v=>{if(S.on!==v){S.on=v;hooks.live(true)}};
   es.onopen=()=>st(true);es.onerror=()=>{st(false);api('me').catch(()=>{})};
