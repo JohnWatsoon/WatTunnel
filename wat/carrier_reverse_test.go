@@ -348,3 +348,43 @@ func TestReversePeerAuthenticatedPinsSource(t *testing.T) {
 		t.Fatalf("trusted set has %d addresses, want 1", got)
 	}
 }
+
+// One process runs many tunnels (daemon mode), and a session resends everything old when its carrier's death count moves.
+// The reverse listener and the server sessions read a count of the whole process until 5.0.0, so a connection that died in
+// one tunnel made the others resend packets that were still on their way.
+func TestConnDeathsStayInTheirPool(t *testing.T) {
+	quiet, noisy := newPoolRig(t, 0, false), newPoolRig(t, 0, false)
+	rev := revListen(t, "tcp", "127.0.0.1:0", quiet.key)
+	quiet.client(t, quiet.key)
+	noisy.client(t, noisy.key)
+	conns := func(want int, ps *TCPPoolServer) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); ps.Conns() < want; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%d connections, want %d", ps.Conns(), want)
+			}
+		}
+	}
+	conns(8, quiet.ps)
+	conns(8, noisy.ps)
+	noisy.ps.kill(4)
+	conns(8, noisy.ps) // the client dialed them again, so both ends have seen the deaths
+	for name, c := range map[string]struct {
+		io   PacketIO
+		died bool
+	}{
+		"reverse listener":        {rev.io, false},
+		"bonded reverse listener": {&BondIO{kids: []PacketIO{rev.io}}, false},
+		"quiet server's session":  {&subIO{srv: &Server{raw: quiet.ps}}, false},
+		"noisy server's session":  {&subIO{srv: &Server{raw: noisy.ps}}, true},
+	} {
+		dr, ok := c.io.(DeathReporter)
+		if !ok {
+			t.Errorf("%s: no death count of its own", name)
+			continue
+		}
+		if n := dr.ConnDeaths(); (n >= 4) != c.died || (n > 0) != c.died {
+			t.Errorf("%s: %d deaths, connections of it died: %v", name, n, c.died)
+		}
+	}
+}

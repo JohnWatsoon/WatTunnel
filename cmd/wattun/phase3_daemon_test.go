@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -322,5 +324,79 @@ func TestAutoConnsSharedBySessions(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Errorf("client: %v", err)
+	}
+}
+
+// The pool numbers in /stats belong to one tunnel. Until 5.0.0 they counted the whole process, so in daemon mode every
+// tunnel showed the connections and the deaths of all of them.
+func TestPoolStatsPerTunnel(t *testing.T) {
+	type tun struct {
+		metrics string
+		mu      sync.Mutex
+		conns   []net.Conn
+	}
+	start := func(sessions, conns int) *tun {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		u := &tun{metrics: fmt.Sprintf("127.0.0.1:%d", freeTCPPort(t))}
+		go func() { // a peer that takes connections and never answers
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				u.mu.Lock()
+				u.conns = append(u.conns, c)
+				u.mu.Unlock()
+			}
+		}()
+		f := filepath.Join(t.TempDir(), "c.yml")
+		cfg := fmt.Sprintf("mode: client\nkey: pool-test-key\ncarrier: tcp\npeer: %s\nmetrics: %s\npairing: false\nsessions: %d\nconns: %d\nports:\n  - %d:20001\n",
+			ln.Addr(), u.metrics, sessions, conns, freeTCPPort(t))
+		if err := os.WriteFile(f, []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- runTunnel(ctx, []string{"-config", f}, tunnelRunOpts{daemonMode: true, logf: func(string, ...any) {}})
+		}()
+		t.Cleanup(func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("client: %v", err)
+			}
+		})
+		return u
+	}
+	type poolStats struct {
+		Conns  []wat.PoolConnInfo `json:"pool_conns"`
+		Deaths int                `json:"pool_conn_deaths"`
+	}
+	stats := func(u *tun) (st poolStats) {
+		r, err := http.Get("http://" + u.metrics + "/stats")
+		if err != nil {
+			return
+		}
+		defer r.Body.Close()
+		_ = json.NewDecoder(r.Body).Decode(&st)
+		return
+	}
+	a, b := start(2, 2), start(1, 3) // a's second session has a pool of its own, which counts too
+	waitDaemon(t, 10*time.Second, "both pools", func() bool { return len(stats(a).Conns) >= 4 && len(stats(b).Conns) >= 3 })
+	b.mu.Lock()
+	for _, c := range b.conns {
+		c.Close()
+	}
+	b.mu.Unlock()
+	waitDaemon(t, 10*time.Second, "b's deaths and new connections", func() bool { st := stats(b); return st.Deaths >= 3 && len(st.Conns) >= 3 })
+	if st := stats(a); len(st.Conns) != 4 || st.Deaths != 0 {
+		t.Errorf("a: %d connections and %d deaths, want 4 and 0", len(st.Conns), st.Deaths)
+	}
+	if st := stats(b); len(st.Conns) != 3 || st.Deaths != 3 {
+		t.Errorf("b: %d connections and %d deaths, want 3 and 3", len(st.Conns), st.Deaths)
 	}
 }

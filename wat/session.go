@@ -2102,14 +2102,9 @@ func (s *Session) timers(now time.Time) {
 	}
 	s.cc.inflight = s.inflight // PROBE_RTT drains until this reaches its floor
 	s.cc.tick(now)
-	if s.backlog != nil && (s.cc.reliable || s.cc.anyRel) { // a pool connection died: what it held is gone, resend old packets now
-		var d uint64
-		if s.deathIO != nil {
-			d = s.deathIO.ConnDeaths() // only this carrier's churn wakes the repair
-		} else {
-			d = poolConnDeaths.Load()
-		}
-		if d != s.deaths {
+	if s.deathIO != nil && s.backlog != nil && (s.cc.reliable || s.cc.anyRel) {
+		// a pool connection of this carrier died: what it held is gone, resend old packets now
+		if d := s.deathIO.ConnDeaths(); d != s.deaths {
 			s.deaths = d
 			s.repairAfterDeath(now)
 		}

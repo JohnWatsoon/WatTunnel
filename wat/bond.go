@@ -516,8 +516,6 @@ func (b *BondIO) ConnDeaths() uint64 {
 	for _, k := range b.kids {
 		if dr, ok := k.(DeathReporter); ok {
 			sum += dr.ConnDeaths()
-		} else if _, ok := k.(*ReverseListenIO); ok {
-			sum += poolConnDeaths.Load()
 		}
 	}
 	return sum
@@ -1046,8 +1044,6 @@ func (m *multiSubIO) ConnDeaths() uint64 {
 	for _, r := range m.mr.raws {
 		if dr, ok := r.(DeathReporter); ok {
 			sum += dr.ConnDeaths()
-		} else if _, ok := r.(*TCPPoolServer); ok {
-			sum += poolConnDeaths.Load()
 		}
 	}
 	return sum

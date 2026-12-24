@@ -2441,6 +2441,7 @@ sends `curl -X POST`).
 | `dgram_dropped_queue`, `dgram_dropped_size`, `dgram_dropped_rx` | UDP drops: queue full, too big, bad on receive. |
 | `dgram_flows` | Active UDP flows. |
 | `dgram_rejected` | UDP flows refused (port not allowed). |
+| `pool_*` | Since 5.0.0 these four count this tunnel's own connections. Before, in single-daemon mode, every tunnel showed the sum of all of them, and a pool connection that died in one tunnel made the others resend packets that were still on their way. |
 | `dgram_flow_cap_drops` | Datagrams dropped at the flow cap. |
 | `tcp_cc` | Since 2.4.18. The congestion control the kernel set on pool sockets. |
 | `pool_drops` | Since 2.4.18. Packets dropped because a pool connection's queue was full (should stay 0; the session waits instead). |
@@ -2448,7 +2449,7 @@ sends `curl -X POST`).
 | `pool_conns` | Since 2.4.18. One entry per open pool connection, oldest first: `age_s`, `tx` and `rx` (datagrams), `queue`, `stalled_ms` (how long its current socket write has been blocked). Uneven `tx` deltas show a skewed spread. |
 | `conn_limit_drops` | Client: connections refused by the public TCP listeners' cap (`-max-conns` in total, default 4096; 1024 per source IP). |
 | `conns_active` | Client: TCP connections the public listeners currently hold (the cap counts these). Not the per-port `conns_active` in `ports`. |
-| `pool_slow_closed` | Since 2.4.7, pool carriers. Pool connections this process closed for delivering far below their share (see [Stalled pool connections](#stalled-pool-connections-245)). |
+| `pool_slow_closed` | Since 2.4.7, pool carriers. Pool connections this end closed for delivering far below their share (see [Stalled pool connections](#stalled-pool-connections-245)). |
 | `cc` | Since 2.4.10. Pacer diagnostics, see below. |
 
 **The `cc` object (2.4.10).** What held the sender back and why it slowed. Counters run since the start (summed over

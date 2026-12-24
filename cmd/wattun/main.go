@@ -811,6 +811,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		return def
 	}
 	var tlsPools []*wat.TCPPoolClient // dialing pool clients, for the tls_fp / ech stats
+	var pools []*wat.PoolMeter        // every pool of this tunnel, for its connection counts in /stats
 	// build opens one carrier; the single-carrier case is exactly the old code path.
 	build := func(leg string) (pio wat.PacketIO, raw wat.RawIO, buildErr error) {
 		peer, listen := pick(peerBy, *peer, leg), pick(listenBy, *udpListen, leg)
@@ -1108,8 +1109,12 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				return nil, nil, fmt.Errorf("%s carrier: %v", carrier, err)
 			}
 		}
+		if ps != nil {
+			pools = append(pools, &ps.PoolMeter)
+		}
 		if pc != nil {
 			tlsPools = append(tlsPools, pc)
+			pools = append(pools, &pc.PoolMeter)
 			if rotateD > 0 || rotateB > 0 { // churn (2.8.0/2.8.1, 3.0.2): any dialer pool (normal client or reverse server)
 				pc.SetRotate(rotateD, rotateB)
 			}
@@ -1278,7 +1283,11 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			var err error
 			switch c := pio.(type) {
 			case *wat.TCPPoolClient: // same TLS engine and edge health, own connections; the next slots continue the edge rotation
-				p, err = c.Clone(k * max(*conns, 1))
+				var pc *wat.TCPPoolClient
+				if pc, err = c.Clone(k * max(*conns, 1)); err == nil {
+					pools = append(pools, &pc.PoolMeter)
+					p = pc
+				}
 			case *wat.UDPClient:
 				var uc *wat.UDPClient
 				udpPeer := pick(peerBy, *peer, "udp")
@@ -1559,26 +1568,15 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			mux.HandleFunc("/stats", guard(func(w http.ResponseWriter, r *http.Request) {
 				st := stats()
 				inTot, outTot := reg.sessionTotals(st.BytesIn, st.BytesOut)
-				hasPool := false
-				for _, cn := range names {
-					base, _ := revLeg(cn)
-					if poolCarriers[base] || kernTunCarrier[base] {
-						hasPool = true
-						break
-					}
-				}
 				var (
-					poolSlow, poolDrops int64
-					poolDeaths          uint64
-					tcpCC               string
-					poolConns           any
+					pool      wat.PoolStat
+					tcpCC     string
+					poolConns any
 				)
-				if hasPool {
-					poolSlow = wat.PoolSlowKills()
-					poolDeaths = wat.PoolConnDeaths()
-					poolDrops = wat.PoolDrops()
+				if len(pools) > 0 {
+					pool = wat.PoolStats(pools...)
 					tcpCC = wat.PoolTCPCCInUse()
-					poolConns = wat.PoolConnStats()
+					poolConns = pool.Conns
 				}
 				out := map[string]any{
 					"bytes_in_total": inTot, "bytes_out_total": outTot,
@@ -1595,7 +1593,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 					}(),
 					"dgram_sent": st.DgramSent, "dgram_recv": st.DgramRecv, "dgram_dropped_queue": st.DgramDropQueue,
 					"dgram_dropped_size": st.DgramDropSize, "dgram_dropped_rx": st.DgramDropRx, "dgram_fragmented": st.DgramFragmented, "dgram_reassembled": st.DgramReassembled, "dgram_flows": udpFlowsActive.Load(),
-					"dgram_rejected": udpRejected.Load(), "dgram_flow_cap_drops": udpFlowCapDrop.Load(), "pool_slow_closed": poolSlow, "pool_conn_deaths": poolDeaths, "pool_drops": poolDrops, "tcp_cc": tcpCC, "pool_conns": poolConns,
+					"dgram_rejected": udpRejected.Load(), "dgram_flow_cap_drops": udpFlowCapDrop.Load(), "pool_slow_closed": pool.Slow, "pool_conn_deaths": pool.Deaths, "pool_drops": pool.Drops, "tcp_cc": tcpCC, "pool_conns": poolConns,
 					"conn_limit_drops": lim.drops.Load(), "conns_active": lim.active.Load(),
 					"filter_profile": wat.FilterProfileNow(), // fake-mode auto's startup verdict (2.9.0)
 					"raw_send_fails": wat.RawSendFails(),     // fake-SNI fires that never left the host (2.10.9)

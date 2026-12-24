@@ -44,8 +44,6 @@ const (
 
 // poolProfile: TCP carries every datagram, in order per connection, so the session relaxes its loss detection and
 // delay judgement (see Profile.Reliable).
-var poolDrops atomic.Int64
-
 const poolMaxMTU = 16 << 10
 
 // MTU 4096 and an 8 MB/s start are measured defaults (2026-10-09, bench link 40 ms / 0.2 % / 100 Mbit): 640 B datagrams
@@ -137,6 +135,7 @@ type poolRx struct {
 
 // poolConn is one framed connection with its own bounded send queue.
 type poolConn struct {
+	m       *PoolMeter // the pool it belongs to, nil in tests
 	c       net.Conn
 	tc      *net.TCPConn // cached rawTCP(c) for TCP_INFO blackhole probing (nil on server h2 streams / mock conns)
 	q       chan []byte
@@ -292,9 +291,7 @@ func newPoolConn(c net.Conn) *poolConn {
 
 func newPoolConnCC(c net.Conn, ccOverride string) *poolConn {
 	tunePoolSocketCC(c, ccOverride)
-	pc := &poolConn{c: c, tc: rawTCP(c), q: make(chan []byte, poolQueue), done: make(chan struct{}), born: time.Now()}
-	poolLive.Store(pc, struct{}{})
-	return pc
+	return &poolConn{c: c, tc: rawTCP(c), q: make(chan []byte, poolQueue), done: make(chan struct{}), born: time.Now()}
 }
 
 // sweepBlackholes inspects TCP_INFO on each live pool connection: marks sockets with >= poolRTOSuspect consecutive
@@ -343,8 +340,28 @@ func sweepBlackholes(conns []*poolConn) {
 	}
 }
 
-// poolLive holds every open pool connection of the process, for PoolConnStats.
-var poolLive sync.Map
+// PoolMeter is one pool's own record of its connections, embedded in TCPPoolClient and TCPPoolServer. One process runs
+// many tunnels (the daemon), and until 5.0.0 these counts were shared by all of them: every tunnel showed the sum, and a
+// connection that died in one made the sessions of the others resend what they had in flight.
+type PoolMeter struct {
+	live   sync.Map      // *poolConn: the open ones
+	deaths atomic.Uint64 // connections that went down
+	slow   atomic.Int64  // of those, closed here for delivering far below their share
+	drops  atomic.Int64  // packets dropped because a connection's queue was full
+}
+
+// newConn is newPoolConn for a connection of this pool.
+func (m *PoolMeter) newConn(c net.Conn) *poolConn {
+	pc := newPoolConn(c)
+	pc.m = m
+	m.live.Store(pc, struct{}{})
+	return pc
+}
+
+// ConnDeaths counts this pool's connections that went down (DeathReporter). Whatever was queued on one or still in its
+// socket is gone, so a session over the pool polls this and resends its old unacked packets at once (Session.timers)
+// instead of waiting out the loss timer.
+func (m *PoolMeter) ConnDeaths() uint64 { return m.deaths.Load() }
 
 // PoolConnInfo is one pool connection as /stats shows it: datagrams sent and received since it opened, its send
 // queue, and how long its current socket write has been blocked.
@@ -356,18 +373,30 @@ type PoolConnInfo struct {
 	StalledMs int64   `json:"stalled_ms"`
 }
 
-// PoolConnStats lists the open pool connections, oldest first.
-func PoolConnStats() []PoolConnInfo {
+// PoolStat is what /stats shows of a tunnel's pools together.
+type PoolStat struct {
+	Conns       []PoolConnInfo // the open connections, oldest first
+	Deaths      uint64
+	Slow, Drops int64
+}
+
+// PoolStats adds up the pools of one tunnel (its sessions and bond legs have one each).
+func PoolStats(pools ...*PoolMeter) (st PoolStat) {
 	var pcs []*poolConn
-	poolLive.Range(func(k, _ any) bool { pcs = append(pcs, k.(*poolConn)); return true })
+	for _, m := range pools {
+		m.live.Range(func(k, _ any) bool { pcs = append(pcs, k.(*poolConn)); return true })
+		st.Deaths += m.deaths.Load()
+		st.Slow += m.slow.Load()
+		st.Drops += m.drops.Load()
+	}
 	slices.SortFunc(pcs, func(a, b *poolConn) int { return a.born.Compare(b.born) })
 	now := time.Now()
-	out := make([]PoolConnInfo, len(pcs))
+	st.Conns = make([]PoolConnInfo, len(pcs))
 	for i, pc := range pcs {
-		out[i] = PoolConnInfo{now.Sub(pc.born).Seconds(), pc.tx.Load(), pc.rx.Load(), len(pc.q),
+		st.Conns[i] = PoolConnInfo{now.Sub(pc.born).Seconds(), pc.tx.Load(), pc.rx.Load(), len(pc.q),
 			pc.stalledFor(now.UnixNano()).Milliseconds()}
 	}
-	return out
+	return st
 }
 
 // The sender spreads datagrams evenly over its pool connections, so each one should deliver about the same number.
@@ -383,11 +412,6 @@ const (
 	poolSlowMin   = 24 // datagrams per connection per window, on average, before anything is judged
 	poolSlowAge   = 3 * time.Second
 )
-
-var poolSlowKills atomic.Int64
-
-// PoolSlowKills is how many pool connections this process closed for delivering far below their share.
-func PoolSlowKills() int64 { return poolSlowKills.Load() }
 
 // poolRotates counts connections recycled by the churn budget (client pools, SetRotate).
 var poolRotates atomic.Int64
@@ -498,24 +522,14 @@ func (pc *poolConn) writeVec(bufs *net.Buffers) error {
 	return err
 }
 
-// poolConnDeaths counts pool connections that went down, process-wide. Whatever was queued on one or still in its
-// socket is gone, so a session polls this and resends its old unacked packets at once (Session.timers) instead of
-// waiting out the loss timer.
-var poolConnDeaths atomic.Uint64
-
-// PoolConnDeaths is how many pool connections closed or failed in this process.
-func PoolConnDeaths() uint64 { return poolConnDeaths.Load() }
-
-// ConnDeaths is this pool's own connection-death count (DeathReporter): a session over this pool
-// repairs its in-flight packets only when one of ITS connections died, not on another pool's churn.
-func (c *TCPPoolClient) ConnDeaths() uint64 { return c.deaths.Load() }
-
 func (pc *poolConn) fail() {
 	pc.once.Do(func() {
-		poolConnDeaths.Add(1)
 		close(pc.done)
+		if pc.m != nil {
+			pc.m.deaths.Add(1) // after done: the resends this wakes must not pick this connection
+			pc.m.live.Delete(pc)
+		}
 		pc.c.Close()
-		poolLive.Delete(pc)
 	})
 }
 
@@ -557,7 +571,9 @@ func (pc *poolConn) enqueueFramed(p []byte) bool {
 			return true
 		}
 	default:
-		poolDrops.Add(1)
+		if pc.m != nil {
+			pc.m.drops.Add(1)
+		}
 		putPkt(b)
 		return false
 	}
@@ -1098,6 +1114,7 @@ type PoolDialFunc func(ctx context.Context) (net.Conn, error)
 
 // TCPPoolClient is the client PacketIO over a pool of framed connections. The lane is ignored.
 type TCPPoolClient struct {
+	PoolMeter
 	dial       func(ctx context.Context, slot int) (net.Conn, error)
 	hook       atomic.Pointer[func(ctx context.Context, slot int, inner func(context.Context, int) (net.Conn, error)) (net.Conn, error)] // SetDialHook, wraps dial (fake-SNI)
 	tlsFn      func() (string, string, bool)                                                                                             // TLS fingerprint, mode and ECH state, nil for non-TLS carriers
@@ -1125,9 +1142,8 @@ type TCPPoolClient struct {
 	rotBytes   atomic.Int64               // churn: also recycle after this many bytes handed to the sockets (0: off)
 	logf       atomic.Pointer[dialLogger] // optional, see SetDialLog
 	logMu      sync.Mutex
-	lastLog    time.Time     // last failure line
-	failing    bool          // a failure was logged and no connection came up since
-	deaths     atomic.Uint64 // this pool's own connection deaths (ConnDeaths)
+	lastLog    time.Time // last failure line
+	failing    bool      // a failure was logged and no connection came up since
 
 	outerIP string // gre-tcp / ipip-tcp: the server's address outside the device, shown instead of the inner one
 	onClose func() // runs at the end of Close
@@ -1356,7 +1372,7 @@ func (c *TCPPoolClient) healthLoop() {
 				continue
 			}
 			if pc := judgeSlow(conns, now); pc != nil {
-				poolSlowKills.Add(1)
+				c.slow.Add(1)
 				pc.fail()
 			}
 		}
@@ -1505,7 +1521,7 @@ func (c *TCPPoolClient) slotLoop(i int) {
 				c.peerCached.Store(&a)
 			}
 		}
-		pc := newPoolConn(conn)
+		pc := c.newConn(conn)
 		pc.txm, pc.rxm = txm, rxm
 		c.upAt.Store(time.Now().UnixNano())
 		if rd := time.Duration(c.rotate.Load()); rd > 0 || c.rotBytes.Load() > 0 {
@@ -1521,7 +1537,6 @@ func (c *TCPPoolClient) slotLoop(i int) {
 		t0 := time.Now()
 		pc.serve(&c.wg, c.push)
 		c.slots[i].Store(nil)
-		c.deaths.Add(1) // this pool's own death counter (DeathReporter), for repairAfterDeath
 		if time.Since(t0) > time.Second {
 			backoff = 100 * time.Millisecond
 		}
@@ -1914,6 +1929,7 @@ func (c *TCPPoolClient) Close() error {
 
 // TCPPoolServer is the server RawIO: one listener, many pools. Recv's src and SendTo's dst are poolAddr values.
 type TCPPoolServer struct {
+	PoolMeter
 	ln        net.Listener
 	rx        chan rxPkt
 	prevSlab  *rxSlab     // owned by Recv goroutine when external callers use Recv() directly
@@ -2083,7 +2099,7 @@ func (s *TCPPoolServer) healthLoop() {
 					break
 				}
 				if pc := judgeSlow(cs, now); pc != nil {
-					poolSlowKills.Add(1)
+					s.slow.Add(1)
 					pc.fail()
 				}
 			}
@@ -2176,7 +2192,7 @@ func (s *TCPPoolServer) handle(c net.Conn) {
 		}
 	}
 	c.SetReadDeadline(time.Time{})
-	pc := newPoolConn(c)
+	pc := s.newConn(c)
 	pc.ip = ip
 	pc.txm, pc.rxm = txm, rxm
 	key := string(id[:])
@@ -2429,9 +2445,6 @@ func (s *TCPPoolServer) BackloggedTo(dst net.Addr) bool {
 	}
 	return backloggedTrusted(conns, ts)
 }
-
-// PoolDrops counts packets dropped because every pool queue was full (process-wide).
-func PoolDrops() int64 { return poolDrops.Load() }
 
 // CopiesOnSend: SendTo always copies p into a pooled packet buffer before enqueueing.
 func (s *TCPPoolServer) CopiesOnSend() bool { return true }

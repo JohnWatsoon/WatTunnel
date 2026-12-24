@@ -77,6 +77,7 @@ func (r *ReverseDialRaw) Conns() int { return r.c.Conns() }
 func (r *ReverseListenIO) Backlogged() bool            { return r.ps.BackloggedTo(reverseAddr) }
 func (r *ReverseDialRaw) BackloggedTo(_ net.Addr) bool { return r.c.Backlogged() }
 func (r *ReverseDialRaw) ConnDeaths() uint64           { return r.c.ConnDeaths() }
+func (r *ReverseListenIO) ConnDeaths() uint64          { return r.ps.ConnDeaths() }
 
 // Reverse pools always dial directly between Kharej and Iran (no CDN), so directMTU applies even on ws/wss/h2/grpc.
 func (r *ReverseListenIO) Profile() Profile   { p := r.ps.Profile(); p.NoDirect = false; return p }

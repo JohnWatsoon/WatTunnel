@@ -138,6 +138,15 @@ func (b *subIO) Backlogged() bool {
 	return v != nil && rb.BackloggedTo(v.(net.Addr))
 }
 
+// ConnDeaths is the listener's count (DeathReporter).
+// shortcut: all clients of the listener share it, count per client when many tunnels dial one listener.
+func (b *subIO) ConnDeaths() uint64 {
+	if dr, ok := b.srv.raw.(DeathReporter); ok {
+		return dr.ConnDeaths()
+	}
+	return 0
+}
+
 func (b *subIO) Recv() ([]byte, int, net.Addr, error) {
 	p, lane, src, _, err := b.recvMasked()
 	return p, lane, src, err
