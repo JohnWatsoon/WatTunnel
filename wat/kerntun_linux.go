@@ -40,6 +40,7 @@ type kernTun struct {
 	lock net.Listener // held by the one program that made the device
 	fw   fwRules      // tagged with the device name, so two tunnels never remove each other's rules
 	peer netip.Addr   // server: the client the device points at (its own goroutine only)
+	said time.Time    // last complaint
 
 	outer *atomic.Pointer[string] // server: that client's address, for /stats
 	port  atomic.Uint32           // client: the server's pool port, 0 = no answer yet
@@ -309,7 +310,7 @@ func (k *kernTun) introduce(take func() error) {
 		}
 		wait = kernTunHello
 		if err := take(); err != nil {
-			log.Printf("wat: %s: %v", k.dev, err)
+			k.complain("wat: %s: %v", k.dev, err)
 			k.lock.Close() // try again from the start
 			k.lock = nil
 		}
@@ -402,16 +403,19 @@ func NewKernTunServer(gre bool, srcIP string, psk []byte, allow []netip.Prefix, 
 	return s, nil
 }
 
+// complain logs at most once a minute: both ends retry every few seconds for as long as something is wrong. Each end calls it
+// from one goroutine.
+func (k *kernTun) complain(f string, a ...any) {
+	if now := time.Now(); now.Sub(k.said) > time.Minute {
+		k.said = now
+		log.Printf(f, a...)
+	}
+}
+
 func (k *kernTun) serve(port int, allow []netip.Prefix) {
 	secret := make([]byte, 32)
 	crand.Read(secret)
-	var seen, said time.Time
-	complain := func(now time.Time, f string, a ...any) {
-		if now.Sub(said) > time.Minute {
-			said = now
-			log.Printf(f, a...)
-		}
-	}
+	var seen time.Time
 	for {
 		b, src, err := k.raw.rx.next()
 		if errors.Is(err, net.ErrClosed) {
@@ -427,7 +431,7 @@ func (k *kernTun) serve(port int, allow []netip.Prefix) {
 		}
 		from, local, now := netip.AddrFrom4([4]byte(b[12:16])), net.IP(append([]byte(nil), b[16:20]...)), time.Now()
 		if !addrAllowed(allow, from) {
-			complain(now, "wat: %s: refused client %s (not in allow-clients)", k.dev, from)
+			k.complain("wat: %s: refused client %s (not in allow-clients)", k.dev, from)
 			continue
 		}
 		reply, proven := kernTunAnswer(k.key, secret, m, from, now.Unix())
@@ -439,11 +443,11 @@ func (k *kernTun) serve(port int, allow []netip.Prefix) {
 		}
 		if from != k.peer {
 			if k.peer.IsValid() && now.Sub(seen) < kernTunStale {
-				complain(now, "wat: %s: refused client %s, %s is connected (one entry server per tunnel)", k.dev, from, k.peer)
+				k.complain("wat: %s: refused client %s, %s is connected (one entry server per tunnel)", k.dev, from, k.peer)
 				continue
 			}
 			if err := k.point(from, local, port); err != nil {
-				complain(now, "wat: %s: %v", k.dev, err)
+				k.complain("wat: %s: %v", k.dev, err)
 				continue
 			}
 			ip := from.String()
