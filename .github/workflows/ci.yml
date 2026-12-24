@@ -98,6 +98,8 @@ jobs:
       # is the only end-to-end test of the raw shaped carriers (H9 in the 2026-11-04 audit). TestLatchDrill is
       # the Scepter latch drill (3.5.0, plan A.5: kill all units -> latch up -> authenticated cockpit contact ->
       # latch down); it needs no raw socket, it just lives in this job so the drill always runs in CI.
+      # With both ends on one host, conntrack refuses about one packet per ptcp run; TestPTCPLoopback counts every packet.
+      - run: sudo iptables -t raw -I OUTPUT -o lo -j NOTRACK && sudo iptables -t raw -I PREROUTING -i lo -j NOTRACK
       - run: sudo -E env "PATH=$PATH" go test -count=1 -timeout 15m -run 'TestICMP|TestRawIP|TestRawIPShapedLoopback|TestPTCP|TestSpray|TestKernTun|TestLatchDrill' ./wat/
       # kernel-forward (5.0.0): two real programs in network namespaces, Linux between them. Skips on a kernel without GRE or ESP.
       - run: sudo -E env "PATH=$PATH" go test -race -count=1 -timeout 5m -v -run 'TestKernelForward' ./cmd/wattun
