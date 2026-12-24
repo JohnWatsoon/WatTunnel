@@ -406,11 +406,12 @@ func TestSilenceWatchdogRearms(t *testing.T) {
 		s.lastRecv = time.Now().Add(-31 * time.Second)
 		s.mu.Unlock()
 	}
-	rewind(cli)
-	rewind(srv)
-	// one pump tick on each end resets the stream tables
+	// one pump tick on each end resets the stream tables; again and again, because a packet still on its way ends the
+	// silence
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) && streamCount(cli) != 0 {
+		rewind(cli)
+		rewind(srv)
 		time.Sleep(10 * time.Millisecond)
 	}
 	if streamCount(cli) != 0 {
