@@ -11,6 +11,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // TestUDPGSORoundTrip: a GSO batch (runs of equal sizes, a shorter tail, a lone odd size) arrives as the same
@@ -229,5 +231,45 @@ func TestPTCPServerForgetsDeadFlows(t *testing.T) {
 		if s.flows[k] == nil {
 			t.Errorf("live flow %v was dropped", k)
 		}
+	}
+}
+
+// Hop sockets had the kernel's default receive buffer, which one burst of the server overflows: udp-hop downloads above
+// 1 Gbit/s fell from 226 MB/s in 4.7.0 to 120 in 5.0.0.
+func TestUDPHopSocketsHaveTheBigReceiveBuffer(t *testing.T) {
+	srv, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	u, err := NewUDPClient(srv.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+	size := func(c *net.UDPConn) (n int) {
+		rc, err := c.SyscallConn()
+		if err == nil {
+			err = rc.Control(func(fd uintptr) { n, _ = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF) })
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	first := u.c
+	want := size(first)
+	if err := u.SetHop(12); err != nil {
+		t.Fatal(err)
+	}
+	hop, _, err := u.hop.take(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hop == first {
+		t.Fatal("the first packet did not move to a fresh socket")
+	}
+	if got := size(hop); got != want {
+		t.Fatalf("receive buffer of a hop socket: %d, the main socket has %d", got, want)
 	}
 }

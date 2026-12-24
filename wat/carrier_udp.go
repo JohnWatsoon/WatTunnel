@@ -217,6 +217,7 @@ func (h *udpHop) take(want int) (*net.UDPConn, int, error) {
 		if err != nil {
 			return h.c, 1, err // fd exhaustion and the like: keep sending on the old socket rather than drop
 		}
+		_ = c.SetReadBuffer(udpSockBuf) // the server answers in bursts, the default buffer holds a part of one (5.0.1)
 		old := h.c
 		h.c, h.left, h.born, h.got = c, h.quota(), now, new(atomic.Int32)
 		go h.read(c, h.got)
