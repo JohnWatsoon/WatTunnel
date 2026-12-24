@@ -1528,7 +1528,11 @@ flows; `spray` never had the problem, because its answers come from another port
 Measured with both builds on a lab link that cuts flows this way (Linux network namespaces, 1 Gbit, 90 ms round trip,
 pages of 3 to 250 KB, 20 s each): `udp-hop: 12` resent 24 % before and 0 % after, 0.8 % with 0.7 % random loss added;
 `ptcp` 24 and 30 % before and 0 % after (two runs), and its mean page took 96 and 103 ms instead of 353 and 371 ms.
-Full-speed downloads are unchanged.
+With 0.7 % random loss added, the mean page over `ptcp` took 192 and 200 ms instead of 365 and 483 ms. The median page
+over `udp-hop` stays at 92 ms: there the gain is the packets no longer sent twice and fewer slow pages (slowest 112 and
+305 ms instead of 564 and 594 ms). Full-speed downloads are unchanged. In the capture of the live pair, 30 of the 32
+client packets that were lost left on a port that the new rule would already have replaced; the new version itself has
+not run on that pair yet.
 
 Measured on that pair (2026-11-20): plain udp was cut and the link died; `udp-hop: 12` kept it up and uploaded
 8.9-10.4 MB/s with ~3 % retransmits.
