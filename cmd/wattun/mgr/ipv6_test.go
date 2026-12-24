@@ -249,17 +249,21 @@ func TestReverseMove(t *testing.T) {
 	oldSleep := timeSleep
 	defer func() { timeSleep = oldSleep }()
 	timeSleep = func(int) {}
+	move := func(ip string) error { // a real move is its own process, and its lock ends with it
+		P.Run = t.TempDir()
+		return reverseMove("t", ip)
+	}
 	mark, back := filepath.Join(P.Conf, "t.raddr.moving"), filepath.Join(P.Conf, "t.raddr")
 	os.WriteFile(mark, nil, 0o600)
 	*up = false
-	if err := reverseMove("t", h6); err == nil || ymlOf("t") != yml || fileExists(mark) || fileExists(back) {
+	if err := move(h6); err == nil || ymlOf("t") != yml || fileExists(mark) || fileExists(back) {
 		t.Fatalf("%v\n%s", err, ymlOf("t"))
 	}
 	*up = true
-	if err := reverseMove("t", h6); err != nil || !strings.Contains(ymlOf("t"), "["+h6+"]:443") || strings.TrimSpace(mustRead(back)) != h4 {
+	if err := move(h6); err != nil || !strings.Contains(ymlOf("t"), "["+h6+"]:443") || strings.TrimSpace(mustRead(back)) != h4 {
 		t.Fatalf("%v\n%s", err, ymlOf("t"))
 	}
-	if err := reverseMove("t", h4); err != nil || ymlOf("t") != yml || fileExists(back) {
+	if err := move(h4); err != nil || ymlOf("t") != yml || fileExists(back) {
 		t.Fatalf("%v\n%s", err, ymlOf("t"))
 	}
 }
