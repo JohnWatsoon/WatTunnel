@@ -459,7 +459,11 @@ func PairHost(n string) string {
 	if IsLink(n) {
 		return linkHost(n)
 	}
-	return scepterPeerHost(n)
+	h := scepterPeerHost(n)
+	if v4, _ := ip6Pair(n); v4 != "" && (h == "" || isIPv6(h)) { // the same server over its IPv6 address
+		return v4
+	}
+	return h
 }
 
 // IsLinkTunnel is IsLink for the panel.

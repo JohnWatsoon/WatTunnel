@@ -928,7 +928,7 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 			return
 		}
 	} else {
-		autoCreateParams(n, params)
+		autoCreateParams(n, "", params)
 	}
 	// Deliberately not asked here: reverse direction, FEC, bonding and the F19
 	// shaped knobs — edit them on the tunnel page (tunnel.edit) once the tunnel
@@ -938,6 +938,8 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 		return
 	}
 	pstr := ReplyV
+	defer func(v bool) { NI.IPv6 = v }(NI.IPv6)
+	askIPv6(n)
 	fmt.Fprintln(Stdout)
 	var sum wizSummary
 	sum.add("Name", name+" (on exit server "+orStr(linkHost(n), n)+")")
@@ -954,6 +956,9 @@ func scepterWizardCreate(n string, cl ScepterClient, base scepterDoc) {
 		sum.add(k, params[k])
 	}
 	sum.add("Ports", pstr)
+	if NI.IPv6 {
+		sum.add("Link", "IPv6")
+	}
 	Box(Stdout, "Summary", sum...)
 	fmt.Fprintln(Stdout)
 	if !Confirm("Create it on the exit server now?", true) {
@@ -1555,9 +1560,9 @@ func scepterKeyAskOnOff(key, label, sub string) (scepterKeyPatch, bool) {
 // need it because the engine refuses sessions > 1 and the sum/seqsum fake
 // modes on a reverse tunnel: offering them only buys an apply-rollback.
 func scepterTwinReverse(pair, name string) bool {
-	host := scepterPeerHost(pair)
+	host := PairHost(pair)
 	if host == "" || !fileExists(filepath.Join(P.Conf, name+".yml")) || Role(name) != "Iran" ||
-		scepterPeerHost(name) != host {
+		PairHost(name) != host {
 		return false
 	}
 	return IsReverse(name)
@@ -2175,13 +2180,13 @@ func scepterRemoteKeyrotate(pair string, cl ScepterClient, name string, baseSeq 
 		Pause()
 		return true
 	}
-	host := scepterPeerHost(pair)
+	host := PairHost(pair)
 	local := name
 	if !fileExists(filepath.Join(P.Conf, local+".yml")) || Role(local) != "Iran" ||
-		host == "" || scepterPeerHost(local) != host {
+		host == "" || PairHost(local) != host {
 		local = pickTunnel("Which local tunnel is '"+name+"'s entry side?",
 			"it dials "+orStr(host, "this pair's exit server")+" — its key and token are rewritten",
-			func(n string) bool { return Role(n) == "Iran" && host != "" && scepterPeerHost(n) == host })
+			func(n string) bool { return Role(n) == "Iran" && host != "" && PairHost(n) == host })
 		if local == "" {
 			scepterTokenHandoff(name, tok)
 			return true
@@ -2714,7 +2719,7 @@ func scepterChannelFor(name string) string {
 	if IsPaired(name) { // legacy (4.0.0): its own channel works, but an explicit pair to the same host is known to answer
 		self = name
 	}
-	host := scepterPeerHost(name)
+	host := PairHost(name)
 	if host == "" || Role(name) != "Iran" || Cfg(name, "pairing") == "false" {
 		return self
 	}
@@ -2729,7 +2734,7 @@ func scepterChannelFor(name string) string {
 			return p
 		case IsLink(p) || Cfg(p, "reverse") == "true":
 			revPairs = append(revPairs, p)
-		case !rev && scepterPeerHost(p) == host:
+		case !rev && PairHost(p) == host:
 			return p
 		}
 	}

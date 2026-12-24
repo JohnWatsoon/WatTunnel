@@ -29,6 +29,7 @@ Version: see `wat/version.go` (`wattun -version`).
    - [CDN tuning](#cdn-tuning)
 9. [UDP forwarding](#udp-forwarding)
    - [Linux forwarding (`kernel-forward`, 5.0.0)](#linux-forwarding-kernel-forward-500)
+   - [IPv6 (5.0.2)](#ipv6-502)
 10. [Config file](#config-file)
 11. [Command-line flags](#command-line-flags)
 12. [Metrics](#metrics)
@@ -564,6 +565,7 @@ wattun blackout NAME [SNI]         # one command to turn the resilience kit on w
 wattun auto-test NAME  # re-run the Auto mode test
 wattun cdn-tune NAME   # re-tune a Cloudflare tunnel
 wattun auto-ip NAME IP # tell an auto tunnel Iran's IP (on Kharej)
+wattun ipv6 NAME on    # link the two servers over IPv6; off goes back to IPv4 (entry server, 5.0.2)
 wattun bond-retest NAME        # bonded Iran tunnel: re-test its legs and add one that works again
 wattun bond-add-rev NAME tls   # paired Iran tunnel: add tls-rev, a leg the exit server dials in on (4.5.1)
 wattun bond-del-rev NAME tls-rev  # take that leg out on both servers
@@ -1916,6 +1918,38 @@ the CPU is the limit and the route is clean. **Experimental:** not run between r
   would ever leave without encryption. Everything goes away when the tunnel stops; the next start removes what a crash left.
 - **Counters.** Traffic and connections of these ports appear in `/stats`, `/ports`, the history and the panel like any others.
 
+## IPv6 (5.0.2)
+
+**Your users need no switch.** The public ports listen on IPv4 and IPv6 at the same time (`bind` empty, `0.0.0.0` or `::`),
+so anyone can connect to the entry server's IPv6 address too. `iran-firewall` covers IPv4 only: with it on, the ports are
+still open to every country over IPv6, and the switch pages say so.
+
+**The link between the two servers** uses IPv4 unless you switch it. Three ways, all on the entry server:
+
+- **Panel:** the tunnel's Settings, "IPv6 between the servers". New tunnel shows the same switch when both servers have IPv6.
+- **Manager:** the tunnel's page, key `6`. The setup wizard asks when both servers have IPv6.
+- **Command line:** `wattun ipv6 NAME on|off`, and `--ipv6` for `wattun iran`. `wattun ipv6 NAME` shows the state.
+  `wattun ipv6 NAME on ADDRESS` gives the exit server's address by hand.
+
+What happens when you switch it on:
+
+- **Direct tunnel:** `peer` gets the exit server's IPv6 address and the tunnel restarts. With no link in 25 seconds it goes
+  back to IPv4 and restarts again.
+- **Reverse tunnel:** the exit server is told to dial the entry server's IPv6 address (`reverse.address`). It goes back by
+  itself when that does not connect; the switch waits up to 150 seconds for the answer.
+- **A carrier that works on IPv4 only:** the other carriers are tested over IPv6 and the best one is used. IPv4 only are
+  `icmp`, `ptcp`, `spray`, `gre`, `ipip`, `gre-tcp`, `ipip-tcp`, `sit`, `6to4`, `xfrm-ipsec`, `etherip` and `l2tpv3`.
+- **A tunnel through Cloudflare** cannot be switched: it does not use the exit server's own address.
+- **If IPv6 stops working later,** auto-heal moves the tunnel back to IPv4 and the switch pages say when.
+
+Both servers need 5.0.2. With an older exit server a direct tunnel can still be switched when you give the address by hand;
+a reverse tunnel cannot. [Linux forwarding](#linux-forwarding-kernel-forward-500) needs IPv4 between the servers: on IPv6 the
+tunnel carries that traffic itself.
+
+The manager keeps both addresses in `/etc/wattun/NAME.ip6` (`IPV4 IPV6`) and still knows the exit server by its IPv4 address,
+so the server list, the pairing and port moves do not change. `NAME.ip6off` holds the note of auto-heal's way back. On the exit
+server, `NAME.raddr` holds the entry server's address from before the move.
+
 ## Config file
 
 `-config /etc/wattun/NAME.yml` supplies flags. It is a small YAML subset:
@@ -1969,7 +2003,7 @@ The server allowlist is the **target** ports, so the exit server's list contains
 | `noise-bps` | 0 | both (3.3.0) | Byte budget in bytes/second for `noise: custom`, 64-1,000,000; an error with any other `noise` mode. |
 | `noise-window` | empty (all day) | both (3.3.0) | `HH:MM-HH:MM` local clock, may cross midnight (for example `02:00-06:00`); noise is sent only inside it. Ignored (with a warning) when `noise` is off. |
 | `ports` | | both | List of `N`, `N/udp`, `LISTEN:TARGET` and `LISTEN:TARGET/udp`. Client listens on LISTEN, server allows TARGET. Hot-reloaded. |
-| `bind` | `0.0.0.0` | client | Address of the public listeners. |
+| `bind` | `0.0.0.0` | client | Address of the public listeners. The default (and `::`) takes users on IPv4 and IPv6; an address of its own limits them to that address. |
 | `src-ip` | | client | Outbound source IP address for carriers (per-carrier `src-ip-NAME` in a bond). Pin it when the host has several public addresses and the routing table picks one the customers do not use. See [Traffic shape](#traffic-shape-what-a-dpi-sees-300). |
 | `port-offset` | 0 | client | Added to every listen port. Used by the second slot of a handover. |
 | `lanes` | 4 | client | ICMP identifiers to stripe over. |
@@ -2708,7 +2742,7 @@ by the Go manager never paired. 3.6.1 makes the pairing a thing of its own:
   its key field (`pskOf`), so a throw-away probe never carries the pairing.
 - **Panel.** `GET /api/pairing` returns `{made, state, role}`; `POST /api/pairing` takes `action` `show`
   (full tier), `make` or `rotate` (both run `pair-token` as a job). `POST /api/kharej-add` (`token`, `test`)
-  runs `add-kharej` as a job; `POST /api/kharej/HOST/remove` runs `remove-kharej`. The exit servers page
+  runs `add-kharej` as a job; `POST /api/tunnels/NAME/ipv6` (`on`) runs `ipv6 NAME on|off` as a job (5.0.2); `POST /api/kharej/HOST/remove` runs `remove-kharej`. The exit servers page
   shows the token card on an exit server and Add the exit server on the entry server; a link shows as "pairing link" in an exit server
   card's via list and gets a Remove button. `/api/overview` `host.role` is the server's side (`iran`, `kharej`,
   `mixed`), and `host.ip` the cached public address. The map places this server by its public address; until
@@ -2894,7 +2928,7 @@ outcomes-only for replay.
 
 | Command | Args | Capability | Notes |
 |---|---|---|---|
-| `scepter.hello` | — | tunnel | versions, caps, state_seq (the pairing hello); since 3.6.1 also `host`: load1, cpus, mem_pct, disk_pct, uptime_s, which the entry panel draws on the exit card (an older cockpit ignores the key); 5.0.0 adds `mem_mb`, `swap_pct` (-1: no swap), `swap_mb` and the byte counters `net_rx` and `net_tx` of the default-route interface (-1: unknown); 4.0.1 adds `host.ip`, and 4.0.11 `host.tunnel`, the name of the exit tunnel this channel runs in (a companion `-e-SHAPE` or `-r` half reports its parent). The entry server uses it to find its tunnel's other side, which often has another name (the wizard names them `iran` and `kharej`); with an older exit server it falls back to the same name, then to the exit server's only tunnel |
+| `scepter.hello` | — | tunnel | versions, caps, state_seq (the pairing hello); since 3.6.1 also `host`: load1, cpus, mem_pct, disk_pct, uptime_s, which the entry panel draws on the exit card (an older cockpit ignores the key); 5.0.0 adds `mem_mb`, `swap_pct` (-1: no swap), `swap_mb` and the byte counters `net_rx` and `net_tx` of the default-route interface (-1: unknown); 5.0.2 adds `ip6`, the server's public IPv6 address (empty when it has none); 4.0.1 adds `host.ip`, and 4.0.11 `host.tunnel`, the name of the exit tunnel this channel runs in (a companion `-e-SHAPE` or `-r` half reports its parent). The entry server uses it to find its tunnel's other side, which often has another name (the wizard names them `iran` and `kharej`); with an older exit server it falls back to the same name, then to the exit server's only tunnel |
 | `scepter.ping` | — | tunnel | keepalive |
 | `host.procs` | — | manage | since 5.0.0: the processes that use the most CPU and memory (pid, name, user, share of the whole server's CPU, memory, running time). Names only, never command lines. An older exit server answers that it does not know the command |
 | `state.get` | — | tunnel | the state document |
@@ -2966,6 +3000,7 @@ listeners are separate units and the link check dials loopback sockets, so tunne
 | `auto.rows` | — | manage | the stored ranked table `{run, mode, done, ok, rows:[{rank, carrier, port, ok, down_mbps?, why?}]}` |
 | `auto.apply` | `{name, row, base_seq?, ttl_s?}` | manage | applies ranked row N (1-based) through `carrier.change`; answers like it plus `row` |
 | `auto.reverse` | `{name, iranip?}` | manage | creates/updates hidden `NAME-r` reverse companion for `iranip` (or known entry IP) and restarts it out of retry backoff before reverse testing (4.6.3; older peers answer `unknown_cmd`) |
+| `reverse.address` | `{name, ip?}` | manage | 5.0.2. The address at which the exit server dials the entry server for a reverse tunnel. With `ip` it moves there in the background, waits for the link and goes back to the old address when none comes up. Without `ip` it answers `{ip, pending}`. Older peers answer `unknown_cmd` |
 
 **The probe listener** (`test.open`) is a short-lived server unit named `probe-<unix>…` created through the
 same file/unit machinery as `tunnel.create`, with three hard properties: it carries a bare `ports:` line (an

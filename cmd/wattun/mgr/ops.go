@@ -986,6 +986,11 @@ func heal() {
 		if c >= 2 && !IsReverse(n) && IsPoolList(cr) && Cfg(n, "fake-sni") == "" {
 			envLogger("wattun-heal", "tunnel "+n+": restarts do not fix it and it runs with no anti-censor; if the route is being filtered, run: wattun blackout "+n+" <allowlisted-name>")
 		}
+		if _, v6 := ip6Pair(n); v6 != "" && c >= 2 && !IsReverse(n) && !recent(filepath.Join(P.Run, n+".ip6try"), 30*time.Minute) {
+			envLogger("wattun-heal", "tunnel "+n+" still down after restarts, trying IPv4 instead of IPv6")
+			healSpawn(filepath.Join(P.Run, n+".ip6try"), 30*time.Minute, P.Prefix+"-ip6-"+n, nil, "ipv6", n, "fallback", "--yes")
+			continue
+		}
 		if c >= 3 && !IsReverse(n) && (IsPool(cr) || cr == "icmp") {
 			healMatrix(n)
 		}
@@ -1004,6 +1009,7 @@ func heal() {
 		autoMigrateAll(false)
 		sweepAllExitTests()
 	}
+	healIPv6(slow)
 	for _, u := range orphanHelpers() { // 4.1.2 / 4.6.3: a deleted or rolled-back auto tunnel left its helpers running
 		parent := autoExtParent(u)
 		if parent == "" {

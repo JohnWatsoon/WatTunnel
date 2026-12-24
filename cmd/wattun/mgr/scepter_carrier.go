@@ -266,6 +266,11 @@ func scepterApplyLocalCarrier(name, carrier string, params map[string]string, li
 	if err := SetValue(name, "carrier", carrier); err != nil {
 		return err
 	}
+	if v4, v6 := ip6Pair(name); v6 != "" && !carrierIPv6(carrier) { // the new carrier is IPv4 only
+		if err := SetValue(name, "peer", swapHost(Cfg(name, "peer"), v6, v4)); err != nil {
+			return err
+		}
+	}
 	if listenPort > 0 {
 		if host := scepterPeerHost(name); host != "" {
 			if err := SetValue(name, "peer", JoinHP(host, strconv.Itoa(listenPort))); err != nil {
@@ -338,15 +343,15 @@ func scepterRestartAndCheck(name string) bool {
 // pair's own host; anything else goes through the pick screen, which lists
 // only tunnels dialing that host and states it.
 func scepterFollowLocal(pair, remote, carrier string, params map[string]string, listenPort int) bool {
-	host := scepterPeerHost(pair)
+	host := PairHost(pair)
 	local := remote
 	if !fileExists(filepath.Join(P.Conf, local+".yml")) || Role(local) != "Iran" ||
-		(host != "" && scepterPeerHost(local) != host) {
+		(host != "" && PairHost(local) != host) {
 		// The cockpit may serve remote tunnels whose Iran side lives on another
 		// server or under another name: ask which local tunnel follows, esc = none.
 		local = pickTunnel("Follow the change locally",
 			"the local tunnel that dials "+orStr(host, "this pair's exit server")+" (now "+carrier+")",
-			func(n string) bool { return Role(n) == "Iran" && (host == "" || scepterPeerHost(n) == host) })
+			func(n string) bool { return Role(n) == "Iran" && (host == "" || PairHost(n) == host) })
 		if local == "" {
 			Warn("No local tunnel changed — the exit server's '" + remote + "' is on " + carrier + ".")
 			Hint("Its entry side lives elsewhere or under another name; point it at the new shape there.")

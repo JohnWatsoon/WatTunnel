@@ -118,6 +118,7 @@ type fileScepterOps struct {
 	updLaunch  func(stage, bin string) error       // hand the job to systemd (production: systemd-run)
 	updPrevVer func(prev string) string            // -version of the wattun.prev binary ("" when it will not run)
 	autoIPRun  func(name, ip string) error         // test seam for auto-ip child invocation
+	launchRun  func(argv ...string) error          // test seam for launchManager
 }
 
 // scepterProbe is one live probe listener: a short-lived server unit (NAME = the probe id) that exists only so
@@ -404,6 +405,94 @@ func (o *fileScepterOps) AutoReverse(name, ip string) (map[string]any, int) {
 	}
 	o.logf("scepter ops: auto.reverse kicked %s-r for %s", name, cleanIP)
 	return map[string]any{"name": name, "iranip": cleanIP, "restarted": true}, wat.CodeOK
+}
+
+// ReverseAddress: reverse.address {name, ip?} (5.0.2), see cmdReverseAddress. The manager's reverse-address does the work.
+func (o *fileScepterOps) ReverseAddress(name, ip string) (map[string]any, int) {
+	name = o.autoParent(name)
+	if !o.exists(name) {
+		return map[string]any{"name": name}, wat.CodeNotFound
+	}
+	now := o.reverseDials(name)
+	if now == "" {
+		return map[string]any{"name": name, "detail": name + " is not a reverse tunnel"}, wat.CodeBadRequest
+	}
+	// the job removes this file when it is done, so the config's address counts only without it. One older than the job
+	// can take was left by a job that died.
+	mark := o.path(name, "raddr.moving")
+	st, err := os.Stat(mark)
+	pending := err == nil && time.Since(st.ModTime()) < 3*time.Minute
+	if ip != "" && !pending {
+		to := net.ParseIP(strings.Trim(ip, "[]"))
+		if to == nil {
+			return map[string]any{"name": name, "detail": "not an IP address"}, wat.CodeBadRequest
+		}
+		if to.String() != now {
+			if err = os.WriteFile(mark, nil, 0o600); err == nil {
+				err = o.launchManager("reverse-address", name, to.String())
+			}
+			if err != nil {
+				_ = os.Remove(mark)
+				return map[string]any{"name": name, "detail": err.Error()}, wat.CodeInternal
+			}
+			pending = true
+		}
+	}
+	return map[string]any{"name": name, "ip": now, "pending": pending}, wat.CodeOK
+}
+
+// reverseDials is the entry address that NAME's reverse half dials, "" when it has none.
+func (o *fileScepterOps) reverseDials(name string) string {
+	unit := name
+	if o.exists(name + "-r") {
+		unit = name + "-r"
+	}
+	b, err := os.ReadFile(o.path(unit, "yml"))
+	if err != nil {
+		return ""
+	}
+	cfg, err := parseConfig(string(b), nil)
+	if err != nil {
+		return ""
+	}
+	return mgr.ReverseDials(func(k string) string { v, _ := cfg.get(k); return v })
+}
+
+// launchManager starts a manager command that must outlive a restart of this tunnel. In single-daemon mode a restart
+// keeps this process, so a child will do; with one service per tunnel systemd ends the children too, so it gets a unit.
+func (o *fileScepterOps) launchManager(argv ...string) error {
+	if o.launchRun != nil {
+		return o.launchRun(argv...)
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	env := []string{"WAT_CONF=" + o.conf, "NONINTERACTIVE=1", "NO_COLOR=1", "WAT_NO_ANIM=1"}
+	if activeSupervisor() != nil {
+		cmd := exec.Command(bin, argv...)
+		cmd.Env = append(os.Environ(), env...)
+		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr // the daemon's journal tells how it went
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		go cmd.Wait()
+		return nil
+	}
+	for _, k := range []string{"WAT_RUN", "WAT_PREFIX", "WAT_BIN"} {
+		if v := os.Getenv(k); v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	a := []string{"--quiet", "--collect"}
+	for _, e := range env {
+		a = append(a, "--setenv="+e)
+	}
+	out, err := exec.Command("systemd-run", append(append(a, bin), argv...)...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("systemd-run: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 func (o *fileScepterOps) Create(spec wat.ScepterTunnelSpec) (map[string]any, int) {
@@ -2240,6 +2329,7 @@ func (o *fileScepterOps) cleanStateFiles(name string) {
 	for _, ext := range []string{
 		"yml.pn", "yml.quota.json", "yml.totals.json", "yml.totals.json.host",
 		"iranip", "keepopen", "finalized", "trimmed", "repaste", "ech", "auto", "atres", "atuse",
+		"raddr", "raddr.moving",
 	} {
 		_ = os.Remove(o.path(name, ext))
 	}

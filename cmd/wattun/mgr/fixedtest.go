@@ -184,6 +184,7 @@ func fixedTestOpen(name string) (*fixedTest, error) {
 	}
 	if err == nil {
 		if f.tok, err = ReadToken(f.raw); err == nil && f.tok.Auto != "" {
+			f.tok = ip6Tok(name, f.tok)
 			return f, nil
 		}
 		err = fmt.Errorf("its test tunnel has no test plan (update the exit server to 3.6.1 or newer)")
@@ -219,7 +220,7 @@ var exitTestWait = 45 * time.Second
 // cannot be told: through a CDN the addresses are its edges, and an exit server before 5.0.2 does not send them.
 func (f *fixedTest) sharedSide() int {
 	host, _ := SplitHP(f.tok.Peer)
-	if !strings.Contains(Cfg(f.name, "peer"), host) {
+	if p := Cfg(f.name, "peer"); !strings.Contains(p, host) && !strings.Contains(p, mainHost(host)) {
 		return 0
 	}
 	p, _, err := kharejCall(f.name, "tunnel.stats", map[string]any{"name": f.oldTwin}, false)

@@ -402,7 +402,7 @@ func TestApiNewUDPHop(t *testing.T) {
 	s, _ := newTestServer(t, "")
 	s.kh = fakeBE{}.Kharej()
 	ck := signIn(t, s, "")
-	w := do(s, "POST", api+"new", `{"where":"both","via":"1.2.3.4","carrier":"udp-hop","map":"443"}`, xr, ck)
+	w := do(s, "POST", api+"new", `{"where":"both","via":"1.2.3.4","carrier":"udp-hop","map":"443","ipv6":true}`, xr, ck)
 	if w.Code != 200 {
 		t.Fatalf("new udp-hop: %d %s", w.Code, w.Body)
 	}
@@ -412,8 +412,24 @@ func TestApiNewUDPHop(t *testing.T) {
 	if !slices.Contains(fakeCalls, "create udp 443") {
 		t.Fatalf("udp-hop must create udp on exit server: calls=%v", fakeCalls)
 	}
-	if !slices.ContainsFunc(fakeCalls, func(c string) bool { return strings.Contains(c, "--udp-hop 12") }) {
-		t.Fatalf("udp-hop must pass --udp-hop 12 to iran manager: calls=%v", fakeCalls)
+	if !slices.ContainsFunc(fakeCalls, func(c string) bool { return strings.Contains(c, "--udp-hop 12 --ipv6") }) {
+		t.Fatalf("udp-hop must pass --udp-hop 12 (and the IPv6 switch) to iran manager: calls=%v", fakeCalls)
+	}
+	if w := do(s, "POST", api+"tunnels/none/ipv6", `{"on":true}`, xr, ck); w.Code != 400 {
+		t.Fatalf("ipv6 on an unknown tunnel: %d %s", w.Code, w.Body)
+	}
+	for _, on := range []string{"true", "false"} {
+		if w := do(s, "POST", api+"tunnels/t1/ipv6", `{"on":`+on+`}`, xr, ck); w.Code != 200 || !strings.Contains(w.Body.String(), `"job"`) {
+			t.Fatalf("ipv6 on=%s: %d %s", on, w.Code, w.Body)
+		}
+	}
+	for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	for _, want := range []string{"ipv6 t1 on --yes", "ipv6 t1 off --yes"} {
+		if !slices.ContainsFunc(fakeCalls, func(c string) bool { return strings.Contains(c, want) }) {
+			t.Fatalf("the IPv6 switch did not run %q: calls=%v", want, fakeCalls)
+		}
 	}
 }
 

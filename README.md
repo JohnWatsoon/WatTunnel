@@ -89,6 +89,7 @@ Save a mirror/proxy once in `wattun` → `s` → `p` so future `wattun update` r
 - **Web panel & SSH-free exit control:** manage multiple exit servers through the encrypted tunnel itself (Scepter) — live throughput & speed-test charts, 30 days of CPU, memory and network history for every server, 24 h outage watchdog, per-port stats/quotas, remote carrier tests, encrypted backups, one-click updates with auto-rollback, and 2FA.
 - **Zero-restart port changes:** add, remove, or move TCP/UDP/`/both` ports live across both servers in ~3 seconds without dropping users.
 - **Less CPU when you need it (experimental):** with `kernel-forward: true` Linux carries your users' TCP itself. On our bench that took about half the CPU on both servers. It lowers the load and adds no speed. This traffic is visible as IPsec, so leave it off where the carrier's disguise matters ([details](docs/TECHNICAL.md#linux-forwarding-kernel-forward-500)).
+- **IPv6:** your users can connect over IPv4 and IPv6 without any setting. One switch in the panel or the manager moves the link between your two servers to IPv6, and it goes back to IPv4 by itself when IPv6 does not work ([details](docs/TECHNICAL.md#ipv6-502)).
 - **Single static binary:** Go 1.26, zero external dependencies, auto-tuned for your CPU and RAM, automatic log/history pruning so disk never fills.
 
 ---

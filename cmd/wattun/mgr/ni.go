@@ -23,6 +23,8 @@ type niOpts struct {
 	Bind                                                     string // no flag: the pairing link binds its dummy map to 127.0.0.1
 	Sessions, Conns, MTU, UDPHop                             int
 	UDPDNS, Extended                                         bool
+	IPv6                                                     bool // --ipv6: the new tunnel's link goes over IPv6 (5.0.2)
+	NoCDN                                                    bool // no flag: the test that moves a tunnel to IPv6 leaves Cloudflare out
 }
 
 // NI mirrors the bash NI_* globals; Pick defaults to best (bash NI_PICK=best).
@@ -225,6 +227,8 @@ func niParse(args []string) error {
 			NI.UDPDNS = true
 		case "--extended":
 			NI.Extended = true
+		case "--ipv6":
+			NI.IPv6 = true
 		default:
 			return fmt.Errorf("unhandled flag %s", f)
 		}
@@ -251,7 +255,7 @@ func niParse(args []string) error {
 			f, v = f[:j], f[j+1:]
 		}
 		switch f {
-		case "--yes", "--udp-dns", "--extended":
+		case "--yes", "--udp-dns", "--extended", "--ipv6":
 			if err := boolFlag(f); err != nil {
 				return err
 			}

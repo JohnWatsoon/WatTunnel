@@ -875,6 +875,8 @@ func wizardIranPaired(tok string, t Token, name string) bool {
 		}
 		ports = ReplyV
 	}
+	defer func(v bool) { NI.IPv6 = v }(NI.IPv6)
+	askIPv6(via)
 	targets := dedupTargetPorts(ports)
 	Say("  Creating the tunnel on the exit server (ports " + strings.Join(targets, ",") + ") ...")
 	remoteName, ntok, err := kharejCreateNamed(via, name, "auto", strings.Join(targets, ","), "")
@@ -914,16 +916,18 @@ func wizardIranBuild(tok string, t Token, name string) bool {
 	var autoExtra []string
 	var autoTok string
 	if t.Carrier == "auto" {
-		peer0 := t.Peer
-		if i := strings.IndexAny(peer0, ",:"); i >= 0 {
-			peer0 = peer0[:i]
-		}
+		peer0 := hostOf(t.Peer)
 		if NI.Test == "connect" {
 			Say("  Connecting to " + peer0 + " ...")
 		} else {
 			Say("  Finding the best connection type to " + peer0 + " (ports " + orStr(t.Ports, "any") + ")")
 		}
 		ch, err := autoIranFront(t)
+		if err == errNoCarrier && NI.IPv6 { // the IPv4-only carriers were left out: better a tunnel on IPv4 than none
+			NI.IPv6 = false
+			Warn("No carrier that can use IPv6 connects, so all carriers are tested again and the tunnel stays on IPv4.")
+			ch, err = autoIranFront(t)
+		}
 		if err != nil {
 			Warn(err.Error()) // it returned silently before 4.1.2: the screen just stopped
 			return false
@@ -950,10 +954,7 @@ func wizardIranBuild(tok string, t Token, name string) bool {
 			}
 			p2ShapedWarn(t.Carrier)
 		}
-		peer0 := t.Peer
-		if i := strings.IndexAny(peer0, ",:"); i >= 0 {
-			peer0 = peer0[:i]
-		}
+		peer0 := hostOf(t.Peer)
 		Ok("Token · " + t.Carrier + p2OptPar(t.Icmp) + " · " + peer0 + " · allows " + orStr(t.Ports, "any port"))
 	}
 	if t.Rev == "1" {
@@ -1384,6 +1385,11 @@ func wizardIranBuild(tok string, t Token, name string) bool {
 			Hint("If a censor blocks it: anti-censor is set on the exit server (the side that dials), tunnel page, z.")
 		} else {
 			Hint("If a censor blocks it: tunnel page, z.")
+		}
+	}
+	if NI.IPv6 && linkok && !IsLink(name) { // --ipv6, or the question both servers' IPv6 led to
+		if err := ipv6On(name, ""); err != nil {
+			Warn(err.Error())
 		}
 	}
 	if NonInteractive {

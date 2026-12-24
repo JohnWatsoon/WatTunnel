@@ -1081,7 +1081,7 @@ func deleteNow(n string) {
 			os.Remove(filepath.Join(P.Conf, u+ext))
 		}
 	}
-	for _, ext := range []string{".link", ".bondretest", ".bondretest.tmp", ".bondfail", ".bondfail.tmp", ".keepopen", ".finalized", ".trimmed", ".iranip", ".repaste", ".exittest"} {
+	for _, ext := range []string{".link", ".bondretest", ".bondretest.tmp", ".bondfail", ".bondfail.tmp", ".keepopen", ".finalized", ".trimmed", ".iranip", ".repaste", ".exittest", ".ip6", ".ip6off", ".raddr", ".raddr.moving"} {
 		os.Remove(filepath.Join(P.Conf, n+ext))
 	}
 	for _, ext := range []string{".down", ".cycles", ".retest", ".sla_triggered", ".autoprune", ".autoprune.done", ".autowiden", ".autowiden.down", ".abandoned"} {
@@ -1185,6 +1185,7 @@ func changeKey(n string) {
 	os.Remove(filepath.Join(P.Conf, n+".auto")) // a stale auto plan would let heal switch back
 	os.Remove(filepath.Join(P.Conf, n+".atres"))
 	os.Remove(filepath.Join(P.Conf, n+".atuse"))
+	setIP6Pair(n, "", "", "") // the new token has its own address
 	// the token decides how the pair connects; drop every stale field instead of leaving a mismatch
 	drop := []string{"carrier", "peer", "path", "udp-dns", "sni", "host", "icmp-type", "reverse", "listen", "ech-cache"}
 	if !keepres {
@@ -1358,6 +1359,9 @@ func buildDeck(n, r, run, car string) *deck {
 			}
 		} else {
 			item('R', "h", "Exit IP", "", "Change the exit peer address")
+		}
+		if !IsLink(n) {
+			item('R', "6", "IPv6", onOff(IPv6On(n)), "Link to the exit server over IPv6 or IPv4")
 		}
 		item('R', "a", "Auto mode", "", "Probe carriers and pick fastest route")
 	}
@@ -1713,6 +1717,8 @@ func tunnelPage(n string) {
 			runFlow("anticensor_menu", n)
 		case "o":
 			runFlow("adv_menu", n)
+		case "6":
+			runFlow("ipv6_page", n)
 		case "a":
 			if r == "Iran" {
 				runFlow("auto_menu", n)

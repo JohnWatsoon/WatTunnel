@@ -118,7 +118,7 @@ func TunnelOptions(n string) []Option {
 
 	g = "Access"
 	add(r == "Iran", Option{Key: "bind", Label: "Listen on", Group: g, Help: "Which of this server's addresses the forwarded ports accept users on.",
-		Choices: []OptChoice{{Value: "", Label: "every IPv4 address", Hint: "0.0.0.0"}, {Value: "::", Label: "IPv4 and IPv6"}, {Value: "127.0.0.1", Label: "this server only"}},
+		Choices: []OptChoice{{Value: "", Label: "every address", Hint: "IPv4 and IPv6"}, {Value: "127.0.0.1", Label: "this server only"}},
 		Custom:  &OptRange{IP: true}})
 	adaptive := strings.Contains(cr, "+") && Cfg(n, "bond-mode") == "adaptive" && binVerOK("4.1.2")
 	add(adaptive, Option{Key: "bond-switch-after", Label: "Switch after", Group: "Bonding",
@@ -232,6 +232,7 @@ type TunnelSettings struct {
 	ACWhere string      `json:"ac_where"`
 	ACNow   string      `json:"ac_now,omitempty"` // the preset the keys here match ("" when Kharej holds them)
 	Presets []OptChoice `json:"presets,omitempty"`
+	IPv6    *IPv6State  `json:"ipv6,omitempty"` // entry tunnels (5.0.2)
 }
 
 // acPresets are the anti-censorship presets, by the console's names; Kharej's catalog names two differently.
@@ -249,7 +250,7 @@ var acKharejName = map[string]string{"cloudflare": "cf", "conservative": "low-ch
 
 // Settings is tunnel N's Settings tab.
 func Settings(n string) TunnelSettings {
-	st := TunnelSettings{Options: TunnelOptions(n), Boot: FamilyEnabled(n)}
+	st := TunnelSettings{Options: TunnelOptions(n), Boot: FamilyEnabled(n), IPv6: IPv6Of(n)}
 	cr := Cfg(n, "carrier")
 	if cr != "icmp" && !IsPoolList(cr) {
 		return st

@@ -80,6 +80,7 @@ var routes = []route{
 	{"POST", "server-tool", tierManage, 0, (*Server).apiServerTool},
 	{"PUT", "tunnels/*/settings", tierManage, 0, (*Server).apiTunnelSettingsSet},
 	{"POST", "tunnels/*/boot", tierManage, 0, (*Server).apiBoot},
+	{"POST", "tunnels/*/ipv6", tierManage, 0, (*Server).apiIPv6},
 	{"POST", "tunnels/*/ac-preset", tierManage, 0, (*Server).apiACPreset},
 	{"POST", "tunnels/*/ac-test", tierManage, 0, (*Server).apiACTest},
 	{"POST", "tunnels/*/diagnose", tierManage, 0, (*Server).apiDiagnose},

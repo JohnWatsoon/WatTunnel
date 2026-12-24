@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -92,7 +93,7 @@ var kharejResendWait = 45 * time.Second
 var kharejWrites = map[string]bool{"tunnel.create": true, "tunnel.edit": true, "tunnel.delete": true,
 	"tunnel.start": true, "tunnel.stop": true, "tunnel.restart": true, "limits.set": true, "limits.reset": true,
 	"preset.apply": true, "tunnel.keyrotate": true, "carrier.mute": true, "carrier.change": true, "auto.apply": true,
-	"auto.reverse": true, "update.run": true}
+	"auto.reverse": true, "reverse.address": true, "update.run": true}
 
 // KharejRefusal is scepterCodeErr's text on one line.
 func KharejRefusal(code int, p map[string]any) string {
@@ -122,8 +123,8 @@ func KharejKeyRotate(via, name string) (local, token string, err error) {
 		return "", "", fmt.Errorf("The exit server rotated the key but sent no token: read it on the exit server's console")
 	}
 	// the twin: same name and same Kharej host (the console's rule); else the only tunnel here dialing that host
-	host := scepterPeerHost(via)
-	if fileExists(filepath.Join(P.Conf, name+".yml")) && Role(name) == "Iran" && host != "" && scepterPeerHost(name) == host {
+	host := PairHost(via)
+	if fileExists(filepath.Join(P.Conf, name+".yml")) && Role(name) == "Iran" && host != "" && PairHost(name) == host {
 		local = name
 	} else if c := scepterSameHost(host); host != "" && len(c) == 1 {
 		local = c[0]
@@ -353,7 +354,7 @@ func kharejCreateNamed(via, name, carrier, ports, domain string) (string, string
 		if params == nil {
 			params = map[string]string{}
 		}
-		autoCreateParams(via, params)
+		autoCreateParams(via, name, params)
 	}
 	isRev := false
 	if rc, ok := strings.CutPrefix(carrier, "reverse-"); ok {
@@ -648,11 +649,16 @@ func publicIPNow() string {
 // both): iranip, so its reverse side dials this server at once (4.1.2), and addr, the address this server reaches
 // it at, which the exit server puts in the token when it cannot find its own public IP (a NAT'd host whose
 // ipify/ifconfig.me lookup fails: every first tunnel failed there with "Could not detect this server's public IP").
-func autoCreateParams(via string, params map[string]string) {
-	if ip := publicIPNow(); ip != "" {
+// A carrier test of tunnel VIA over IPv6 has its test tunnel NAME dial back over IPv6 too.
+func autoCreateParams(via, name string, params map[string]string) {
+	ip := publicIPNow()
+	if v4, _ := ip6Pair(via); v4 != "" && slices.ContainsFunc(exitTests(via), func(t exitTest) bool { return t.tunnel == name }) {
+		ip = orStr(ip6Here(), ip)
+	}
+	if ip != "" {
 		params["iranip"] = ip
 	}
 	if h, _, err := net.SplitHostPort(Cfg(via, "peer")); err == nil && h != "" {
-		params["addr"] = h
+		params["addr"] = mainHost(h)
 	}
 }

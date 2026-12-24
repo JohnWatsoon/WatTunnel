@@ -508,6 +508,21 @@ func (s *Server) apiBoot(c *call) {
 	c.ok(map[string]bool{"ok": true})
 }
 
+// apiIPv6 moves a tunnel's link to IPv6 or back to IPv4 (5.0.2).
+func (s *Server) apiIPv6(c *call) {
+	var in struct{ On bool }
+	if _, ok := s.tunnel(c.arg[0]); !ok || c.json(&in) != nil {
+		c.fail(http.StatusBadRequest, "bad request")
+		return
+	}
+	to, title := "off", "Move "+c.arg[0]+" back to IPv4"
+	if in.On {
+		to, title = "on", "Move "+c.arg[0]+" to IPv6"
+	}
+	id, err := s.jobs.run("ipv6", title, c.sess.User, s.be.ManagerArgv("ipv6", c.arg[0], to, "--yes"))
+	s.jobReply(c, "ipv6 "+to, c.arg[0], id, err)
+}
+
 func (s *Server) apiACPreset(c *call) {
 	var in struct{ Preset string }
 	if _, ok := s.tunnel(c.arg[0]); !ok || c.json(&in) != nil {
@@ -777,6 +792,7 @@ func (s *Server) apiNew(c *call) {
 		Where, Token, Map, Name, Via, Carrier, Test, Pick, Domain string
 		Use                                                       []string // tested rows of the pairing test: no new test (4.5.1)
 		Carriers                                                  []string // the ticked rows of a test (5.0.0)
+		IPv6                                                      bool     // link the two servers over IPv6 (5.0.2)
 	}
 	if c.json(&in) != nil {
 		c.fail(http.StatusBadRequest, "bad request")
@@ -833,6 +849,9 @@ func (s *Server) apiNew(c *call) {
 		}
 		if in.Carrier == "udp-hop" {
 			a = append(a, "--udp-hop", "12")
+		}
+		if in.IPv6 {
+			a = append(a, "--ipv6")
 		}
 		return append(a, "--yes")
 	}

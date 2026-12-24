@@ -206,7 +206,8 @@ func path2(p string) string { return p } // keep rename target explicit
 // readTokFile — NAME.token -> Token (error when missing/unreadable, like the bash).
 // readAutoTok reads NAME.auto, the auto plan token an auto Iran tunnel keeps.
 func readAutoTok(name string) (Token, error) {
-	return ReadToken(strings.TrimSpace(mustRead(filepath.Join(P.Conf, name+".auto"))))
+	t, err := ReadToken(strings.TrimSpace(mustRead(filepath.Join(P.Conf, name+".auto"))))
+	return ip6Tok(name, t), err
 }
 
 func readTokFile(name string) (Token, error) {
@@ -1083,6 +1084,7 @@ func companionCreate(name, ip string, noStart bool) error {
 	ip = strings.Trim(ip, "[]")
 	r := name + "-r"
 	f := filepath.Join(P.Conf, r+".yml")
+	noteReverseMove(name, strings.TrimSpace(mustRead(filepath.Join(P.Conf, name+".iranip"))), ip)
 	os.WriteFile(filepath.Join(P.Conf, name+".iranip"), []byte(ip+"\n"), 0o600)
 	if fileExists(f) && strings.TrimSpace(mustRead(filepath.Join(P.Conf, name+".iranip"))) == ip &&
 		(Cfg(r, "peer-icmp") == ip || strings.Contains(mustRead(f), "Iran "+ip+")")) {
@@ -1209,6 +1211,9 @@ func autoSyncCompanion(name string) {
 		return
 	}
 	curIP := strings.SplitN(mustRead(filepath.Join(P.Conf, name+".iranip")), "\n", 2)[0]
+	if m := linkStats(name + "-r"); curIP != ip && m != nil && get(m, "alive") == "true" {
+		return // users are on the reverse half, so its address works: a second address of the same server is no reason to restart it
+	}
 	if !fileExists(filepath.Join(P.Conf, name+"-r.yml")) || curIP != ip {
 		_ = companionCreate(name, ip, false)
 		_ = systemctlQ("stop", P.Prefix+"-autowatch-"+name+".service")
@@ -1933,6 +1938,12 @@ func autoVariantsFast(d string) {
 	}
 }
 
+// atCanDial: can this test's rows use carrier C? The raw ones need a bare IPv4 address, and ptcp and spray cannot cross
+// IPv6. A new tunnel that will move to IPv6 leaves out what could not follow.
+func atCanDial(c string) bool {
+	return carrierIPv6(c) || !NI.IPv6 && (isIPv4(atAddr) || !isIPv6(atAddr) && !IsRawCarrier(c))
+}
+
 // auto_variants — T_* from the auto token -> AV_* (B1/B2/B4; 4.5.7: non-overlapping presets).
 func autoVariants(tok Token) {
 	av, ar = nil, nil
@@ -1974,7 +1985,7 @@ func autoVariants(tok Token) {
 			if !isExtCarrier(name) {
 				continue
 			}
-			if IsRawCarrier(name) && !isIPv4(atAddr) {
+			if !atCanDial(name) {
 				continue
 			}
 			if !carrierOkHere(name) {
@@ -1997,7 +2008,7 @@ func autoVariants(tok Token) {
 	}
 	// normal: standard direct + CDN + reverse; reverse: reverse only
 	if atPreset != "reverse" {
-		if isIPv4(atAddr) {
+		if isIPv4(atAddr) && atCanDial("icmp") {
 			avAdd("icmp", "icmp", "d", atAddr, "", "", "", "", "", "", "", "")
 		}
 		for _, c := range strings.Split(d, ",") {
@@ -2006,7 +2017,7 @@ func autoVariants(tok Token) {
 			if name == "icmp" {
 				continue // the bare-IP icmp variant is the first row, added above
 			}
-			if IsRawCarrier(name) && !isIPv4(atAddr) {
+			if !atCanDial(name) {
 				continue
 			}
 			if !carrierOkHere(name) { // B2: Iran skips what it cannot run
@@ -2045,7 +2056,7 @@ func autoVariants(tok Token) {
 			}
 		}
 	}
-	if isIPv4(atAddr) {
+	if isIPv4(atAddr) && atCanDial("icmp") {
 		avAdd("icmp reverse", "icmp", "r", atAddr, "", "", "", "", "", "", "", "")
 	}
 	for _, c := range strings.Split(r, ",") { // reverse plan: icmp first, then udp and pool legs
@@ -2412,7 +2423,7 @@ func atKickReverse(tok Token, allowKnock bool) {
 		return
 	}
 	via, rname := atRevVia, atRevName
-	host := hostOf(tok.Peer)
+	host := mainHost(hostOf(tok.Peer))
 	if via == "" && atTunnel != "" && IsPaired(atTunnel) {
 		via = atTunnel
 		rname = KharejTwin(atTunnel, nil)
@@ -2435,7 +2446,11 @@ func atKickReverse(tok Token, allowKnock bool) {
 		}
 		if rname != "" {
 			args := map[string]any{"name": rname}
-			if ip := publicIPNow(); ip != "" {
+			ip := publicIPNow()
+			if isIPv6(hostOf(tok.Peer)) { // a test over IPv6 has its reverse rows over IPv6 too
+				ip = orStr(ip6Here(), ip)
+			}
+			if ip != "" {
 				args["iranip"] = ip
 			}
 			_, refused, err := KharejCall(via, "auto.reverse", args)
@@ -3192,6 +3207,8 @@ var atReuseFrom string
 // or bonded) reaches the panel's job board (4.5.5).
 var atSkipPickEmit bool
 
+var errNoCarrier = fmt.Errorf("no carrier worked")
+
 // auto_iran_front — token: test everything, ranked table, choose.
 func autoIranFront(tok Token) (atChoice, error) {
 	var c atChoice
@@ -3226,7 +3243,7 @@ func autoIranFront(tok Token) (atChoice, error) {
 	rank := autoRefine(atRank(av, ar, ""))
 	if len(rank) == 0 {
 		atNone()
-		return c, fmt.Errorf("no carrier worked")
+		return c, errNoCarrier
 	}
 	atTable(Stdout, av, ar, rank, atMB, atSecs)
 	sel, err := atChoose(rank, NonInteractive, NI.Pick)
@@ -3362,7 +3379,7 @@ func atUseTested(tok Token, labels string) (atChoice, error) {
 	}
 	atPicks = append(atPicks[:0], want...)
 	if host, _ := SplitHP(strings.SplitN(tok.Peer, ",", 2)[0]); host != "" {
-		if l := linkTo(host); l != "" {
+		if l := linkTo(mainHost(host)); l != "" {
 			_, _, atDone = AutoResults(l)
 		}
 	}
@@ -3704,6 +3721,7 @@ func autoApply(name string, ch atChoice, tuneKeys []string) error {
 		Ok(fmt.Sprintf("CONNECTED — %s", ch.Label))
 		os.Remove(bak)
 		atSaveUse(name)
+		ip6Tidy(name)
 		return nil
 	}
 	Warn("Not connected yet; restoring the previous config.")
@@ -4014,6 +4032,10 @@ func autoRetest(name string) error {
 	atSaveResults(name)
 	if len(rank) == 0 {
 		envLogger("wattun-heal", "retest of "+name+": no connection type works right now")
+		if _, v6 := ip6Pair(name); v6 != "" && !IsReverse(name) { // all of it was over IPv6: the next retest gets IPv4
+			_ = ipv6Off(name, "")
+			setIP6Pair(name, "", "", "Auto-heal went back to IPv4: no carrier worked over IPv6.")
+		}
 		return nil
 	}
 	cur := autoCurrentKey(name)

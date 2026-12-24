@@ -37,7 +37,7 @@ func runPanel(ctx context.Context, file string) error {
 type mgrBackend struct{}
 
 func (mgrBackend) Host() panel.Host {
-	h := panel.Host{Version: wat.Version, IP: mgr.PublicIPCached(), Role: mgr.ServerSide()}
+	h := panel.Host{Version: wat.Version, IP: mgr.PublicIPCached(), IP6: sysutil.PublicIPv6(), Role: mgr.ServerSide()}
 	h.Name, _ = os.Hostname()
 	hostRes(&h)
 	h.ClockNTP = clockSynced()
@@ -210,7 +210,8 @@ func buildScepterHostInfo(tun string) map[string]any {
 	// cpu_pct (4.6.7): real /proc/stat CPU utilization so the exit server gauge does not misread Linux loadavg as 100% CPU.
 	// daemon (4.7.0): whether this server is running single-daemon mode (wattund.service).
 	info := map[string]any{"load1": h.Load1, "cpus": h.CPUs, "mem_pct": h.MemPct, "disk_pct": h.DiskPct, "uptime_s": h.Uptime,
-		"ip": mgr.OwnPublicIP(), "tunnel": tun, "wat_mem_mb": watMem, "wat_procs": watProcs, "daemon": activeSupervisor() != nil,
+		"ip": mgr.OwnPublicIP(), "ip6": sysutil.PublicIPv6(), // ip6 (5.0.2): what the IPv6 switch dials, "" = none here
+		"tunnel": tun, "wat_mem_mb": watMem, "wat_procs": watProcs, "daemon": activeSupervisor() != nil,
 		// 5.0.0: swap (-1 = none) and the default interface's byte counters (-1 = unknown), for the panel's history
 		"mem_mb": h.MemMB, "swap_pct": h.SwapPct, "swap_mb": h.SwapMB, "net_rx": h.NetRx, "net_tx": h.NetTx}
 	if cpu >= 0 {
@@ -632,7 +633,9 @@ func askKharej(k *panel.Kharej, via string) error {
 			}
 			return -1
 		}
+		ip6, _ := m["ip6"].(string)
 		k.Res = &panel.Host{
+			IP6:   ip6,
 			MemMB: f("mem_mb"), SwapPct: opt("swap_pct"), SwapMB: f("swap_mb"), NetRx: opt("net_rx"), NetTx: opt("net_tx"),
 			Load1: f("load1"), CPUs: int(f("cpus")), MemPct: f("mem_pct"), DiskPct: f("disk_pct"), Uptime: int64(f("uptime_s")),
 			CPUPct: cpuPct, WatCPUPct: f("wat_cpu_pct"), WatMemMB: f("wat_mem_mb"), WatProcs: int(f("wat_procs")),

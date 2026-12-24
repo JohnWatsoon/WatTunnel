@@ -57,7 +57,7 @@ func Run(args []string) int {
 	}
 	switch cmd {
 	case "kharej", "iran", "cdn-tune", "auto-test", "auto-use", "tune-live", "bond-mode", "delete", "uninstall", "matrix", "auto-retest", "bond-retest", "bond-add-rev", "bond-del-rev", "auto-prune",
-		"pair-token", "add-kharej", "remove-kharej":
+		"pair-token", "add-kharej", "remove-kharej", "ipv6":
 		for _, a := range args {
 			if a == "--yes" {
 				NonInteractive = true
@@ -376,6 +376,19 @@ func runCommand(cmd string, args []string) int {
 			return 1
 		}
 		return dispatch("auto_ip", name, pos(args, 1))
+	case "ipv6": // the switch (5.0.2): ipv6 NAME [on|off] [ADDR]
+		if !NeedTunnel(posNI(args, 0)) {
+			return 1
+		}
+		if posNI(args, 1) != "" && !jobLock() {
+			return 1
+		}
+		return errRC(ipv6Cmd(posNI(args, 0), posNI(args, 1), posNI(args, 2)))
+	case "reverse-address": // the exit server's half of it, started by reverse.address
+		if !NeedTunnel(name) {
+			return 1
+		}
+		return errRC(reverseMove(name, pos(args, 1)))
 	case "auto-widen":
 		if !NeedTunnel(posNI(args, 0)) {
 			return 1

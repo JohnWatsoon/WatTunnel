@@ -6,7 +6,7 @@ import {dial} from './charts.js';
 import {go,redraw} from './app.js';
 import {newTunnel} from './wizard.js';
 import {testPick,presetName} from './carriers.js';
-export const KIND={speedtest:['gauge','Speed tests','speed'],retest:['swap','Carrier tests','test'],tune:['gear','Tuning','tune'],update:['down','','other'],backup:['box','','other'],restore:['up','','other'],create:['plus','','other'],pair:['server','','other'],delete:['trash','','other'],diagnose:['pulse','','other'],bond:['stack','','other'],preset:['eye','','other'],actest:['eye','','other'],use:['swap','','other'],rename:['pen','','other']};
+export const KIND={speedtest:['gauge','Speed tests','speed'],retest:['swap','Carrier tests','test'],tune:['gear','Tuning','tune'],update:['down','','other'],backup:['box','','other'],restore:['up','','other'],create:['plus','','other'],pair:['server','','other'],delete:['trash','','other'],diagnose:['pulse','','other'],bond:['stack','','other'],preset:['eye','','other'],actest:['eye','','other'],use:['swap','','other'],rename:['pen','','other'],ipv6:['swap','','other']};
 const kind=j=>KIND[j.kind]||['bolt','','other'];
 /* ---- the log, read once per change ---- */
 const strip=l=>l.replace(/\x1b\[[0-9;]*m/g,'');

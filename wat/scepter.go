@@ -1206,7 +1206,8 @@ var scepterCmds = map[string]scepterCmd{
 	"limits.set":       {minCap: CapManage, fn: cmdLimitsSet, needsOps: true},
 	"limits.reset":     {minCap: CapManage, fn: cmdLimitsReset, needsOps: true},
 	"auto.reverse":     {minCap: CapManage, fn: cmdAutoReverse, needsOps: true},
-	"preset.list":      {minCap: CapManage, fn: cmdPresetList}, // the catalog is engine-owned: no ops, no phase-B server needed
+	"reverse.address":  {minCap: CapManage, fn: cmdReverseAddress, needsOps: true}, // 5.0.2
+	"preset.list":      {minCap: CapManage, fn: cmdPresetList},                     // the catalog is engine-owned: no ops, no phase-B server needed
 	"preset.apply":     {minCap: CapManage, fn: cmdPresetApply, needsOps: true},
 	"tunnel.keyrotate": {minCap: CapManage, fn: cmdTunnelKeyRotate, needsOps: true},
 
@@ -2096,6 +2097,26 @@ func cmdAutoReverse(ss *ScepterState, req ScepterRequest) (map[string]any, int) 
 		return nil, CodeUnknownCmd
 	}
 	return ar.AutoReverse(name, ip)
+}
+
+type reverseAddressOps interface {
+	ReverseAddress(name, ip string) (map[string]any, int)
+}
+
+// cmdReverseAddress: reverse.address {name, ip?} moves the exit half of a reverse tunnel to another address of the entry
+// server, checks the link and goes back to the old address by itself when none comes up (5.0.2). It answers before it
+// starts, since the link that carries the answer is the one it restarts. Without ip it only tells the address in use.
+func cmdReverseAddress(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
+	name, ok := argString(req.Args, "name")
+	ip, ok2 := argString(req.Args, "ip")
+	if !ok || !ok2 || name == "" {
+		return nil, CodeBadRequest
+	}
+	ra, ok := ss.ops.(reverseAddressOps)
+	if !ok {
+		return nil, CodeUnknownCmd
+	}
+	return ra.ReverseAddress(name, ip)
 }
 
 // ---- remote carrier work (phase C) ----

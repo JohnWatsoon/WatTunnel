@@ -729,6 +729,7 @@ func changePeer(n string) bool {
 		v = JoinHP(h, strconv.Itoa(atoi(p)))
 	}
 	SetValue(n, "peer", v)
+	ip6Tidy(n)
 	return restart("")
 }
 

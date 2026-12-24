@@ -1,9 +1,10 @@
 // Tunnels: cards that do everything, the page of one tunnel, and every action on a tunnel or its ports.
 import {h,$$,ico,btn,ib,tip,tb,card,small,row,seg,pickOne,toggle,menu,dlg,fx,info,ask,head,live,onLeave,part,odo,pillOf,rate,mb,bytes,dur,when,ago,toast,modal,nowS} from './ui.js';
-import {S,act,get,enc,tunnels,tun,placeOf,cityOf,hereName,statusOf,isUp,blockedOf,colOf,portsOf,usedPorts,loadPorts,todayOf,loadOverview,stale,toastErr,askMe} from './store.js';
+import {S,act,get,enc,tunnels,tun,placeOf,cityOf,hereName,statusOf,isUp,blockedOf,colOf,portsOf,usedPorts,loadPorts,todayOf,loadOverview,stale,toastErr,askMe,onJobs} from './store.js';
 import {liveCard,mini,ribbonOf,unit,bootView,wdOf} from './live.js';
 import {runSpeed,runTune,askTest,tool,jobsCard,tokenBox,useCarrier,lastResults} from './jobs.js';
 import {newTunnel} from './wizard.js';
+import {carLabel} from './carriers.js';
 import {go,redraw} from './app.js';
 const P=n=>'tunnels/'+enc(n);
 export const pill=t=>{const [c,w]=statusOf(t);return pillOf(c,w)};
@@ -45,6 +46,7 @@ function toolsOf(t){const c=t.carrier||'',ir=iran(t),pool=/^(tcp|tls|ws|wss|h2|h
   ['pulse','Why is it slow?','Checks the link, loss, limits and both servers',()=>diagnose(t)],
   ['plus','Add a port',ir?'One more port for your users':'One more port the entry server may use',()=>addPort(t)],
   ['list','Edit all ports','The whole list as text',()=>editPorts(t)],
+  ir&&['route','IPv6','Turn it on or off for this tunnel',()=>go('tunnels/'+t.name+'/settings')],
   ir&&['route','Move ports','Hand ports over to another tunnel',()=>movePorts(t)],
   ['gauge','Limit a port','Speed cap or quota',()=>limitPort(t)],
   ['key','Show token','To set this tunnel up again',()=>showToken(t)],
@@ -127,6 +129,10 @@ function settings(t){const n=t.name,wrap=h('div.scol.ts'),bar=h('div.apply',{hid
   const load=async()=>{const j=await get(P(n)+'/settings');if(!j||!j.options)return wrap.replaceChildren(h('section.card.sc',null,h('p.mut',null,'Could not read the settings.')));for(const k in pend)delete pend[k];edits.n=0;bar.hidden=true;const O=j.options,secs=[];
     const first=[row('Start at boot','Comes back by itself after this server reboots.',toggle('Start at boot',j.boot,async v=>{const r=await act(P(n)+'/boot',{body:{on:v}});if(!r)return false;loadOverview()}))];
     if(j.presets&&j.presets.length){const cur=(j.presets.find(p=>j.ac_where==='here'&&acIs(j.ac_now,p.value))||{}).value||'';first.push(h('div.set.sm.wide',null,h('div',null,h('b',null,'Anti-censorship'),h('p',null,j.ac_where==='kharej'?'This tunnel is reverse, so it is set on the exit server.':'Hides the start of each connection from filters.')),pickOne([...(cur?[]:[['',j.ac_where==='kharej'?'Pick a preset':'Custom']]),...j.presets.map(p=>[p.value,p.label])],cur,v=>{const p=j.presets.find(x=>x.value===v);if(!p)return;act(P(n)+'/ac-preset',{body:{preset:v},title:'Anti-censorship: '+p.label,confirm:(p.hint?p.hint[0].toUpperCase()+p.hint.slice(1)+'. ':'')+(j.ac_where==='kharej'?'The exit server applies it and goes back if the tunnel does not come up.':n+' restarts with it, so open connections drop for a few seconds.'),ok:'Apply'}).then(x=>x?setTimeout(()=>wrap.isConnected&&load(),x.job?6000:1500):load())},'Anti-censorship preset')));if(j.ac_where==='here')first.push(row('What passes the filter','Tries each disguise against this route.',btn('Test it','',()=>act(P(n)+'/ac-test'),'eye')))}
+    const v6=j.ipv6;if(v6){const sw=toggle('IPv6 between the servers',v6.link,async on=>{const r=await act(P(n)+'/ipv6',{body:{on},title:on?'Move '+n+' to IPv6?':'Move '+n+' back to IPv4?',confirm:!on?'Open connections drop for a few seconds.':v6.test?'Its carrier, '+carLabel(t.carrier)+', works on IPv4 only, so the other carriers are tested over IPv6 first and the best one is used. That takes a few minutes, and '+n+' keeps running.':'Open connections drop for a few seconds. If IPv6 does not connect, '+n+' goes back to IPv4 by itself.',ok:on?'Use IPv6':'Use IPv4'});
+        if(r&&r.job){const off=onJobs(()=>{const q=S.jobs.find(x=>x.id===r.job);if(q&&q.state!=='running'){off();if(wrap.isConnected&&!edits.n)load()}})}return false});sw.disabled=!!v6.why;
+      first.push(row('IPv6 between the servers',v6.why||v6.note||(v6.link?'On. '+n+' goes back to IPv4 by itself if IPv6 stops working.':'Connects this server to the exit server over IPv6.'),sw));
+      if(v6.users)first.push(row('IPv6 for your users','Always on. They can use this address too.'+(v6.warn?' '+v6.warn:''),h('span',{css:{'max-width':'21ch','overflow-wrap':'anywhere','text-align':'right'}},v6.users)))}
     secs.push(['General',first]);
     const draw=()=>{const k=Object.keys(pend);edits.n=k.length;bar.hidden=!k.length;if(!k.length)return;const both=k.some(x=>O.find(o=>o.key===x).both_ends),only=k.length===1&&'max-mbps' in pend;bar.replaceChildren(h('span',null,h('b',null,k.length+(k.length>1?' changes':' change')),h('span.mut',null,' '+k.map(x=>{const o=O.find(q=>q.key===x);return o.label+': '+labelOf(o,pend[x])}).join(', '))),h('div.wb',null,btn('Discard','',load),btn(only?'Apply':'Apply and restart','pri',()=>act(P(n)+'/settings',{method:'PUT',body:{set:{...pend}},title:'Apply '+k.length+(k.length>1?' changes?':' change?'),confirm:only?'The new speed limit is saved on both servers when they are paired, and applies within a few seconds.':(both?'The exit server changes first; if it refuses, nothing changes here. ':'')+n+' restarts once, so open connections drop for a few seconds.',ok:only?'Apply':'Apply and restart'}).then(r=>{if(r){toast(r.note||'Applied. '+n+' restarted.');loadOverview();load()}}))))};
     [...new Set(O.map(o=>o.group))].forEach(g=>secs.push([g,O.filter(o=>o.group===g).map(o=>{const box=h('div.optc'),b=h('div');const paint=()=>{const v=o.key in pend?pend[o.key]:o.value,known=o.choices.some(c=>c.value===v),set=x=>{if(x===o.value)delete pend[o.key];else pend[o.key]=x;paint();draw()};box.classList.toggle('chg',o.key in pend);
