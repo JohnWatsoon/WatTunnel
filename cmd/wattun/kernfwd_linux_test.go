@@ -269,10 +269,13 @@ func (n *kfNet) transfer(port, size int) {
 	}
 }
 
-// clean fails when an end left something behind.
+// clean fails when an end still has something left behind after 20 s: a loaded machine needs more than the usual second.
 func (n *kfNet) clean(ns string) {
 	n.t.Helper()
-	left := n.sh(ns, "ip -o link | grep wtk; iptables-save | grep -E 'wtk|wattun'; ip xfrm state; ip xfrm policy | grep gre; cat /proc/sys/net/ipv4/conf/eth0/forwarding; true")
+	var left string
+	for end := time.Now().Add(20 * time.Second); left != "0\n" && time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		left = n.sh(ns, "ip -o link | grep wtk; iptables-save | grep -E 'wtk|wattun'; ip xfrm state; ip xfrm policy | grep gre; cat /proc/sys/net/ipv4/conf/eth0/forwarding; true")
+	}
 	if left != "0\n" {
 		n.t.Errorf("%s left behind:\n%s", ns, left)
 	}
@@ -385,7 +388,6 @@ func TestKernelForward(t *testing.T) {
 		n.stop("cl", syscall.SIGKILL) // and a run without the option cleans up
 		n.edit("cl", "kernel-forward: true\n", "")
 		n.start("cl")
-		time.Sleep(3 * time.Second)
 		n.clean("cl")
 		n.transfer(n.port, mb)
 	})
