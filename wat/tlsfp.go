@@ -157,6 +157,11 @@ type tlsEngine struct {
 	logf  func(string, ...any)
 	dialF func(ctx context.Context, addr string) (net.Conn, error) // test seam: the TCP dial
 
+	// TLS 1.3 tickets for the standard library's handshake: without them every pool redial paid a full ECDHE round trip
+	// (3.3.8). One cache per engine, never one per process: a resumed connection skips VerifyPeerCertificate, so a ticket
+	// another tunnel got would let this one connect past its -tls-pin.
+	tickets tls.ClientSessionCache
+
 	notedMu sync.Mutex
 	noted   map[string]bool
 }
@@ -169,7 +174,8 @@ func newTLSEngine(o TLSClientOptions, alpn string) (*tlsEngine, error) {
 	if o.Frag < -1 || o.Frag > 1<<14 {
 		return nil, fmt.Errorf("-tls-frag must be -1..16384 (-1 = mid-SNI split), got %d", o.Frag)
 	}
-	e := &tlsEngine{o: o, alpn: alpn, fp: fp, logf: o.Logf, noted: map[string]bool{}}
+	e := &tlsEngine{o: o, alpn: alpn, fp: fp, logf: o.Logf, noted: map[string]bool{},
+		tickets: tls.NewLRUClientSessionCache(64)}
 	if fp == "random" { // one browser per process, like a real client sticks to its own
 		fp = []string{"chrome", "firefox", "safari", "edge"}[rand.IntN(4)]
 		e.fp = fp
@@ -319,6 +325,7 @@ func (e *tlsEngine) handshake1(ctx context.Context, raw net.Conn, sni string, ec
 	}
 	cfg := e.o.config()
 	cfg.ServerName = sni
+	cfg.ClientSessionCache = e.tickets
 	if e.alpn != "" {
 		cfg.NextProtos = []string{e.alpn}
 	}

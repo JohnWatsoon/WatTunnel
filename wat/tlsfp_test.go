@@ -866,3 +866,53 @@ func TestSmallClientHelloUnderFingerprint(t *testing.T) {
 		}
 	}
 }
+
+// One process runs many tunnels. A session ticket that one of them got from a server must not let another one skip its
+// tls-pin check there: crypto/tls does not ask VerifyPeerCertificate on a resumed connection.
+func TestTLSTicketsStayInTheirPool(t *testing.T) {
+	cert, err := SelfSignedCert()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); c.Write([]byte("x")); io.Copy(io.Discard, c) }()
+		}
+	}()
+	dial := func(e *tlsEngine) (resumed bool, err error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		c, err := e.dial(ctx, ln.Addr().String())
+		if err != nil {
+			return false, err
+		}
+		defer c.Close()
+		_, err = io.ReadFull(c, make([]byte, 1)) // the ticket comes before the first byte
+		return c.(*tls.Conn).ConnectionState().DidResume, err
+	}
+	engine := func(pin []byte) *tlsEngine {
+		e, err := newTLSEngine(TLSClientOptions{ServerName: "tickets.example", PinSHA256: pin}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	open := engine(nil)
+	for i, want := range []bool{false, true} { // within one pool a redial still resumes
+		if resumed, err := dial(open); err != nil || resumed != want {
+			t.Fatalf("dial %d: resumed %v err %v", i, resumed, err)
+		}
+	}
+	if resumed, err := dial(engine(make([]byte, 32))); err == nil {
+		t.Errorf("a tunnel with the wrong pin connected (resumed: %v)", resumed)
+	}
+}
