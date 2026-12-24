@@ -81,7 +81,7 @@ func TestBridgeBidirectional(t *testing.T) {
 		_, _ = conn.Write(append(req, trailer...))
 	}()
 
-	tun := newMultiRig(t, 1, 0, newAllow(t.Context(), strconv.Itoa(echoPort), ""))
+	tun := newMultiRig(t, 1, 0, newAllow(t.Context(), strconv.Itoa(echoPort), "", nil))
 	st, err := tun.pick().OpenStream()
 	if err != nil {
 		t.Fatal(err)

@@ -271,6 +271,15 @@ type portStat struct {
 
 	mu    sync.Mutex
 	conns map[net.Conn]struct{}
+
+	reg *registry // the tunnel it belongs to, for dbg (nil in tests)
+}
+
+// dbg logs for `debug: true`.
+func (p *portStat) dbg(f string, a ...any) {
+	if p.reg != nil && p.reg.debug {
+		p.reg.logf(f, a...)
+	}
 }
 
 func (p *portStat) exceeded() bool {
@@ -562,7 +571,15 @@ func (p *portStat) setLimit(ls limitSpec) {
 	}
 }
 
+// registry is what one tunnel counts and where it logs. One process runs many tunnels, so none of this is a package
+// variable.
 type registry struct {
+	logf  func(string, ...any) // set, like debug, before any traffic
+	debug bool
+
+	udpRejected atomic.Uint64 // server: datagrams for a port that is not allowed
+	udpCapDrops atomic.Uint64 // UDP flows refused because the cap was reached
+
 	mu     sync.Mutex
 	stats  map[string]*portStat // "c:20001" / "s:20001"
 	limits map[int]limitSpec
@@ -589,7 +606,7 @@ type registry struct {
 var portReg = newRegistry()
 
 func newRegistry() *registry {
-	return &registry{stats: map[string]*portStat{}, limits: map[int]limitSpec{}, loaded: map[int]int64{}, pstart: map[int]int64{}}
+	return &registry{logf: log.Printf, stats: map[string]*portStat{}, limits: map[int]limitSpec{}, loaded: map[int]int64{}, pstart: map[int]int64{}}
 }
 
 func (r *registry) get(side string, port int) *portStat {
@@ -598,10 +615,20 @@ func (r *registry) get(side string, port int) *portStat {
 	return r.getLocked(side+":"+strconv.Itoa(port), port)
 }
 
+// udpFlows is how many UDP flows the tunnel has open.
+func (r *registry) udpFlows() (n int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, p := range r.stats {
+		n += p.udpFlows.Load()
+	}
+	return n
+}
+
 func (r *registry) getLocked(k string, port int) *portStat {
 	p := r.stats[k]
 	if p == nil {
-		p = &portStat{port: port}
+		p = &portStat{port: port, reg: r}
 		p.qused.Store(r.loaded[port])
 		if t, ok := r.tot[k]; ok {
 			p.baseUp, p.baseDown, p.baseConns = t[0], t[1], t[2]
@@ -664,7 +691,7 @@ func (r *registry) rollPeriods(now time.Time) bool {
 					p.qused.Store(0)
 				}
 			}
-			log.Printf("port %d: new %s quota period, usage reset", port, ls.Period)
+			r.logf("port %d: new %s quota period, usage reset", port, ls.Period)
 			rolled = true
 		} else if ok {
 			continue
@@ -686,7 +713,7 @@ func (r *registry) loadQuota(path string) {
 	// period starts sit in the same map as "period:PORT" keys: a pre-3.3.6 loader skips keys that are not a number
 	var m map[string]int64
 	if json.Unmarshal(b, &m) != nil {
-		log.Printf("quota state %s: unreadable, starting from zero", path)
+		r.logf("quota state %s: unreadable, starting from zero", path)
 		return
 	}
 	r.mu.Lock()
@@ -724,7 +751,7 @@ func (r *registry) loadTotals(path string, sess func() (in, out uint64)) {
 	if hostID != "" {
 		idPath := path + ".host"
 		if b, err := os.ReadFile(idPath); err == nil && strings.TrimSpace(string(b)) != hostID {
-			log.Printf("traffic totals %s: written on another machine, starting from zero", path)
+			r.logf("traffic totals %s: written on another machine, starting from zero", path)
 			_ = os.Remove(path)
 		}
 		_ = os.WriteFile(idPath, []byte(hostID+"\n"), 0o600)
@@ -734,7 +761,7 @@ func (r *registry) loadTotals(path string, sess func() (in, out uint64)) {
 		return
 	}
 	if json.Unmarshal(b, &r.tot) != nil {
-		log.Printf("traffic totals %s: unreadable, starting from zero", path)
+		r.logf("traffic totals %s: unreadable, starting from zero", path)
 		r.tot = map[string][3]int64{}
 		return
 	}
@@ -776,7 +803,7 @@ func (r *registry) saveTotals() {
 	tmp := path + ".tmp"
 	if os.WriteFile(tmp, b, 0o600) == nil {
 		if err := os.Rename(tmp, path); err != nil {
-			log.Printf("traffic totals: %v", err)
+			r.logf("traffic totals: %v", err)
 		} else {
 			r.lastTotJSON = b
 		}
@@ -814,7 +841,7 @@ func (r *registry) save() {
 	tmp := r.path + ".tmp"
 	if os.WriteFile(tmp, b, 0o600) == nil {
 		if err := os.Rename(tmp, r.path); err != nil {
-			log.Printf("quota state: %v", err)
+			r.logf("quota state: %v", err)
 		} else {
 			r.lastQuotaJSON = b
 		}

@@ -303,16 +303,6 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			}
 		}
 	}
-	localDebug := *debug
-	if !opts.daemonMode {
-		debugOn = localDebug
-	}
-	dbgLog := func(f string, a ...any) {
-		if localDebug {
-			logf(f, a...)
-		}
-	}
-	_ = dbgLog
 	// F19 (3.3.0): which keys the config file set, so a shaped carrier can tell its -listen default (:4443, the udp
 	// carrier's) from an operator's explicit choice.
 	cfgKeys := map[string]bool{}
@@ -364,9 +354,6 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	localDNSUpstream := ""
 	if *dnsUpstream != "" {
 		localDNSUpstream = withDefaultPort(*dnsUpstream, 53)
-		if !opts.daemonMode {
-			dnsRelayUpstream = localDNSUpstream
-		}
 	}
 	if *allowList != "" {
 		if _, _, err := parseAllowList(*allowList); err != nil {
@@ -396,7 +383,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		if err := prepareStateDir(*stateDir); err != nil {
 			return fmt.Errorf("-state-dir: %v", err)
 		}
-		log.Printf("state files in %s", *stateDir)
+		logf("state files in %s", *stateDir)
 	}
 	fecOn, fecOff, err := fecGatePct(*fecOnLoss, *fecOffLoss)
 	if err != nil {
@@ -566,7 +553,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	if *metrics != "" {
 		fixed, changed := loopbackMetricsAddr(*metrics)
 		if changed {
-			log.Printf("metrics: %s is not a loopback address; serving on %s instead (it exposes stats, pprof and /speedtest)", *metrics, fixed)
+			logf("metrics: %s is not a loopback address; serving on %s instead (it exposes stats, pprof and /speedtest)", *metrics, fixed)
 		}
 		*metrics = fixed
 	}
@@ -587,7 +574,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			if _, mp, _ := net.SplitHostPort(*metrics); mp != "" && mp == dp {
 				return fmt.Errorf("-decoy %s is this tunnel's own metrics address; point it at a public web server", *decoy)
 			}
-			log.Printf("warning: -decoy %s is a loopback service: everyone who reaches the tunnel port can reach it; never point it at a wattun metrics port", *decoy)
+			logf("warning: -decoy %s is a loopback service: everyone who reaches the tunnel port can reach it; never point it at a wattun metrics port", *decoy)
 		}
 		httpLis := false
 		for _, n := range bases {
@@ -595,7 +582,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			httpLis = httpLis || httpCarrier[b] && server != (*reverse || r)
 		}
 		if !httpLis {
-			log.Printf("warning: -decoy is ignored: this side does not listen with a ws|wss|h2|h2c|grpc carrier")
+			logf("warning: -decoy is ignored: this side does not listen with a ws|wss|h2|h2c|grpc carrier")
 		}
 	}
 	hp := wat.HostProfile()
@@ -620,7 +607,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		}
 	}
 	if !opts.daemonMode && nTun > 1 && hp.TotalRAMMB > 0 && (*memBudget <= 0 || os.Getenv("GOMEMLIMIT") == "") {
-		log.Printf("%d tunnel configs in %s: memory defaults split %d ways (limit %d MB, mem-budget %d MB unless set)", nTun, filepath.Dir(*cfgPath), nTun, memLim>>20, memBud>>20)
+		logf("%d tunnel configs in %s: memory defaults split %d ways (limit %d MB, mem-budget %d MB unless set)", nTun, filepath.Dir(*cfgPath), nTun, memLim>>20, memBud>>20)
 	}
 	autoConns := *conns <= 0
 	if autoConns {
@@ -700,14 +687,14 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			return err
 		}
 		if anyRev {
-			log.Printf("warning: -allow-clients is ignored with -reverse or a -rev carrier: the server dials the client, so a session's source address is not the client's")
+			logf("warning: -allow-clients is ignored with -reverse or a -rev carrier: the server dials the client, so a session's source address is not the client's")
 		} else if cdn := allowClientsCDN(bases, *sni); cdn != "" {
 			// M11 (3.3.0): with a CDN/proxy carrier the source the server sees is the edge's address, so a list would
 			// reject every real client. That is a guaranteed lock-out, not a warning: refuse it at startup.
 			return fmt.Errorf("-allow-clients cannot be used with %s: the server sees the CDN/proxy address, not the client's, so every real client would be rejected; filter at the proxy or use a direct carrier", cdn)
 		} else {
 			allowClientPrefixes = ps
-			log.Printf("clients allowed from %d prefix(es) (-allow-clients restricts holders of the PSK/token to these source IPs)", len(ps))
+			logf("clients allowed from %d prefix(es) (-allow-clients restricts holders of the PSK/token to these source IPs)", len(ps))
 		}
 	}
 	// W7/F13 (3.3.0): opt-in traffic shaping. Both are off by default and validate their own bounds here; nothing is
@@ -725,19 +712,19 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		return err
 	}
 	if noiseBpsVal == 0 && *noiseWindow != "" {
-		log.Printf("warning: -noise-window is ignored without -noise")
+		logf("warning: -noise-window is ignored without -noise")
 	}
 	if shapeFrac > 0 && len(names) > 1 {
-		log.Printf("warning: -shape-data is ignored on bonded carriers: a bond sizes each packet for the path it takes")
+		logf("warning: -shape-data is ignored on bonded carriers: a bond sizes each packet for the path it takes")
 	}
 	if shapeFrac > 0 {
-		log.Printf("shape-data: padding stream-data packets with up to %.0f%% extra bytes", shapeFrac*100)
+		logf("shape-data: padding stream-data packets with up to %.0f%% extra bytes", shapeFrac*100)
 	}
 	if noiseBpsVal > 0 {
 		if noiseFrom == 0 && noiseTo == 0 {
-			log.Printf("noise: up to %.0f B/s of filler while idle (all day)", noiseBpsVal)
+			logf("noise: up to %.0f B/s of filler while idle (all day)", noiseBpsVal)
 		} else {
-			log.Printf("noise: up to %.0f B/s of filler while idle (window %02d:%02d-%02d:%02d)", noiseBpsVal, noiseFrom/60, noiseFrom%60, noiseTo/60, noiseTo%60)
+			logf("noise: up to %.0f B/s of filler while idle (window %02d:%02d-%02d:%02d)", noiseBpsVal, noiseFrom/60, noiseFrom%60, noiseTo/60, noiseTo%60)
 		}
 	}
 	// -fake-sni implies -tls-small-ch (2.10.11: large post-quantum hellos were dropped on a live path), unless the
@@ -778,26 +765,35 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	var desyncMu sync.Mutex
 	desyncByPeer := map[string]*wat.Desync{}
 	desyncNone := map[string]bool{} // peers the probe found unfiltered: no fake-SNI at all
+	defer func() {                  // a stopped tunnel must not leave its sniffers in the daemon
+		desyncMu.Lock()
+		defer desyncMu.Unlock()
+		for _, d := range desyncByPeer {
+			d.Close()
+		}
+	}()
+	var filterProfile atomic.Pointer[wat.FilterProfile] // fake-mode auto's startup verdict (2.9.0)
+	filterProfile.Store(&wat.FilterProfile{})
+	var rawSendFails atomic.Uint64 // fake-SNI fires that never left the host (2.10.9)
 	getDesync := func(peer, carrier string) (*wat.Desync, error) {
 		if *fakeSNI == "" {
 			return nil, nil
 		}
-		wat.SetNote(log.Printf) // a failed raw send must be heard: the real SNI would go out unprotected
 		desyncMu.Lock()
 		defer desyncMu.Unlock()
 		if d := desyncByPeer[peer]; d != nil || desyncNone[peer] {
 			return d, nil
 		}
-		mode := *fakeMode
-		if mode == "auto" { // measure the route once at startup, pick the mode from the verdict (3.0.0: by acked bytes)
-			mode = wat.ProbeFakeMode(wat.DesyncConfig{SNI: *fakeSNI, TTL: *fakeTTL}, peer, carrier,
-				wat.ProbeName(carrier, *sni, *host, peer), *path, log.Printf)
-			if mode == "none" {
+		dc := wat.DesyncConfig{SNI: *fakeSNI, Mode: *fakeMode, TTL: *fakeTTL, FakeIP: *fakeIP, Split: *fakeSplit, Logf: logf, SendFails: &rawSendFails}
+		if dc.Mode == "auto" { // measure the route once at startup, pick the mode from the verdict (3.0.0: by acked bytes)
+			fp := wat.ProbeFakeMode(dc, peer, carrier, wat.ProbeName(carrier, *sni, *host, peer), *path)
+			filterProfile.Store(&fp)
+			if dc.Mode = fp.Mode; dc.Mode == "none" {
 				desyncNone[peer] = true
 				return nil, nil
 			}
 		}
-		d, err := wat.NewDesync(wat.DesyncConfig{SNI: *fakeSNI, Mode: mode, TTL: *fakeTTL, FakeIP: *fakeIP, Split: *fakeSplit}, peer)
+		d, err := wat.NewDesync(dc, peer)
 		if err != nil {
 			return nil, err
 		}
@@ -841,7 +837,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				ic, err = wat.NewICMPIOType(server, peer, k, *icmpType)
 			} else if ic, err = wat.NewICMPIOReverse(server, true, peer, k, *icmpType); err == nil && server {
 				if peer == "" {
-					log.Printf("reverse icmp: no -peer (the client's IP) set, so this server only answers; set it so the client's replies are always solicited")
+					logf("reverse icmp: no -peer (the client's IP) set, so this server only answers; set it so the client's replies are always solicited")
 				}
 				ic.Knock(*lanes, 5*time.Second)
 			}
@@ -900,7 +896,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				}
 				pio = r
 			}
-			log.Printf("ptcp carrier: Phantom fake-TCP shape (probe-proven 2026-11-14, not field-measured as a carrier); both ends need 3.4.3")
+			logf("ptcp carrier: Phantom fake-TCP shape (probe-proven 2026-11-14, not field-measured as a carrier); both ends need 3.4.3")
 		case "spray":
 			// spray (3.4.3): raw-UDP 5-tuple rotation, the field-proven rotation (2026-11-20: 98.7% delivery,
 			// no tuple over 20 packets, 15k tuples, no block) as a carrier. One raw socket per end, no iptables,
@@ -927,7 +923,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				}
 				pio = r
 			}
-			log.Printf("spray carrier: raw-UDP 5-tuple rotation (rotation field-proven 2026-11-20, the carrier itself not field-measured yet); both ends need 3.4.3 and the same port range")
+			logf("spray carrier: raw-UDP 5-tuple rotation (rotation field-proven 2026-11-20, the carrier itself not field-measured yet); both ends need 3.4.3 and the same port range")
 		case "sit", "6to4", "xfrm-ipsec", "etherip", "l2tpv3":
 			// F19 phase 1 (3.3.0): raw-tier shaped carriers. wattun-internal wire shapes between two 3.3.0 peers
 			// (both ends need the same carrier name), not real 6in4/IPsec/EtherIP/L2TPv3; raw sockets are Linux+root.
@@ -942,7 +938,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				return nil, nil, fmt.Errorf("%s socket: %v", carrier, err)
 			}
 			pio, raw = r, r
-			log.Printf("%s carrier: wattun-internal F19 shape between two 3.3.0 wattun peers, not real %s", carrier, carrierRealName[carrier])
+			logf("%s carrier: wattun-internal F19 shape between two 3.3.0 wattun peers, not real %s", carrier, carrierRealName[carrier])
 		case "udp":
 			if rev && server { // 3.0.0: the server punches towards the client, which never sends first
 				raw, err = wat.NewUDPReverseServer(listen, peer, k)
@@ -1002,7 +998,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s socket: %v", carrier, err)
 			}
-			log.Printf("%s carrier: wattun-internal F19 shape between two 3.3.0 wattun peers, not real %s", carrier, carrierRealName[carrier])
+			logf("%s carrier: wattun-internal F19 shape between two 3.3.0 wattun peers, not real %s", carrier, carrierRealName[carrier])
 		case "tcp":
 			if lis {
 				ps, err = wat.NewTCPPoolServer(listen)
@@ -1044,7 +1040,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 					return nil, nil, fmt.Errorf("fake-sni: %v", derr)
 				}
 				tlsOpts := wat.TLSClientOptions{ServerName: *sni, PinSHA256: pin, NoPQ: smallCH,
-					Fingerprint: *tlsFP, ECH: *echMode, ECHCache: *echCache, Frag: *tlsFrag, Logf: log.Printf,
+					Fingerprint: *tlsFP, ECH: *echMode, ECHCache: *echCache, Frag: *tlsFrag, Logf: logf,
 					ECHLadder: ladderHook}
 				if srcNetIP != nil {
 					tlsOpts.LocalAddr = &net.TCPAddr{IP: srcNetIP}
@@ -1073,7 +1069,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				co := wat.HTTPClientOptions{Path: *path, Host: *host, Secure: secure, Headers: map[string]string{}, ProbeGuard: pgKey}
 				co.TLS.ServerName = *sni
 				co.TLS.NoPQ = smallCH
-				co.TLS.Fingerprint, co.TLS.ECH, co.TLS.Frag, co.TLS.Logf = *tlsFP, *echMode, *tlsFrag, log.Printf
+				co.TLS.Fingerprint, co.TLS.ECH, co.TLS.Frag, co.TLS.Logf = *tlsFP, *echMode, *tlsFrag, logf
 				co.TLS.ECHCache = *echCache
 				co.TLS.ECHLadder = ladderHook
 				if srcNetIP != nil {
@@ -1208,7 +1204,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			prof = pr.Profile()
 		}
 		if v, clamped := clampMaxPayload(maxPayload, prof); clamped {
-			log.Printf("-mtu %d is above the payload ceiling of carrier %q (%d B); using %d B", maxPayload, *carrier, v, v)
+			logf("-mtu %d is above the payload ceiling of carrier %q (%d B); using %d B", maxPayload, *carrier, v, v)
 			maxPayload = v
 		}
 	}
@@ -1269,10 +1265,10 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	var scepter *wat.ScepterState // the Scepter management state, armed below with a stored pairing (3.5.0)
 	if server {
 		if *nSess != 1 {
-			log.Printf("-sessions is a client option, ignored on the server")
+			logf("-sessions is a client option, ignored on the server")
 		}
 		if totalsPath != "" { // needs -config, like the other state files: <config>.pn
-			keepPNFloor(ctx, strings.TrimSuffix(totalsPath, ".totals.json")+".pn")
+			keepPNFloor(ctx, strings.TrimSuffix(totalsPath, ".totals.json")+".pn", logf)
 		}
 		srv = wat.NewServer(cfg, raw)
 		srv.MaxSessions = *maxSess
@@ -1344,7 +1340,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			} else if *latchPort > 0 {
 				host := latchPeerHost(pick(peerBy, *peer, bases[0]))
 				if host == "" {
-					log.Printf("scepter latch: latch-port %d set but the tunnel has no peer address; automatic revival off", *latchPort)
+					logf("scepter latch: latch-port %d set but the tunnel has no peer address; automatic revival off", *latchPort)
 				} else {
 					startLatchReviveCtx(ctx, &latchRevive{
 						alive: tun.alive, pair: cfg.Pairing,
@@ -1358,7 +1354,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		}
 		if *dnsListen != "" {
 			if h, _, err := net.SplitHostPort(*dnsListen); err == nil && !loopbackHost(h) {
-				log.Printf("dns-listen %s is not a loopback address: anyone who can reach it can resolve names through the tunnel (an open resolver); bind it to 127.0.0.1 unless that is intended", *dnsListen)
+				logf("dns-listen %s is not a loopback address: anyone who can reach it can resolve names through the tunnel (an open resolver); bind it to 127.0.0.1 unless that is intended", *dnsListen)
 			}
 			dnsCloser, err := startDNSListener(*dnsListen, func() *tunnel { return tunRef.Load() }, logf)
 			if err != nil {
@@ -1420,6 +1416,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		localLatchNow = &atomic.Pointer[latchMonitor]{}
 	}
 	reg := newRegistry()
+	reg.logf, reg.debug = logf, *debug
 	if !opts.daemonMode {
 		portReg = reg
 	}
@@ -1450,9 +1447,6 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	if server {
 		localSide = "s"
 	}
-	if !opts.daemonMode {
-		side = localSide
-	}
 	if quotaPath != "" { // F8: -state-dir/-state-save only move and time these files; their names stay <config>.*
 		reg.loadQuota(quotaPath)
 		reg.loadTotals(totalsPath, func() (uint64, uint64) { st := stats(); return st.BytesIn, st.BytesOut })
@@ -1465,10 +1459,10 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	logf("wattun %s up (ident base %d, lanes %d, max %.0f MB/s; host: %d CPU, %d MB RAM, %s tier, conns %d, sessions %d)",
 		*mode, wat.IdentBase(k), *lanes, *maxMB, hp.NumCPU, hp.TotalRAMMB, hp.Tier, *conns, *nSess)
 	if tun != nil && len(tun.list) > 1 {
-		log.Printf("%d sessions (new streams go to the least loaded live one)", len(tun.list))
+		logf("%d sessions (new streams go to the least loaded live one)", len(tun.list))
 	}
 	if len(names) > 1 {
-		log.Printf("bonded carriers: %s", strings.Join(names, " + "))
+		logf("bonded carriers: %s", strings.Join(names, " + "))
 	}
 
 	if *metrics != "" {
@@ -1592,11 +1586,10 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 						return len(tun.list)
 					}(),
 					"dgram_sent": st.DgramSent, "dgram_recv": st.DgramRecv, "dgram_dropped_queue": st.DgramDropQueue,
-					"dgram_dropped_size": st.DgramDropSize, "dgram_dropped_rx": st.DgramDropRx, "dgram_fragmented": st.DgramFragmented, "dgram_reassembled": st.DgramReassembled, "dgram_flows": udpFlowsActive.Load(),
-					"dgram_rejected": udpRejected.Load(), "dgram_flow_cap_drops": udpFlowCapDrop.Load(), "pool_slow_closed": pool.Slow, "pool_conn_deaths": pool.Deaths, "pool_drops": pool.Drops, "tcp_cc": tcpCC, "pool_conns": poolConns,
+					"dgram_dropped_size": st.DgramDropSize, "dgram_dropped_rx": st.DgramDropRx, "dgram_fragmented": st.DgramFragmented, "dgram_reassembled": st.DgramReassembled, "dgram_flows": reg.udpFlows(),
+					"dgram_rejected": reg.udpRejected.Load(), "dgram_flow_cap_drops": reg.udpCapDrops.Load(), "pool_slow_closed": pool.Slow, "pool_conn_deaths": pool.Deaths, "pool_drops": pool.Drops, "tcp_cc": tcpCC, "pool_conns": poolConns,
 					"conn_limit_drops": lim.drops.Load(), "conns_active": lim.active.Load(),
-					"filter_profile": wat.FilterProfileNow(), // fake-mode auto's startup verdict (2.9.0)
-					"raw_send_fails": wat.RawSendFails(),     // fake-SNI fires that never left the host (2.10.9)
+					"filter_profile": filterProfile.Load(), "raw_send_fails": rawSendFails.Load(),
 				}
 				// Flat aliases for the aggregates: encoding/json sorts the nested carriers/session_list before
 				// these keys, and the manager's grep|head -1 parser would otherwise read a nested value (M6).
@@ -1712,17 +1705,17 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	}()
 
 	if server {
-		al := newAllow(ctx, *allowList, *allowFile)
+		al := newAllow(ctx, *allowList, *allowFile, logf)
 		if fileCfg != nil && fileCfg.PortsSet { // the config's ports replace -allow-file / -allow-ports
 			al.setConfigPorts(fileCfg.tcpPorts(), fileCfg.udpPorts())
 		}
 		// M4: a flag-run server with no explicit allowlist source forwards every 127.0.0.1 port. Warn once and
 		// keep the documented default (the operator opts in with -allow-ports or a `ports:` list).
 		if (fileCfg == nil || !fileCfg.PortsSet) && *allowList == "" && *allowFile == "" && *allowLo <= 1 && *allowHi >= 65535 {
-			log.Printf("warning: server allows every target port 1-65535; set -allow-ports (or ports: in the config) to limit which localhost services a client can reach")
+			logf("warning: server allows every target port 1-65535; set -allow-ports (or ports: in the config) to limit which localhost services a client can reach")
 		}
 		if *cfgPath != "" {
-			w := &cfgWatcher{path: *cfgPath, known: known, skip: func(k string) bool { return explicit[k] }, interval: 3 * time.Second,
+			w := &cfgWatcher{path: *cfgPath, known: known, logf: logf, skip: func(k string) bool { return explicit[k] }, interval: 3 * time.Second,
 				onPorts: func(c *fileConfig) []error {
 					if !c.PortsSet { // ports: removed: fall back to -allow-ports/-allow-file, not an empty list
 						al.reset(*allowList)
@@ -1738,7 +1731,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 						mb = defaultMaxMB
 					}
 					srv.SetMaxBps(mb * 1e6)
-					log.Printf("config: max-mbps updated to %.2f MB/s (hot-reloaded)", mb)
+					logf("config: max-mbps updated to %.2f MB/s (hot-reloaded)", mb)
 				}}
 			w.start(fileCfg)
 			go w.runCtx(ctx)
@@ -1764,13 +1757,13 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				tunLabel := sysutil.TunnelOfConfig(*cfgPath)
 				scepter.SetHostInfo(func() map[string]any { return buildScepterHostInfo(tunLabel) })
 			}
-			log.Printf("scepter: management channel armed (pairing %s, capability %s, journal %s)", cfg.Pairing.UUIDString(), wat.CapName(cfg.Pairing.Caps), jp)
+			logf("scepter: management channel armed (pairing %s, capability %s, journal %s)", cfg.Pairing.UUIDString(), wat.CapName(cfg.Pairing.Caps), jp)
 			// The write side (3.5.0 phase B): real ops over this config dir and systemd. self is this unit's
 			// name; the ops refuse to edit it — the cockpit channel rides this very unit. known is the same
 			// config-key closure the cfgWatcher uses, so a remote create accepts exactly the keys this binary
 			// parses (and the standalone action flags stay out of created tunnels).
 			ops := newFileScepterOps(filepath.Dir(pairPath), unitName, known, logf)
-			ops.denyExtra = *scepterDenyPorts
+			ops.denyExtra, ops.latch = *scepterDenyPorts, localLatchNow
 			scepter.SetOps(ops)
 			if !kfOff {
 				kf.reg, kf.clientIP = reg, srv.ClientIP
@@ -1796,8 +1789,8 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				logf("scepter latch: latch-port %d ignored on a reverse tunnel (the exit server's own re-dial revives it)", *latchPort)
 			} else if *latchPort > 0 {
 				mon = startLatchCtx(ctx, &latchMonitor{pair: cfg.Pairing, scepter: scepter, alive: alive, port: *latchPort,
-					lo: *allowLo, hi: *allowHi, al: al, base: cfg, logf: logf}, localLatchNow)
-				log.Printf("scepter latch: watching port %d (arms %s after every unit of the pairing goes inactive)", *latchPort, latchArmAfter)
+					lo: *allowLo, hi: *allowHi, al: al, reg: reg, dnsUp: localDNSUpstream, base: cfg, logf: logf}, localLatchNow)
+				logf("scepter latch: watching port %d (arms %s after every unit of the pairing goes inactive)", *latchPort, latchArmAfter)
 			}
 			// F8-revoke (2026-11-22): watch the stored pairing — file gone/unparsable disarms, a changed file
 			// reloads. File-backed credentials watch it as their requirement (see the attach switch); a
@@ -1824,7 +1817,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				case <-ctx.Done(): // Close never closes New
 					return
 				case s := <-srv.New:
-					go serveLatchReg(s, *allowLo, *allowHi, al, scepter, nil, nil, reg, dbgLog, localDNSUpstream)
+					go serveLatch(s, *allowLo, *allowHi, al, scepter, nil, nil, reg, localDNSUpstream)
 					go serveDgramsReg(s, *allowLo, *allowHi, al, *udpIdle, reg)
 				}
 			}
@@ -1903,7 +1896,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				return fmt.Errorf("listen udp %s: %v", addr, err)
 			}
 			defer ul.Close()
-			log.Printf("forwarding udp %s -> server :%d", addr, target)
+			logf("forwarding udp %s -> server :%d", addr, target)
 		}
 		if *cfgPath != "" { // config ports: public port N -> server port N, added and removed live
 			uls := newUDPListeners(func(p, t int) (*udpListener, error) {
@@ -1914,7 +1907,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				addr := net.JoinHostPort(bindHost, strconv.Itoa(pub))
 				l, err := dc.listen(addr, t)
 				if err == nil {
-					log.Printf("forwarding udp %s -> server :%d", addr, t)
+					logf("forwarding udp %s -> server :%d", addr, t)
 				}
 				return l, err
 			})
@@ -1932,6 +1925,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				}
 				return ln, err
 			})
+			ls.logf, uls.logf = logf, logf
 			defer ls.Close()
 			defer uls.Close()
 			if cfgPorts {
@@ -1943,7 +1937,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 					return errs[0]
 				}
 			}
-			w := &cfgWatcher{path: *cfgPath, known: known, skip: func(k string) bool { return explicit[k] }, interval: 3 * time.Second,
+			w := &cfgWatcher{path: *cfgPath, known: known, logf: logf, skip: func(k string) bool { return explicit[k] }, interval: 3 * time.Second,
 				onLimits: func(c *fileConfig) { reg.applyLimits(c.Limits) },
 				onMaxMB: func(mb float64) {
 					kf.setCapped(mb > 0)
@@ -1951,14 +1945,14 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 						mb = defaultMaxMB
 					}
 					tun.setMaxBps(mb * 1e6)
-					log.Printf("config: max-mbps updated to %.2f MB/s (hot-reloaded)", mb)
+					logf("config: max-mbps updated to %.2f MB/s (hot-reloaded)", mb)
 				},
 				onPorts: func(c *fileConfig) []error {
 					var errs []error
 					kf.setPorts(c.tcpMaps(), *offset)
 					for _, e := range append(ls.apply(c.tcpMaps()), uls.apply(c.udpMaps())...) {
 						errs = append(errs, e)
-						log.Print(e)
+						logf("%v", e)
 					}
 					return errs
 				}}
@@ -2028,9 +2022,6 @@ func acceptLoopWith(ln net.Listener, lim *connLimiter, logf func(string, ...any)
 		}
 		ip := remoteIP(c.RemoteAddr())
 		if !lim.acquire(ip) {
-			if lim == publicConns {
-				connLimitDrops.Add(1)
-			}
 			if lim.drops.Add(1)%100 == 1 { // say why, without one line per refused connection
 				logf("refusing connections: cap reached (%s); total %d, per source IP %d; raise with max-conns (config) or -max-conns",
 					lim.why(ip), lim.max, lim.maxPer)
@@ -2039,16 +2030,10 @@ func acceptLoopWith(ln net.Listener, lim *connLimiter, logf func(string, ...any)
 			continue
 		}
 		lim.active.Add(1)
-		if lim == publicConns {
-			connLimitActive.Add(1)
-		}
 		go func() {
 			defer func() {
 				lim.release(ip)
 				lim.active.Add(-1)
-				if lim == publicConns {
-					connLimitActive.Add(-1)
-				}
 			}()
 			handle(c)
 		}()
@@ -2083,7 +2068,7 @@ func forward(tun *tunnel, c net.Conn, target int, ps *portStat) {
 		c.Close()
 		return
 	}
-	dbg("client conn %s -> stream opened", c.RemoteAddr())
+	ps.dbg("client conn %s -> stream opened", c.RemoteAddr())
 	bridge(c, st, fmt.Sprintf("client %s", c.RemoteAddr()), ps, false)
 }
 
@@ -2093,10 +2078,11 @@ type listeners struct {
 	mu     sync.Mutex
 	active map[portMap]net.Listener
 	open   func(listen, target int) (net.Listener, error)
+	logf   func(string, ...any)
 }
 
 func newListeners(open func(listen, target int) (net.Listener, error)) *listeners {
-	return &listeners{active: map[portMap]net.Listener{}, open: open}
+	return &listeners{active: map[portMap]net.Listener{}, open: open, logf: log.Printf}
 }
 
 // apply makes the open listeners equal to want; a changed target for the same listen port is a close + reopen.
@@ -2112,7 +2098,7 @@ func (l *listeners) apply(want []portMap) []error {
 		if !set[m] {
 			ln.Close()
 			delete(l.active, m)
-			log.Printf("stopped listening on port %d (-> %d)", m.Listen, m.Target)
+			l.logf("stopped listening on port %d (-> %d)", m.Listen, m.Target)
 		}
 	}
 	var errs []error
@@ -2388,23 +2374,15 @@ func dialLocal(port int) (net.Conn, error) {
 }
 
 func serve(sess *wat.Session, lo, hi int, al *allow, scepter *wat.ScepterState) {
-	serveLatch(sess, lo, hi, al, scepter, nil, nil)
+	serveLatch(sess, lo, hi, al, scepter, nil, nil, portReg, "")
 }
 
 // serveLatch is serve with the latch proof (3.5.0): with a latchKey, a sid-0 stream must pass
 // wat.ServeScepterLatch's keyed proof before any command is served, and a refused contact closes the whole
 // session. A nil latchKey is the normal in-band channel (proof unnecessary: the session is authenticated).
-func serveLatch(sess *wat.Session, lo, hi int, al *allow, scepter *wat.ScepterState, latchKey []byte, mon *latchMonitor) {
-	serveLatchReg(sess, lo, hi, al, scepter, latchKey, mon, portReg, dbg, "")
-}
-
-func serveLatchReg(sess *wat.Session, lo, hi int, al *allow, scepter *wat.ScepterState, latchKey []byte, mon *latchMonitor, reg *registry, dbgLog func(string, ...any), dnsUp string) {
-	if reg == nil {
-		reg = portReg
-	}
-	if dbgLog == nil {
-		dbgLog = dbg
-	}
+//
+// reg and dnsUp (its -dns-upstream, "" = the default) are the tunnel's own: one process runs many tunnels.
+func serveLatch(sess *wat.Session, lo, hi int, al *allow, scepter *wat.ScepterState, latchKey []byte, mon *latchMonitor, reg *registry, dnsUp string) {
 	for {
 		st, err := sess.Accept()
 		if err != nil {
@@ -2466,7 +2444,7 @@ func serveLatchReg(sess *wat.Session, lo, hi int, al *allow, scepter *wat.Scepte
 				return
 			}
 			defer ps.untrack(c)
-			dbgLog("server stream -> %d dialed", port)
+			ps.dbg("server stream -> %d dialed", port)
 			bridge(c, st, fmt.Sprintf("server :%d", port), ps, true)
 		}()
 	}
@@ -2483,6 +2461,7 @@ type allow struct {
 	size     int64 // allow-file size, checked next to mtime (a same-granularity rewrite changes size)
 	cfg      bool  // ports come from the config file: authoritative, even when empty
 	explicit bool  // -allow-ports was non-empty (distinguishes "53/udp" from empty unrestricted default)
+	logf     func(string, ...any)
 }
 
 func isPortSep(r rune) bool {
@@ -2551,11 +2530,15 @@ func (a *allow) reset(list string) {
 		a.reload()
 		return
 	}
-	log.Printf("allowed target ports: %d", len(m))
+	a.logf("allowed target ports: %d", len(m))
 }
 
-func newAllow(ctx context.Context, list, file string) *allow {
+func newAllow(ctx context.Context, list, file string, logf func(string, ...any)) *allow {
+	if logf == nil {
+		logf = log.Printf
+	}
 	a := &allow{
+		logf:     logf,
 		ports:    parsePorts(list),
 		udp:      parseUDPPorts(list),
 		file:     file,
@@ -2598,7 +2581,7 @@ func (a *allow) reload() {
 	}
 	a.ports, a.udp, a.mtime, a.size = m, um, st.ModTime(), st.Size()
 	a.mu.Unlock()
-	log.Printf("allowed target ports: %d", len(m))
+	a.logf("allowed target ports: %d", len(m))
 }
 
 // setConfigPorts atomically installs both tcp and udp config ports as the authoritative allowlist.
@@ -2614,7 +2597,7 @@ func (a *allow) setConfigPorts(tcp, udp []int) {
 	a.mu.Lock()
 	a.ports, a.udp, a.cfg = m, um, true
 	a.mu.Unlock()
-	log.Printf("allowed target ports: %d (udp: %d)", len(m), len(um))
+	a.logf("allowed target ports: %d (udp: %d)", len(m), len(um))
 }
 
 // setPorts installs the config file's tcp ports as the (authoritative) allowlist.
@@ -2626,7 +2609,7 @@ func (a *allow) setPorts(ports []int) {
 	a.mu.Lock()
 	a.ports, a.cfg = m, true
 	a.mu.Unlock()
-	log.Printf("allowed target ports: %d", len(m))
+	a.logf("allowed target ports: %d", len(m))
 }
 
 // setUDPPorts installs the config file's udp ports (call after setPorts, which marks the list authoritative).
@@ -2638,7 +2621,7 @@ func (a *allow) setUDPPorts(ports []int) {
 	a.mu.Lock()
 	a.udp = m
 	a.mu.Unlock()
-	log.Printf("allowed udp target ports: %d", len(m))
+	a.logf("allowed udp target ports: %d", len(m))
 }
 
 // udpOK is ok for datagram flows: with any allowlist only listed /udp ports pass (a tcp-only list allows no udp).
@@ -2675,17 +2658,6 @@ func (a *allow) relayFor(port, lo, hi int) bool {
 	}
 	return true
 }
-
-var debugOn bool
-
-func dbg(f string, a ...any) {
-	if debugOn {
-		log.Printf(f, a...)
-	}
-}
-
-// side is "c" or "s" for the process (stats key); set before any traffic.
-var side = "c"
 
 // bridgeHalfClose bounds how long a half-closed TCP<->stream bridge may sit completely silent in the remaining
 // direction before being reaped (4.6.5). Active half-closed transfers reset the timer on every chunk, while silent
@@ -2785,7 +2757,7 @@ func bridge(c net.Conn, st *wat.Stream, tag string, ps *portStat, server bool) {
 bridged:
 	c.Close()
 	st.CloseRead() // local conn is gone: drop any unread data so the stream reaps instead of lingering (no local TCP behind it)
-	dbg("%s done in %v: tcp->stream %d B (%v), stream->tcp %d B (%v)", tag, time.Since(t0).Round(time.Millisecond), up, upErr, down, downErr)
+	ps.dbg("%s done in %v: tcp->stream %d B (%v), stream->tcp %d B (%v)", tag, time.Since(t0).Round(time.Millisecond), up, upErr, down, downErr)
 }
 
 type clientJSON struct {

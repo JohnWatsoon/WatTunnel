@@ -5,6 +5,7 @@ package wat
 import (
 	"encoding/binary"
 	"errors"
+	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -242,7 +243,7 @@ var truncOnce sync.Once
 // noteTrunc keeps a -mtu misconfiguration diagnosable: the datagram was larger than the receive buffer.
 func noteTrunc() {
 	truncOnce.Do(func() {
-		note("wat: dropped a datagram larger than the receive buffer (junk traffic, or -mtu too high on the other end)")
+		log.Printf("wat: dropped a datagram larger than the receive buffer (junk traffic, or -mtu too high on the other end)")
 	})
 }
 
@@ -458,7 +459,7 @@ func (g *gsoTx) refused(err error) bool {
 		return false
 	}
 	if !g.off.Swap(true) {
-		note("wat: udp burst sending refused by the kernel or NIC (%v); using single datagrams", err)
+		log.Printf("wat: udp burst sending refused by the kernel or NIC (%v); using single datagrams", err)
 	}
 	return true
 }

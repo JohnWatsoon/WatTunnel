@@ -5,7 +5,6 @@ package wat
 import (
 	"errors"
 	"net"
-	"sync/atomic"
 )
 
 // The raw-packet half of the fake-SNI desync needs an AF_PACKET sniffer; only the Linux client (the Iran side)
@@ -27,5 +26,3 @@ func (d *Desync) PeerTTL() int                      { return 0 }
 
 // bytesAcked: the filter probe's TCP_INFO reading is Linux only; ProbeFakeMode degrades to rst elsewhere.
 func bytesAcked(tc *net.TCPConn) (uint64, bool) { return 0, false }
-
-var rawSendFails atomic.Uint64 // Linux has the real counter; nothing fails here

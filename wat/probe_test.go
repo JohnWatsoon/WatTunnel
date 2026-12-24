@@ -4,14 +4,6 @@ import (
 	"testing"
 )
 
-// TestFilterProfileDefaults: before any probe runs, FilterProfileNow reports the zero value (no probe ran, Mode empty).
-func TestFilterProfileDefaults(t *testing.T) {
-	p := FilterProfileNow()
-	if p.Mode != "" || p.Probed {
-		t.Fatalf("default profile = %+v, want zero value", p)
-	}
-}
-
 // TestSumProbeMultiSNI verifies that a filterProbe configured with comma-separated SNIs
 // parses cleanly into individual valid hostnames and does not embed commas in the SNI.
 func TestSumProbeMultiSNI(t *testing.T) {

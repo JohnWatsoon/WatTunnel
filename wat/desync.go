@@ -95,6 +95,25 @@ type DesyncConfig struct {
 	// own family or the matching default is used instead ("" or a mismatched family = 104.16.0.1 for a v4
 	// connection, 2606:4700::6810:1 for a v6 one, both Cloudflare edges)
 	Split int // split/ff mode: TCP segment count (0 = 3 for split, 11 for ff)
+
+	// The tunnel's own log and counter, shared by its probe and its injectors (a process runs many tunnels). SendFails
+	// counts the fakes that never left this host (raw socket open or send failed): the real SNI went out unprotected, so
+	// the first one is also logged. Both optional.
+	Logf      func(string, ...any)
+	SendFails *atomic.Uint64
+}
+
+func (c *DesyncConfig) logf(f string, a ...any) {
+	if c.Logf != nil {
+		c.Logf(f, a...)
+	}
+}
+
+func (c *DesyncConfig) sendFailed(err error) {
+	if c.SendFails != nil && c.SendFails.Add(1) > 1 {
+		return
+	}
+	c.logf("wat: fake-sni raw send failed (%v); the real SNI may be going out unprotected (counted as raw_send_fails)", err)
 }
 
 // splitSNIs splits a comma-separated list of SNIs into trimmed domain names.

@@ -292,6 +292,7 @@ type cfgWatcher struct {
 	onLimits func(*fileConfig) // optional
 	onMaxMB  func(float64)     // optional: hot-reload max-mbps (0 = removed / carrier default)
 	interval time.Duration
+	logf     func(string, ...any) // nil: log.Printf
 
 	mu     sync.Mutex
 	mtime  time.Time
@@ -352,6 +353,10 @@ func (w *cfgWatcher) runCtx(ctx context.Context) {
 func (w *cfgWatcher) check() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	logf := w.logf
+	if logf == nil {
+		logf = log.Printf
+	}
 	st, err := os.Stat(w.path)
 	if err != nil {
 		return
@@ -368,7 +373,7 @@ func (w *cfgWatcher) check() {
 	w.mtime, w.size = st.ModTime(), st.Size() // a broken file is not re-parsed (and re-logged) until it changes again
 	if err != nil {
 		if changed { // a retry tick must not re-log the same broken file
-			log.Printf("config %s: %v (keeping the previous config)", w.path, err)
+			logf("config %s: %v (keeping the previous config)", w.path, err)
 		}
 		return
 	}
@@ -380,7 +385,7 @@ func (w *cfgWatcher) check() {
 				maxChanged = true
 				continue
 			}
-			log.Printf("config: restart needed for %s", k)
+			logf("config: restart needed for %s", k)
 			w.base[k] = v
 		}
 	}
@@ -390,7 +395,7 @@ func (w *cfgWatcher) check() {
 				maxChanged = true
 				continue
 			}
-			log.Printf("config: restart needed for %s (removed)", k)
+			logf("config: restart needed for %s (removed)", k)
 			delete(w.base, k)
 		}
 	}
@@ -400,7 +405,7 @@ func (w *cfgWatcher) check() {
 		if raw := strings.TrimSpace(now["max-mbps"]); raw != "" {
 			v, err := strconv.ParseFloat(raw, 64)
 			if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
-				log.Printf("config %s: bad max-mbps %q (keeping previous)", w.path, raw)
+				logf("config %s: bad max-mbps %q (keeping previous)", w.path, raw)
 				valid = false
 			} else {
 				mb = v

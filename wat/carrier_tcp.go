@@ -413,9 +413,6 @@ const (
 	poolSlowAge   = 3 * time.Second
 )
 
-// poolRotates counts connections recycled by the churn budget (client pools, SetRotate).
-var poolRotates atomic.Int64
-
 // judgeSlow takes one window's delivery counts and returns the connection to close, if any. Only the pool's health
 // check calls it, so rxMark and lowWins need no lock.
 func judgeSlow(conns []*poolConn, now time.Time) *poolConn {
@@ -1363,7 +1360,6 @@ func (c *TCPPoolClient) healthLoop() {
 			// slow check judges against stays honest while a slot redials.
 			if rd := time.Duration(c.rotate.Load()); rd > 0 || c.rotBytes.Load() > 0 {
 				if pc := c.rotatePick(now); pc != nil {
-					poolRotates.Add(1)
 					pc.fail() // the slot redials it; in-flight datagrams are resent like any death
 					continue  // one closure per tick: the guarantee above covers the slow kill too
 				}

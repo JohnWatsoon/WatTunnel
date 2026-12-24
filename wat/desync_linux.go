@@ -374,28 +374,26 @@ func (d *desyncInjector) loop() {
 
 // sendRaw writes one crafted IPv4 or IPv6 packet through a raw IP socket (HDRINCL, the kernel fills the IPv4
 // checksum; IPv6 has none to fill). One socket per fire: a fire happens once per pool connection, orders of
-// magnitude too rare to matter.
+// magnitude too rare to matter. A failure means the fake never left the host and the real SNI goes out unprotected,
+// the one failure this package must not hide (audit 2026-10-22): raw egress can be filtered while the AF_PACKET sniffer
+// still works.
 func (d *desyncInjector) sendRaw(pkt []byte) {
-	sendRawPacket(pkt)
-}
-
-// sendRawPacket is the raw injector every fire path shares (the tracker's send seam and the startup probe).
-// A send failure means the fake never left the host and the real SNI went out unprotected: count it and say
-// so once - silently shipping the real SNI is the one failure this package must not hide (audit 2026-10-22).
-var rawSendFails atomic.Uint64
-
-func sendRawPacket(pkt []byte) {
 	if len(pkt) < 24 {
 		return
 	}
+	send := d.sendRaw4
 	if pkt[0]>>4 == 6 {
-		sendRawPacket6(pkt)
-		return
+		send = d.sendRaw6
 	}
+	if err := send(pkt); err != nil {
+		d.tr.cfg.sendFailed(err)
+	}
+}
+
+func (d *desyncInjector) sendRaw4(pkt []byte) error {
 	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_RAW, unix.IPPROTO_RAW)
 	if err != nil {
-		rawSendFail(1, err)
-		return
+		return err
 	}
 	defer unix.Close(fd)
 	_ = unix.SetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_HDRINCL, 1)
@@ -404,23 +402,20 @@ func sendRawPacket(pkt []byte) {
 		if err := unix.Bind(fd, &unix.SockaddrInet4{Addr: [4]byte{src[0], src[1], src[2], src[3]}}); err != nil {
 			// a re-homed host can lose the old source IP: send unbound (the kernel picks one)
 			// instead of dropping the fire
-			note("wat: fake-sni could not bind the old source IP (%v); sending unbound", err)
+			d.tr.cfg.logf("wat: fake-sni could not bind the old source IP (%v); sending unbound", err)
 		}
 	}
 	dst := pkt[16:20]
-	if err := unix.Sendto(fd, pkt, 0, &unix.SockaddrInet4{Port: int(binary.BigEndian.Uint16(pkt[22:])), Addr: [4]byte{dst[0], dst[1], dst[2], dst[3]}}); err != nil {
-		rawSendFail(1, err)
-	}
+	return unix.Sendto(fd, pkt, 0, &unix.SockaddrInet4{Port: int(binary.BigEndian.Uint16(pkt[22:])), Addr: [4]byte{dst[0], dst[1], dst[2], dst[3]}})
 }
 
-// sendRawPacket6 is sendRawPacket's IPv6 half: IPV6_HDRINCL (the IPv6 analogue of IP_HDRINCL — Linux still fills
+// sendRaw6 is sendRaw's IPv6 half: IPV6_HDRINCL (the IPv6 analogue of IP_HDRINCL — Linux still fills
 // the TCP checksum's pseudo-header contribution itself only for IPv4; fakePacketWithOptions/fakeFlagPacket compute
 // the IPv6 TCP checksum themselves via tcpChecksum, so nothing is left for the kernel to add here).
-func sendRawPacket6(pkt []byte) {
+func (d *desyncInjector) sendRaw6(pkt []byte) error {
 	fd, err := unix.Socket(unix.AF_INET6, unix.SOCK_RAW, unix.IPPROTO_RAW)
 	if err != nil {
-		rawSendFail(1, err)
-		return
+		return err
 	}
 	defer unix.Close(fd)
 	_ = unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_HDRINCL, 1)
@@ -428,7 +423,7 @@ func sendRawPacket6(pkt []byte) {
 	copy(src[:], pkt[8:24])
 	if src != ([16]byte{}) {
 		if err := unix.Bind(fd, &unix.SockaddrInet6{Addr: src}); err != nil {
-			note("wat: fake-sni could not bind the old source IP (%v); sending unbound", err)
+			d.tr.cfg.logf("wat: fake-sni could not bind the old source IP (%v); sending unbound", err)
 		}
 	}
 	var dst [16]byte
@@ -436,15 +431,5 @@ func sendRawPacket6(pkt []byte) {
 	// Port 0, unlike the IPv4 socket: on a raw IPv6 socket sin6_port is read as the protocol number (the kernel
 	// answers EINVAL above 255), and 0 means "the socket's own protocol"; the header's next-header field (TCP) is
 	// what actually goes out because of IPV6_HDRINCL.
-	if err := unix.Sendto(fd, pkt, 0, &unix.SockaddrInet6{Addr: dst}); err != nil {
-		rawSendFail(1, err)
-	}
-}
-
-// rawSendFail counts failed fires and complains once per process: raw egress can be filtered while the
-// AF_PACKET sniffer still works, and that is exactly the environment where silence is dangerous.
-func rawSendFail(n uint64, err error) {
-	if rawSendFails.Add(n) == n { // first failure
-		note("wat: fake-sni raw send failed (%v); the real SNI may be going out unprotected (counted as raw_send_fails)", err)
-	}
+	return unix.Sendto(fd, pkt, 0, &unix.SockaddrInet6{Addr: dst})
 }

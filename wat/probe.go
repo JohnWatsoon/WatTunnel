@@ -28,7 +28,6 @@ import (
 	"errors"
 	"net"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -40,18 +39,6 @@ type FilterProfile struct {
 	SumOK     bool   `json:"sum_ok"`     // always false since 3.0.0: sum modes are no longer probed
 	ConnAlive bool   `json:"conn_alive"` // some candidate survived
 	Probed    bool   `json:"probed"`     // a probe ran at all (false = disabled, off-platform, or it failed)
-}
-
-var (
-	filterMu      sync.Mutex
-	filterProfile = FilterProfile{}
-)
-
-// FilterProfileNow reports the startup probe's verdict (the zero value says no probe ran).
-func FilterProfileNow() FilterProfile {
-	filterMu.Lock()
-	defer filterMu.Unlock()
-	return filterProfile
 }
 
 const (
@@ -69,18 +56,16 @@ var errNoTCPInfo = errors.New("wat: TCP_INFO unavailable")
 // probeCandidates in the order tried; tests may shorten it.
 var probeCandidates = []string{"none", "rst", "synrst", "paws", "seq"}
 
-// ProbeFakeMode tries the candidate modes against peer (path: the tunnel's URL path, for the ws and h2c filler) and returns the one to run: "none" means run without
-// fake-SNI. carrier and name (the TLS SNI or the HTTP Host) shape the filler like the real carrier's first bytes,
+// ProbeFakeMode tries the candidate modes against peer (path: the tunnel's URL path, for the ws and h2c filler) and returns the verdict, whose Mode is the one to run: "none" means run
+// without fake-SNI. carrier and name (the TLS SNI or the HTTP Host) shape the filler like the real carrier's first bytes,
 // so the filter judges what it would see. Called by cmd/wattun when -fake-mode auto. Any failure to run the probe
 // (no raw socket, no TCP_INFO, a non-IP peer) degrades to rst without stopping the tunnel.
-func ProbeFakeMode(cfg DesyncConfig, peer, carrier, name, path string, logf func(string, ...any)) string {
-	if logf == nil {
-		logf = func(string, ...any) {}
-	}
+func ProbeFakeMode(cfg DesyncConfig, peer, carrier, name, path string) FilterProfile {
+	logf := cfg.logf
 	ip, port := desyncPeerHostPort(peer)
 	if net.ParseIP(ip) == nil || port == "" {
 		logf("fake-mode auto: need an IP host:port peer, running rst")
-		return "rst"
+		return FilterProfile{Mode: "rst"}
 	}
 	addr := net.JoinHostPort(ip, port)
 	verdict, mode := "route-cut", "rst"
@@ -96,7 +81,7 @@ func ProbeFakeMode(cfg DesyncConfig, peer, carrier, name, path string, logf func
 		ok, err := probeOnce(cfg, m, addr, peer, probeFiller(carrier, name, path))
 		if err != nil {
 			logf("fake-mode auto: probe unavailable (%v), running rst", err)
-			return "rst"
+			return FilterProfile{Mode: "rst"}
 		}
 		logf("fake-mode auto: %s %s", m, map[bool]string{true: "survived", false: "cut"}[ok])
 		if ok {
@@ -106,11 +91,8 @@ func ProbeFakeMode(cfg DesyncConfig, peer, carrier, name, path string, logf func
 		// shortcut: "none" only proves the first 32 KB passed; a filter that cuts on volume or after minutes is
 		// not seen. Set fake-mode explicitly if an auto tunnel dies later.
 	}
-	filterMu.Lock()
-	filterProfile = FilterProfile{Mode: mode, Verdict: verdict, SeqOK: verdict == "seq", ConnAlive: verdict != "route-cut", Probed: true}
-	filterMu.Unlock()
 	logf("fake-mode auto: verdict %s, running %s", verdict, mode)
-	return mode
+	return FilterProfile{Mode: mode, Verdict: verdict, SeqOK: verdict == "seq", ConnAlive: verdict != "route-cut", Probed: true}
 }
 
 // probeOnce: one candidate on one fresh connection. err means the probe itself cannot run here.
@@ -118,7 +100,8 @@ func probeOnce(cfg DesyncConfig, mode, addr, peer string, filler []byte) (bool, 
 	var d *Desync
 	if mode != "none" {
 		var err error
-		if d, err = NewDesync(DesyncConfig{SNI: cfg.SNI, Mode: mode, TTL: cfg.TTL}, peer); err != nil {
+		cfg.Mode = mode
+		if d, err = NewDesync(cfg, peer); err != nil {
 			return false, err
 		}
 		defer d.Close()
@@ -221,18 +204,3 @@ func ProbeName(carrier, sni, host, peer string) string {
 	}
 	return strings.Trim(first, "[]")
 }
-
-// note is the package-level log line of the fake-SNI layer (raw-send failures); it keeps the injector free of a
-// logf thread. It is silent until SetNote wires it, which cmd/wattun does at startup.
-var note = func(format string, args ...any) {}
-
-// SetNote routes the fake-SNI layer's one-time warnings to logf. Call it once, before NewDesync.
-func SetNote(logf func(format string, args ...any)) {
-	if logf != nil {
-		note = logf
-	}
-}
-
-// RawSendFails is how many fake-SNI fires could not be injected (raw socket open/bind/send failure).
-// A rising counter with healthy tunnels means the real SNI is going out unprotected: switch carrier.
-func RawSendFails() uint64 { return rawSendFails.Load() }

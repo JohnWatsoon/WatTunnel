@@ -62,7 +62,7 @@ func streamsOf(s *wat.Session) int {
 }
 
 func TestMultiSessionSpreadsStreams(t *testing.T) {
-	tun := newMultiRig(t, 4, 0, newAllow(t.Context(), "", ""))
+	tun := newMultiRig(t, 4, 0, newAllow(t.Context(), "", "", nil))
 	for i := 0; i < 8; i++ {
 		if _, err := tun.pick().OpenStream(); err != nil {
 			t.Fatal(err)
@@ -90,7 +90,7 @@ func TestMultiSessionSpreadsStreams(t *testing.T) {
 }
 
 func TestMultiSessionAvoidsDeadSession(t *testing.T) {
-	tun := newMultiRig(t, 2, 1, newAllow(t.Context(), "", ""))
+	tun := newMultiRig(t, 2, 1, newAllow(t.Context(), "", "", nil))
 	dead := tun.list[2]
 	if dead.Alive() {
 		t.Fatal("the dead session is alive")
@@ -118,7 +118,7 @@ func TestMultiSessionAvoidsDeadSession(t *testing.T) {
 }
 
 func TestMultiSessionSpeedTestUsesAll(t *testing.T) {
-	tun := newMultiRig(t, 3, 0, newAllow(t.Context(), "", ""))
+	tun := newMultiRig(t, 3, 0, newAllow(t.Context(), "", "", nil))
 	var before [3]uint64
 	for i, s := range tun.list {
 		before[i] = s.Stats().BytesIn
@@ -137,14 +137,14 @@ func TestMultiSessionSpeedTestUsesAll(t *testing.T) {
 		t.Fatalf("upload speed test: %+v", up)
 	}
 	// One session: exactly the single-stream test of earlier versions, plus "sessions": 1.
-	one := newMultiRig(t, 1, 0, newAllow(t.Context(), "", ""))
+	one := newMultiRig(t, 1, 0, newAllow(t.Context(), "", "", nil))
 	if r := runSpeedTest(one, "down", 1<<20, 1, nil); !r.OK || r.Sessions != 1 {
 		t.Fatalf("single-session speed test: %+v", r)
 	}
 }
 
 func TestMultiSessionUDPFlowSticks(t *testing.T) {
-	tun := newMultiRig(t, 4, 0, newAllow(t.Context(), "", ""))
+	tun := newMultiRig(t, 4, 0, newAllow(t.Context(), "", "", nil))
 	hit := map[*wat.Session]int{}
 	for id := uint64(1); id < 4000; id += 2 { // flow ids are odd
 		s := tun.forFlow(id)
@@ -195,7 +195,7 @@ func TestMultiSessionUDPFlowSticks(t *testing.T) {
 // A flow keeps the session it was placed on, even one that is not its hash home, and moves only when that session is
 // down; otherwise a session that flaps back to life reorders the flow's datagrams.
 func TestMultiSessionUDPFlowKeepsItsSession(t *testing.T) {
-	tun := newMultiRig(t, 2, 1, newAllow(t.Context(), "", "")) // list[2] never comes alive
+	tun := newMultiRig(t, 2, 1, newAllow(t.Context(), "", "", nil)) // list[2] never comes alive
 	dc := newDgramClient(tun, time.Minute)
 	f := &cflow{id: 7, l: &udpListener{c: dc}}
 	home := f.session()

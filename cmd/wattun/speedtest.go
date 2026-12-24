@@ -245,16 +245,15 @@ func speedTestStreams(s string) int {
 	return n
 }
 
-var speedTestBusy atomic.Bool
-
-// speedTestHandler serves /speedtest?dir=down|up&mb=N on the client's metrics address.
+// speedTestHandler serves /speedtest?dir=down|up&mb=N on the client's metrics address, one test at a time per tunnel.
 func speedTestHandler(tun *tunnel) http.HandlerFunc {
+	var busy atomic.Bool
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !speedTestBusy.CompareAndSwap(false, true) {
+		if !busy.CompareAndSwap(false, true) {
 			http.Error(w, "speedtest already running", http.StatusTooManyRequests)
 			return
 		}
-		defer speedTestBusy.Store(false)
+		defer busy.Store(false)
 		dir := r.URL.Query().Get("dir")
 		if dir != "up" {
 			dir = "down"

@@ -27,13 +27,6 @@ import (
 
 const maxUDPFlows = 4096 // per listening port (client) / per session (server)
 
-// process-wide counters for /stats
-var (
-	udpFlowsActive atomic.Int64
-	udpRejected    atomic.Uint64 // server: datagrams for a port that is not allowed
-	udpFlowCapDrop atomic.Uint64 // flows refused because the cap was reached
-)
-
 type cflow struct {
 	id   uint64
 	src  netip.AddrPort
@@ -134,9 +127,8 @@ func (c *dgramClient) drop(f *cflow, id uint64) {
 	f.l.mu.Lock()
 	delete(f.l.flows, f.src)
 	f.l.mu.Unlock()
-	udpFlowsActive.Add(-1)
 	f.l.stat.udpFlows.Add(-1)
-	dbg("udp flow %016x (%s) closed", id, f.src)
+	f.l.stat.dbg("udp flow %016x (%s) closed", id, f.src)
 }
 
 type udpListener struct {
@@ -159,11 +151,7 @@ func (c *dgramClient) listen(addr string, target int) (*udpListener, error) {
 	if err != nil {
 		return nil, err
 	}
-	reg := c.reg
-	if reg == nil {
-		reg = portReg
-	}
-	l := &udpListener{c: c, conn: conn, target: target, stat: reg.get("c", conn.LocalAddr().(*net.UDPAddr).Port), flows: map[netip.AddrPort]*cflow{}}
+	l := &udpListener{c: c, conn: conn, target: target, stat: c.reg.get("c", conn.LocalAddr().(*net.UDPAddr).Port), flows: map[netip.AddrPort]*cflow{}}
 	go l.readLoop()
 	return l, nil
 }
@@ -233,7 +221,7 @@ func (l *udpListener) newFlow(src netip.AddrPort) *cflow {
 	if len(l.flows) >= maxUDPFlows {
 		l.mu.Unlock()
 		l.c.mu.Unlock()
-		udpFlowCapDrop.Add(1)
+		l.c.reg.udpCapDrops.Add(1)
 		return nil
 	}
 	for l.c.byID[f.id] != nil { // astronomically unlikely, but a clash would cross two users' replies
@@ -244,10 +232,9 @@ func (l *udpListener) newFlow(src netip.AddrPort) *cflow {
 	l.flows[src] = f
 	l.mu.Unlock()
 	l.c.mu.Unlock()
-	udpFlowsActive.Add(1)
 	l.stat.udpFlows.Add(1)
 	l.stat.connsTotal.Add(1)
-	dbg("udp flow %016x: %s -> server :%d", f.id, src, l.target)
+	l.stat.dbg("udp flow %016x: %s -> server :%d", f.id, src, l.target)
 	return f
 }
 
@@ -271,10 +258,11 @@ type udpListeners struct {
 	mu     sync.Mutex
 	active map[portMap]*udpListener
 	open   func(listen, target int) (*udpListener, error)
+	logf   func(string, ...any)
 }
 
 func newUDPListeners(open func(listen, target int) (*udpListener, error)) *udpListeners {
-	return &udpListeners{active: map[portMap]*udpListener{}, open: open}
+	return &udpListeners{active: map[portMap]*udpListener{}, open: open, logf: log.Printf}
 }
 
 func (u *udpListeners) apply(want []portMap) []error {
@@ -288,7 +276,7 @@ func (u *udpListeners) apply(want []portMap) []error {
 		if !set[m] {
 			l.Close()
 			delete(u.active, m)
-			log.Printf("stopped listening on udp port %d (-> %d)", m.Listen, m.Target)
+			u.logf("stopped listening on udp port %d (-> %d)", m.Listen, m.Target)
 		}
 	}
 	var errs []error
@@ -349,7 +337,6 @@ func serveDgramsReg(sess *wat.Session, lo, hi int, al *allow, idle time.Duration
 		for id, f := range flows {
 			f.conn.Close()
 			delete(flows, id)
-			udpFlowsActive.Add(-1)
 			f.stat.udpFlows.Add(-1)
 		}
 	}()
@@ -371,9 +358,8 @@ func serveDgramsReg(sess *wat.Session, lo, hi int, al *allow, idle time.Duration
 					if lastFlow == f {
 						lastFlow = nil
 					}
-					udpFlowsActive.Add(-1)
 					f.stat.udpFlows.Add(-1)
-					dbg("server udp flow %016x idle, closed", id)
+					f.stat.dbg("server udp flow %016x idle, closed", id)
 				}
 			}
 		case d := <-sess.Datagrams():
@@ -386,15 +372,15 @@ func serveDgramsReg(sess *wat.Session, lo, hi int, al *allow, idle time.Duration
 			}
 			if f == nil {
 				if !al.udpOK(d.Port, lo, hi) {
-					udpRejected.Add(1)
+					reg.udpRejected.Add(1)
 					if !warned[d.Port] {
 						warned[d.Port] = true
-						log.Printf("udp port %d is not allowed, datagrams dropped", d.Port)
+						reg.logf("udp port %d is not allowed, datagrams dropped", d.Port)
 					}
 					continue
 				}
 				if len(flows) >= maxUDPFlows {
-					udpFlowCapDrop.Add(1)
+					reg.udpCapDrops.Add(1)
 					continue
 				}
 				stat := reg.get("s", d.Port)
@@ -410,8 +396,7 @@ func serveDgramsReg(sess *wat.Session, lo, hi int, al *allow, idle time.Duration
 				f.stat.udpFlows.Add(1)
 				f.stat.connsTotal.Add(1)
 				flows[d.Flow] = f
-				udpFlowsActive.Add(1)
-				dbg("server udp flow %016x -> %d", d.Flow, d.Port)
+				f.stat.dbg("server udp flow %016x -> %d", d.Flow, d.Port)
 				go replyPump(sess, d.Flow, f, refreshNS)
 			}
 			lastID, lastFlow = d.Flow, f

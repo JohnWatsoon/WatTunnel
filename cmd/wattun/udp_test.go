@@ -65,7 +65,7 @@ func newUDPRig(t *testing.T, al *allow, idle time.Duration) *udpRig {
 }
 
 func allowUDP(ports ...int) *allow {
-	al := newAllow(context.Background(), "", "")
+	al := newAllow(context.Background(), "", "", nil)
 	al.setPorts(nil)
 	al.setUDPPorts(ports)
 	return al
@@ -183,7 +183,7 @@ func TestUDPIdleFlowCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Count this rig's own flows: udpFlowsActive is package-wide, and an earlier test's flows may expire meanwhile.
+	// Count this rig's own flows: the rigs share portReg, and an earlier test's flows may expire meanwhile.
 	flows := func() (int, int) {
 		l.mu.Lock()
 		c := len(l.flows)
@@ -219,11 +219,11 @@ func TestUDPAllowlistRejectsUnlistedPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := udpRejected.Load()
+	before := portReg.udpRejected.Load()
 	if got, _ := sender(t, bad.Addr(), 'B', 20); got != 0 {
 		t.Fatalf("unlisted udp port answered %d times", got)
 	}
-	if udpRejected.Load() == before {
+	if portReg.udpRejected.Load() == before {
 		t.Fatal("rejection not counted")
 	}
 	if got, _ := sender(t, good.Addr(), 'G', 20); got < 18 {
@@ -232,11 +232,11 @@ func TestUDPAllowlistRejectsUnlistedPort(t *testing.T) {
 }
 
 func TestUDPAllowParsing(t *testing.T) {
-	a := newAllow(t.Context(), "100,200/udp,300/tcp", "")
+	a := newAllow(t.Context(), "100,200/udp,300/tcp", "", nil)
 	if !a.ok(100, 1, 9) || a.ok(200, 1, 9) || !a.udpOK(200, 1, 9) || a.udpOK(100, 1, 9) {
 		t.Fatal("tcp/udp lists must be separate")
 	}
-	if b := newAllow(t.Context(), "", ""); !b.udpOK(500, 1, 1000) || b.udpOK(5000, 1, 1000) {
+	if b := newAllow(t.Context(), "", "", nil); !b.udpOK(500, 1, 1000) || b.udpOK(5000, 1, 1000) {
 		t.Fatal("no list: the -allow-min/max range applies")
 	}
 	if _, _, err := parseUDPMap("0", "0.0.0.0", 0); err == nil {

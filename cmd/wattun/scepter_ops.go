@@ -86,6 +86,7 @@ type fileScepterOps struct {
 	denyExtra  string                          // -scepter-deny-ports: the owner's own guarded targets (Kharej-local)
 	fwOpen     func(...string)                 // opens ufw/firewalld for newly bound carrier ports (nil = no-op in tests)
 	logf       func(string, ...any)
+	latch      *atomic.Pointer[latchMonitor] // where this tunnel publishes its latch, for Doctor
 
 	probeMu     sync.Mutex               // guards probes and autoRun: timers and the auto-test goroutine run outside the command queue
 	probes      map[string]*scepterProbe // live probe listeners (test.open); closed at ttl expiry or test.close
@@ -166,7 +167,7 @@ const scepterLinkWait = 4 * time.Second
 // server, which owns no yml the cockpit could collide with by name).
 func newFileScepterOps(conf, self string, known func(string) bool, logf func(string, ...any)) *fileScepterOps {
 	o := &fileScepterOps{
-		conf: conf, self: self, maxTunnels: scepterMaxTunnels, known: known, fwOpen: mgr.FWOpenQuiet, logf: logf,
+		conf: conf, self: self, maxTunnels: scepterMaxTunnels, known: known, fwOpen: mgr.FWOpenQuiet, logf: logf, latch: &latchNow,
 		unit: func(name, action string) error {
 			if sup := activeSupervisor(); sup != nil {
 				switch action {
@@ -3522,10 +3523,10 @@ func (o *fileScepterOps) DaemonMode(mode string) (map[string]any, int) {
 }
 
 // Doctor is the ops-side doctor.fetch fragment, merged into the state document (the state owns the core:
-// ver, pair, tunnels, recent). latchNow is the live monitor (nil = pairing without -latch-port), exactly
+// ver, pair, tunnels, recent). latch holds the live monitor (nil = pairing without -latch-port), exactly
 // what the loopback /scepter endpoint serves — this is the same data, packaged for the cockpit.
 func (o *fileScepterOps) Doctor() (map[string]any, int) {
-	p := map[string]any{"latch": latchNow.Load().status()}
+	p := map[string]any{"latch": o.latch.Load().status()}
 	if o.self != "" {
 		p["unit"] = map[string]any{"name": o.self, "active": o.active(o.self)}
 	}

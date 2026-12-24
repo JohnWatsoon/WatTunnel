@@ -8,7 +8,7 @@ import (
 )
 
 // Public TCP listeners otherwise have no cap: a stranger can open connections until every stream slot in the
-// session (8192) is taken. The limits are per process, and a slot comes back when its connection closes.
+// session (8192) is taken. The limits are per tunnel, and a slot comes back when its connection closes.
 // The per-IP cap is high because Iranian mobile carriers put many users behind one CGNAT address: at 256 a
 // production Iran server had refused 242 connections, and one mobile address held 88 at a quiet hour (2026-11-08).
 const (
@@ -17,11 +17,6 @@ const (
 )
 
 var publicConns = newConnLimiter(maxPublicConns, maxPublicPerIP)
-
-var (
-	connLimitDrops  atomic.Uint64 // connections the public listeners refused
-	connLimitActive atomic.Int64  // connections they currently hold
-)
 
 // connLimiter caps accepted connections in total and per source IP, and tracks its own active/drop counts
 // so multiple tunnels sharing one single-daemon process never multiply each other's connection counts (5.0.0).

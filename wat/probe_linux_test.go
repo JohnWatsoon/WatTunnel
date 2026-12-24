@@ -5,6 +5,7 @@ package wat
 import (
 	"io"
 	"net"
+	"sync/atomic"
 	"syscall"
 	"testing"
 )
@@ -55,5 +56,28 @@ func TestProbeOnceAckSignal(t *testing.T) {
 	}
 	if ok, err := probeOnce(DesyncConfig{}, "none", stalled.Addr().String(), "", probeFiller("tcp", "", "")); err != nil || ok {
 		t.Fatalf("stalled peer: ok=%v err=%v, want cut", ok, err)
+	}
+}
+
+// A fake that cannot leave the host is counted and logged by the tunnel it belongs to, once in its log and every time in
+// its counter. The broadcast address fails as root (no SO_BROADCAST) and the raw socket itself fails for anyone else.
+func TestRawSendFailsPerTunnel(t *testing.T) {
+	inj := func() (*desyncInjector, *atomic.Uint64, *int) {
+		n, lines := new(atomic.Uint64), new(int)
+		cfg := DesyncConfig{SNI: "a.ir", Mode: "rst", SendFails: n, Logf: func(string, ...any) { *lines++ }}
+		return &desyncInjector{tr: newDesyncTracker(cfg, testIP4("255.255.255.255"))}, n, lines
+	}
+	v4 := make([]byte, 40)
+	v4[0] = 0x45
+	copy(v4[16:20], []byte{255, 255, 255, 255})
+	a, an, al := inj()
+	_, bn, bl := inj()
+	a.sendRaw(v4)
+	a.sendRaw(v4)
+	if an.Load() != 2 || *al != 1 {
+		t.Errorf("failing tunnel: %d counted, %d logged, want 2 and 1", an.Load(), *al)
+	}
+	if bn.Load() != 0 || *bl != 0 {
+		t.Errorf("the other tunnel: %d counted, %d logged, want none", bn.Load(), *bl)
 	}
 }

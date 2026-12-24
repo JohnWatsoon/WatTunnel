@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"os/exec"
@@ -308,7 +309,7 @@ func (k *kernTun) introduce(take func() error) {
 		}
 		wait = kernTunHello
 		if err := take(); err != nil {
-			note("wat: %s: %v", k.dev, err)
+			log.Printf("wat: %s: %v", k.dev, err)
 			k.lock.Close() // try again from the start
 			k.lock = nil
 		}
@@ -408,7 +409,7 @@ func (k *kernTun) serve(port int, allow []netip.Prefix) {
 	complain := func(now time.Time, f string, a ...any) {
 		if now.Sub(said) > time.Minute {
 			said = now
-			note(f, a...)
+			log.Printf(f, a...)
 		}
 	}
 	for {

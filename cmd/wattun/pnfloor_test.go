@@ -16,7 +16,7 @@ func TestKeepPNFloor(t *testing.T) {
 	if err := os.WriteFile(path, []byte(strconv.FormatUint(prev, 10)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	keepPNFloor(t.Context(), path)
+	keepPNFloor(t.Context(), path, t.Logf)
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

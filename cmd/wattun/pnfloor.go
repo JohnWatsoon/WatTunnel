@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"log"
 	"os"
 	"strconv"
 	"strings"
@@ -23,7 +22,7 @@ const (
 // keepPNFloor loads the mark of the previous run, raises wat's floor above it, saves a new mark now and every minute
 // until ctx ends (in daemon mode a stopped tunnel must not keep rewriting its file, even after a delete).
 // A missing or unreadable file only means no floor: the wall clock base still applies.
-func keepPNFloor(ctx context.Context, path string) {
+func keepPNFloor(ctx context.Context, path string, logf func(string, ...any)) {
 	margin := uint64(pnFloorMargin.Microseconds())
 	var floor uint64
 	if b, err := os.ReadFile(path); err == nil {
@@ -40,7 +39,7 @@ func keepPNFloor(ctx context.Context, path string) {
 			err = os.Rename(tmp, path)
 		}
 		if err != nil {
-			log.Printf("packet-number mark %s: %v", path, err)
+			logf("packet-number mark %s: %v", path, err)
 		}
 	}
 	save()

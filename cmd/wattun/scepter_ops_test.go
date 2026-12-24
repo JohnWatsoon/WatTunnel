@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1450,9 +1451,8 @@ func TestFileScepterOpsAuditTail(t *testing.T) {
 func TestFileScepterOpsDoctor(t *testing.T) {
 	o, fu, conf := testOps2(t)
 	fu.active["self"] = true
-	oldLatch := latchNow.Load()
-	t.Cleanup(func() { latchNow.Store(oldLatch) })
-	latchNow.Store(&latchMonitor{port: 8443})
+	o.latch = new(atomic.Pointer[latchMonitor]) // the tunnel's own, not the process-wide one
+	o.latch.Store(&latchMonitor{port: 8443})
 	writeUpdateStatus(conf, wat.ScepterUpdateStatus{Phase: wat.UpdatePhaseApplied, Run: "u1", Ts: time.Now().Unix()})
 	p, code := o.Doctor()
 	if code != wat.CodeOK {

@@ -161,15 +161,15 @@ func readStreamFull(st *wat.Stream, b []byte) (int, error) {
 // the default 1-65535 range hit the same forwarding path (ok(53) was true), so the ladder's relay rung
 // was dead on every default-config server.
 func TestRelayFor(t *testing.T) {
-	def := newAllow(t.Context(), "", "")
+	def := newAllow(t.Context(), "", "", nil)
 	if !def.relayFor(53, 1, 65535) {
 		t.Fatal("default range must leave the relay rung alive")
 	}
-	expl := newAllow(t.Context(), "22,80,443", "")
+	expl := newAllow(t.Context(), "22,80,443", "", nil)
 	if !expl.relayFor(53, 1, 65535) {
 		t.Fatal("explicit list without 53 must leave the relay alive")
 	}
-	fwd := newAllow(t.Context(), "22,53,443", "")
+	fwd := newAllow(t.Context(), "22,53,443", "", nil)
 	if fwd.relayFor(53, 1, 65535) {
 		t.Fatal("explicit 53 forwards to the local resolver, not the relay")
 	}
