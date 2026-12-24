@@ -165,8 +165,8 @@ func (m *latchMonitor) arm() {
 	cfg := m.base
 	cfg.Key = wat.LatchKey(pair) // the latch PSK: distinct from the tunnel PSK, derived from the pairing key
 	cfg.Pairing = pair
+	cfg.MaxSessions = 1 // one session at a time (plan D2); further dials get no session
 	srv := wat.NewServer(cfg, ps)
-	srv.MaxSessions = 1 // one session at a time (plan D2); further dials get no session
 	m.mu.Lock()
 	if m.revoked.Load() { // revoke raced the bind: nothing was published or served — close and quit
 		m.mu.Unlock()

@@ -2,6 +2,7 @@ package wat
 
 import (
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -447,23 +448,42 @@ func TestCCReliableLossV2LateSpurious(t *testing.T) {
 
 // ---- End-to-end balanced-bond regression tests ----
 
+// inTries runs a measurement up to three times and fails when every run is too slow (run returns why, "" is fine). The
+// speeds vary from run to run: 1 run in 7 of the first test below is under its bound, on 4.7.0 as on 5.0.0. A collapse
+// is there every time.
+func inTries(t *testing.T, run func(t *testing.T) string) {
+	t.Helper()
+	var slow string
+	for try := 0; try < 3; try++ {
+		t.Run("try", func(t *testing.T) { slow = run(t) })
+		if slow == "" || raceBuild || t.Failed() {
+			return
+		}
+		t.Log(slow)
+	}
+	t.Fatalf("%s, in 3 tries", slow)
+}
+
 // End-to-end 1: Lean VPS (4 MB WinMax) single-stream download over 20 MB/s fast + 0.3 MB/s slow balanced bond.
 // Before fix: collapsed to ~3.1 MB/s (drops to 0.29 MB/s) due to 256 KB spillover bursts and 1.3s HOL stalls.
 func TestBondBalancedLeanWinHOL(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow")
 	}
-	pDir := Profile{Reliable: true, NoDirect: false, MTU: 4096, MaxMTU: 16384, InitBps: 4e6}
-	links := []*pacedPoolLink{
-		newPacedPoolLink(t, 40*time.Millisecond, 20e6, 512<<10, 2<<20, 0, 0, pDir),
-		newPacedPoolLink(t, 45*time.Millisecond, 0.3e6, 256<<10, 1<<20, 0, 0, pDir),
-	}
-	_, cli, getSrv := newPacedBondRig(t, []string{"fast-tcp", "slow-h2"}, links, 4<<20)
-	early, late, _ := runSustainedMultiStream(t, cli, getSrv, 1, 10*time.Second)
-	t.Logf("summary: early=%.2f MB/s late=%.2f MB/s", early, late)
-	if late < 12.0 && !raceBuild {
-		t.Fatalf("balanced single-stream lean-win HOL collapsed: early=%.2f MB/s, late=%.2f MB/s (fast leg alone is 20 MB/s)", early, late)
-	}
+	inTries(t, func(t *testing.T) string {
+		pDir := Profile{Reliable: true, NoDirect: false, MTU: 4096, MaxMTU: 16384, InitBps: 4e6}
+		links := []*pacedPoolLink{
+			newPacedPoolLink(t, 40*time.Millisecond, 20e6, 512<<10, 2<<20, 0, 0, pDir),
+			newPacedPoolLink(t, 45*time.Millisecond, 0.3e6, 256<<10, 1<<20, 0, 0, pDir),
+		}
+		_, cli, getSrv := newPacedBondRig(t, []string{"fast-tcp", "slow-h2"}, links, 4<<20)
+		early, late, _ := runSustainedMultiStream(t, cli, getSrv, 1, 10*time.Second)
+		t.Logf("summary: early=%.2f MB/s late=%.2f MB/s", early, late)
+		if late < 12.0 {
+			return fmt.Sprintf("balanced single-stream lean-win HOL collapsed: early=%.2f MB/s, late=%.2f MB/s (fast leg alone is 20 MB/s)", early, late)
+		}
+		return ""
+	})
 }
 
 // End-to-end 2: NoDirect h2 (4KB) + Direct tcp (16KB) bond past 8s PROBE_RTT and 10s minRTT window.
@@ -472,24 +492,27 @@ func TestBondBalancedNoDirectProbeRTTWipe(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow")
 	}
-	pNoDir := Profile{Reliable: true, NoDirect: true, MTU: 4096, MaxMTU: 16384, InitBps: 4e6}
-	pDir := Profile{Reliable: true, NoDirect: false, MTU: 4096, MaxMTU: 16384, InitBps: 4e6}
-	links := []*pacedPoolLink{
-		newPacedPoolLink(t, 40*time.Millisecond, 1e6, 300<<10, 1<<20, 0, 0, pNoDir),
-		newPacedPoolLink(t, 40*time.Millisecond, 10e6, 700<<10, 2<<20, 0, 0, pDir),
-	}
-	_, cli, getSrv := newPacedBondRig(t, []string{"h2", "tcp"}, links, 0)
-	early, late, perSec := runSustainedMultiStream(t, cli, getSrv, 4, 14*time.Second)
-	minSec := 1e9
-	for _, v := range perSec[7:] {
-		if v < minSec {
-			minSec = v
+	inTries(t, func(t *testing.T) string {
+		pNoDir := Profile{Reliable: true, NoDirect: true, MTU: 4096, MaxMTU: 16384, InitBps: 4e6}
+		pDir := Profile{Reliable: true, NoDirect: false, MTU: 4096, MaxMTU: 16384, InitBps: 4e6}
+		links := []*pacedPoolLink{
+			newPacedPoolLink(t, 40*time.Millisecond, 1e6, 300<<10, 1<<20, 0, 0, pNoDir),
+			newPacedPoolLink(t, 40*time.Millisecond, 10e6, 700<<10, 2<<20, 0, 0, pDir),
 		}
-	}
-	t.Logf("summary: early=%.2f MB/s late=%.2f MB/s minSec(t>=8s)=%.2f MB/s", early, late, minSec)
-	if (late < 8.0 || minSec < 4.0) && !raceBuild {
-		t.Fatalf("balanced NoDirect PROBE_RTT collapsed: early=%.2f late=%.2f minSec=%.2f MB/s", early, late, minSec)
-	}
+		_, cli, getSrv := newPacedBondRig(t, []string{"h2", "tcp"}, links, 0)
+		early, late, perSec := runSustainedMultiStream(t, cli, getSrv, 4, 14*time.Second)
+		minSec := 1e9
+		for _, v := range perSec[7:] {
+			if v < minSec {
+				minSec = v
+			}
+		}
+		t.Logf("summary: early=%.2f MB/s late=%.2f MB/s minSec(t>=8s)=%.2f MB/s", early, late, minSec)
+		if late < 8.0 || minSec < 4.0 {
+			return fmt.Sprintf("balanced NoDirect PROBE_RTT collapsed: early=%.2f late=%.2f minSec=%.2f MB/s", early, late, minSec)
+		}
+		return ""
+	})
 }
 
 // End-to-end 3: Forward h2+tls+tcp bond where h2 has periodic 500ms TCP retransmit stalls.
@@ -498,19 +521,22 @@ func TestBondBalancedNoDirectStallRecovery(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow")
 	}
-	pNoDir := Profile{Reliable: true, NoDirect: true, MTU: 4096, MaxMTU: 16384, InitBps: 4e6}
-	pDir := Profile{Reliable: true, NoDirect: false, MTU: 4096, MaxMTU: 16384, InitBps: 4e6}
-	links := []*pacedPoolLink{
-		newPacedPoolLink(t, 45*time.Millisecond, 0.5e6, 256<<10, 1<<20, 4*time.Second, 500*time.Millisecond, pNoDir),
-		newPacedPoolLink(t, 40*time.Millisecond, 10e6, 512<<10, 2<<20, 0, 0, pDir),
-		newPacedPoolLink(t, 40*time.Millisecond, 10e6, 512<<10, 2<<20, 0, 0, pDir),
-	}
-	_, cli, getSrv := newPacedBondRig(t, []string{"h2", "tls", "tcp"}, links, 0)
-	early, late, _ := runSustainedMultiStream(t, cli, getSrv, 4, 12*time.Second)
-	t.Logf("summary: early=%.2f MB/s late=%.2f MB/s", early, late)
-	if late < 13.0 && !raceBuild {
-		t.Fatalf("balanced h2+tls+tcp with periodic h2 stalls collapsed: early=%.2f late=%.2f MB/s", early, late)
-	}
+	inTries(t, func(t *testing.T) string {
+		pNoDir := Profile{Reliable: true, NoDirect: true, MTU: 4096, MaxMTU: 16384, InitBps: 4e6}
+		pDir := Profile{Reliable: true, NoDirect: false, MTU: 4096, MaxMTU: 16384, InitBps: 4e6}
+		links := []*pacedPoolLink{
+			newPacedPoolLink(t, 45*time.Millisecond, 0.5e6, 256<<10, 1<<20, 4*time.Second, 500*time.Millisecond, pNoDir),
+			newPacedPoolLink(t, 40*time.Millisecond, 10e6, 512<<10, 2<<20, 0, 0, pDir),
+			newPacedPoolLink(t, 40*time.Millisecond, 10e6, 512<<10, 2<<20, 0, 0, pDir),
+		}
+		_, cli, getSrv := newPacedBondRig(t, []string{"h2", "tls", "tcp"}, links, 0)
+		early, late, _ := runSustainedMultiStream(t, cli, getSrv, 4, 12*time.Second)
+		t.Logf("summary: early=%.2f MB/s late=%.2f MB/s", early, late)
+		if late < 13.0 {
+			return fmt.Sprintf("balanced h2+tls+tcp with periodic h2 stalls collapsed: early=%.2f late=%.2f MB/s", early, late)
+		}
+		return ""
+	})
 }
 
 // End-to-end 4: Mixed udp+tcp balanced bond past 10s — tcp's minRTT must not expire to its queued RTT and invert share.
@@ -518,16 +544,19 @@ func TestBondBalancedMixedUDPTCP(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow")
 	}
-	pUDP := Profile{Reliable: false, MTU: 1400, MaxMTU: 1400, InitBps: 4e6}
-	pTCP := Profile{Reliable: true, NoDirect: false, MTU: 4096, MaxMTU: 16384, InitBps: 4e6}
-	links := []*pacedPoolLink{
-		newPacedPoolLink(t, 30*time.Millisecond, 8e6, 0, 200<<10, 0, 0, pUDP),
-		newPacedPoolLink(t, 40*time.Millisecond, 10e6, 500<<10, 2<<20, 0, 0, pTCP),
-	}
-	_, cli, getSrv := newPacedBondRig(t, []string{"udp", "tcp"}, links, 0)
-	early, late, _ := runSustainedMultiStream(t, cli, getSrv, 4, 12*time.Second)
-	t.Logf("summary: early=%.2f MB/s late=%.2f MB/s", early, late)
-	if late < 10.0 && !raceBuild {
-		t.Fatalf("balanced mixed udp+tcp collapsed: early=%.2f MB/s, late=%.2f MB/s", early, late)
-	}
+	inTries(t, func(t *testing.T) string {
+		pUDP := Profile{Reliable: false, MTU: 1400, MaxMTU: 1400, InitBps: 4e6}
+		pTCP := Profile{Reliable: true, NoDirect: false, MTU: 4096, MaxMTU: 16384, InitBps: 4e6}
+		links := []*pacedPoolLink{
+			newPacedPoolLink(t, 30*time.Millisecond, 8e6, 0, 200<<10, 0, 0, pUDP),
+			newPacedPoolLink(t, 40*time.Millisecond, 10e6, 500<<10, 2<<20, 0, 0, pTCP),
+		}
+		_, cli, getSrv := newPacedBondRig(t, []string{"udp", "tcp"}, links, 0)
+		early, late, _ := runSustainedMultiStream(t, cli, getSrv, 4, 12*time.Second)
+		t.Logf("summary: early=%.2f MB/s late=%.2f MB/s", early, late)
+		if late < 10.0 {
+			return fmt.Sprintf("balanced mixed udp+tcp collapsed: early=%.2f MB/s, late=%.2f MB/s", early, late)
+		}
+		return ""
+	})
 }

@@ -124,6 +124,7 @@ type Config struct {
 	// report no client IP at all, so those sources are rejected while the list is set (cmd/wattun warns for a CDN
 	// carrier or -sni and does not apply the list with -reverse).
 	AllowClients []netip.Prefix
+	MaxSessions  int // server: most client sessions at once, 0 = 128
 	// ShapeData (W7, 3.3.0): pad packets that carry stream data to randomized realistic sizes, spending at most this
 	// fraction (0..0.25) of the stream bytes actually sent. 0 = off: no per-packet work at all. See shape.go.
 	ShapeData float64

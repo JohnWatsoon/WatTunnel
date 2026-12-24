@@ -8,10 +8,13 @@ package wat
 
 import (
 	"encoding/binary"
+	"errors"
 	"net"
 	"os"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // A built segment's checksum must verify: the ones-complement sum over pseudo-header + segment (checksum
@@ -104,6 +107,20 @@ func drain(r interface {
 	return ch
 }
 
+// sendAgain sends one datagram, and again when the kernel refuses it. With both ends on one host, the kernel's own RST
+// makes conntrack forget a new flow, both ends create it again at the same moment and one packet gets EPERM. A session
+// resends it like any lost packet.
+func sendAgain(t *testing.T, send func() error) {
+	t.Helper()
+	err := send()
+	for try := 0; try < 5 && errors.Is(err, unix.EPERM); try++ {
+		err = send()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A full exchange on loopback with real raw sockets (root only): the handshake rides, datagrams flow both
 // ways, and with hop=4 a hundred packets spread over many flows, every flow under the ~30-packet cut.
 func TestPTCPLoopback(t *testing.T) {
@@ -125,9 +142,7 @@ func TestPTCPLoopback(t *testing.T) {
 	const n = 100 // hop budget 4..6 per flow
 	t0 := time.Now()
 	for i := 0; i < n; i++ {
-		if err := cli.Send([]byte{byte(i)}, 0); err != nil {
-			t.Fatalf("send %d: %v", i, err)
-		}
+		sendAgain(t, func() error { return cli.Send([]byte{byte(i)}, 0) })
 	}
 	if d := time.Since(t0); d > 200*time.Millisecond {
 		t.Errorf("%d packets took %v: hops wait for handshakes", n, d)
@@ -158,9 +173,7 @@ func TestPTCPLoopback(t *testing.T) {
 	cli.flow.left = 50 // far from its own quota
 	cli.mu.Unlock()
 	for i := 0; i < 10; i++ {
-		if err := srv.SendTo([]byte{byte(200 + i)}, 0, dst); err != nil {
-			t.Fatalf("sendto %d: %v", i, err)
-		}
+		sendAgain(t, func() error { return srv.SendTo([]byte{byte(200 + i)}, 0, dst) })
 	}
 	timeout = time.After(5 * time.Second)
 	for i := 0; i < 10; i++ {
@@ -175,9 +188,7 @@ func TestPTCPLoopback(t *testing.T) {
 	}
 
 	// the filter counts those answers too, so what the client sends next leaves on another flow (5.0.0)
-	if err := cli.Send([]byte{150}, 0); err != nil {
-		t.Fatal(err)
-	}
+	sendAgain(t, func() error { return cli.Send([]byte{150}, 0) })
 	select {
 	case g := <-up:
 		if g.src.String() == dst.String() {

@@ -1269,8 +1269,8 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		if totalsPath != "" { // needs -config, like the other state files: <config>.pn
 			keepPNFloor(ctx, strings.TrimSuffix(totalsPath, ".totals.json")+".pn", logf)
 		}
+		cfg.MaxSessions = *maxSess // before NewServer: its receive loop starts at once
 		srv = wat.NewServer(cfg, raw)
-		srv.MaxSessions = *maxSess
 	} else {
 		pios := []wat.PacketIO{pio}
 		for k := 1; k < *nSess; k++ { // -sessions: more independent carriers to the same peer(s)

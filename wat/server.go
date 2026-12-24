@@ -334,8 +334,11 @@ func NewServer(cfg Config, raw RawIO) *Server {
 		crand.Read(b[:])
 		cfg.Boot = binary.BigEndian.Uint64(b[:]) | 1
 	}
+	if cfg.MaxSessions <= 0 {
+		cfg.MaxSessions = 128
+	}
 	srv := &Server{cfg: cfg, raw: raw, sessions: map[uint64]*srvSess{}, New: make(chan *Session, 64),
-		stop: make(chan struct{}), ownsRecv: ownsRecvOf(raw), MaxSessions: 128, retiredPN: map[uint64]uint64{},
+		stop: make(chan struct{}), ownsRecv: ownsRecvOf(raw), MaxSessions: cfg.MaxSessions, retiredPN: map[uint64]uint64{},
 		// a raised -ping-every means longer silences between authenticated packets (see Alive)
 		IdleTimeout: max(45*time.Second, 3*cfg.PingEvery)}
 	if len(cfg.AllowClients) > 0 {

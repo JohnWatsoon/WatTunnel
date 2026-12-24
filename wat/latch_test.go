@@ -27,9 +27,8 @@ func TestLatchDrill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{Server: true, Key: key, Pairing: pair, Logf: func(string, ...any) {}}
+	cfg := Config{Server: true, Key: key, Pairing: pair, MaxSessions: 1, Logf: func(string, ...any) {}}
 	srv := NewServer(cfg, ps)
-	srv.MaxSessions = 1
 	t.Cleanup(srv.Close)
 	contact := make(chan *Session, 1)
 	go func() { // cmd/wattun's accept: first contact stands the listener down, then serves the session
