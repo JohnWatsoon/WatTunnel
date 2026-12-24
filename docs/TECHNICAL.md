@@ -750,7 +750,7 @@ peer takes a bare host for the raw tier and `host:port` for the UDP tier.
 **Manager limits.** Where the type is shown (change connection type) the manager repeats the not-real warning but
 offers no picker: the exit server fixed the type, and the entry server changes it by pasting a new token, which may be shaped. `sessions`
 above 1 is refused, the connection test skips the TCP probe for a shaped leg, and Auto mode reaches the shapes only
-through the opt-in extended mode (each one gets its own hidden single-carrier the exit unit; see "Auto mode"). The MTU
+through a test with *All* or *Choose carriers* (each one has its own hidden single-carrier unit on the exit server; see "Auto mode"). The MTU
 ceiling is per shape (1400 minus the header), and an explicit `-mtu` above it is clamped with a log line: raw tier
 `sit`/`6to4` 1360, `xfrm-ipsec` 1392, `etherip` 1384, `l2tpv3` 1396; UDP tier `dnscrypt-udp` 1326, `ntp-direct` 1352,
 `srtp-direct` 1388, `fou-gre`/`gue-ipip`/`vxlan`/`geneve` 1392, `openvpn-dco` 1396.
@@ -1646,20 +1646,20 @@ and the engine refused it at start; tests now pin the managers' and the panel's 
 bond still does not start, the new tunnel falls back to the fastest single carrier instead of being deleted. The
 normal wizard continues at port mapping. The token is saved in `/etc/wattun/NAME.auto`.
 
-**Test presets (3.0.2; `fast`/`reverse` since 3.4.3; refined in 4.6.0).** Before the test starts the manager asks what to test. *Normal* (Enter) is the test above (direct + reverse, including `udp reverse` since 4.6.0), without `ptcp`/`spray`, shaped carriers or anti-censor variants; its worst-case traffic and a rough time are printed before it starts (see "Bandwidth of the test"). *Anti-censor quick* (`f`, `--test fast`) tests only the 3 distinct direct wire shapes (`tcp`, `tls`, `wss`) with the two desync modes that clear a permit-list filter in the field (`rst`, `synrst`) against `mci.ir`, `irancell.ir` and `cloudflare.com` — 18 probes total (~1-3 minutes), without re-testing Normal first. *Anti-censor full* (only as `--test anti` since 5.0.0, no longer in the menus) tests the full desync, SNI, `tls-frag`, fingerprint and ECH grid on `tcp`, `tls` and `wss` (skipping broken `fakeip` and redundant `auto` modes, ~6-12 minutes), also without re-testing Normal first. *Reverse only* (`r`) probes just the plan's `r=` variants — `icmp reverse`, `udp reverse`, plus the reverse pool legs, about 9 probes (~1-2 minutes) — for routes where nothing but reverse passes; direct, CDN and anti-censor rows are skipped entirely. Reverse tunnels have no anti-censor variants here: the desync runs on the dialing side, which is the exit server for a reverse tunnel. *Extended* (`x`, `--test extended`) tests only `ptcp`, `spray` and the 13 shaped carriers (~2-3 minutes), without re-testing Normal. During the test `s` skips the running variant, `g` (anti-censor preset) skips the rest of that carrier's anti-censor variants and `q` stops the test; the table then ranks what was measured and the usual choice (Enter, `1`-`N`, `c`, `f`, `q`) follows. An anti-censor variant has to beat the plain type by 8 % to rank above it, cannot be joined into a bond, and is written with its `fake-sni`, `fake-mode`, `fp`, `ech` and `tls-frag` lines. Unattended runs (`wattun iran --token ... --yes`, `auto-test NAME --yes`) use `--test normal|anti|fast|reverse|extended` (default normal); `auto-retest` and auto-heal always run normal. The times in the preset menu are estimates; the traffic figure the test prints before it starts is the exact worst case.
+**Test presets (3.0.2; `fast`/`reverse` since 3.4.3; refined in 4.6.0).** Before the test starts the manager asks what to test. *Normal* (Enter) is the test above (direct + reverse, including `udp reverse` since 4.6.0), without `ptcp`/`spray`, shaped carriers or anti-censor variants; its worst-case traffic and a rough time are printed before it starts (see "Bandwidth of the test"). *Anti-censor quick* (`f`, `--test fast`) tests only the 3 distinct direct wire shapes (`tcp`, `tls`, `wss`) with the two desync modes that clear a permit-list filter in the field (`rst`, `synrst`) against `mci.ir`, `irancell.ir` and `cloudflare.com` — 18 probes total (~1-3 minutes), without re-testing Normal first. *Anti-censor full* (only as `--test anti` since 5.0.0, no longer in the menus) tests the full desync, SNI, `tls-frag`, fingerprint and ECH grid on `tcp`, `tls` and `wss` (skipping broken `fakeip` and redundant `auto` modes, ~6-12 minutes), also without re-testing Normal first. *Reverse only* (`r`) probes just the plan's `r=` variants — `icmp reverse`, `udp reverse`, plus the reverse pool legs, about 9 probes (~1-2 minutes) — for routes where nothing but reverse passes; direct, CDN and anti-censor rows are skipped entirely. Reverse tunnels have no anti-censor variants here: the desync runs on the dialing side, which is the exit server for a reverse tunnel. *All* (`a`, `--test all`, since 5.0.2 in the place of *Extended*) tests every row of the plan without the anti-censor variants: Normal plus `ptcp`, `spray`, `gre-tcp`, `ipip-tcp` and the 13 shaped carriers (~3-6 minutes; 198 s for the 41 rows of a plan without a domain in a test pair). `--test extended` is read as `all`. During the test `s` skips the running variant, `g` (anti-censor preset) skips the rest of that carrier's anti-censor variants and `q` stops the test; the table then ranks what was measured and the usual choice (Enter, `1`-`N`, `c`, `f`, `q`) follows. An anti-censor variant has to beat the plain type by 8 % to rank above it, cannot be joined into a bond, and is written with its `fake-sni`, `fake-mode`, `fp`, `ech` and `tls-frag` lines. Unattended runs (`wattun iran --token ... --yes`, `auto-test NAME --yes`) use `--test all|normal|direct|reverse|fast|anti` (default normal); `auto-retest` and auto-heal always run normal. The times in the preset menu are estimates; the traffic figure the test prints before it starts is the exact worst case.
 
 **Auto-heal.** After two failed restart cycles on an auto tunnel, `wattun-manager heal` starts a re-test (a normal
 screening run, at most once per 30 minutes). It switches to another working variant only when the current one fails,
 and logs `wattun-heal: switched NAME from X to Y`.
 
-**The list, and your own selection (5.0.0).** The panel and the console show the same six choices: *Normal*, *Direct only*
-(key `o`, `--test direct`: only what this server dials), *Reverse only*, *Anti-censor quick*, *Extended* (since 5.0.0 also
-`gre-tcp` and `ipip-tcp`) and *Choose carriers*. In the panel that is a table of all carriers, direct, reverse and through
-Cloudflare, where you tick your own; on the console (key `c`) it lists the rows of the exit server's plan and takes their
-numbers. `--carriers K,K...` tests only the rows you name,
+**The list, and your own selection (5.0.0).** The panel and the console show the same six choices: *All* (key `a`), *Normal*, *Direct only*
+(key `o`, `--test direct`: only what this server dials), *Reverse only*, *Anti-censor quick* and *Choose carriers*. The console leaves *All* out when the token has no raw or shaped
+carriers, since it would be the same as *Normal*. *Choose carriers* is a table of all carriers in the panel, direct, reverse
+and through Cloudflare, where you tick your own or press **Select all**; on the console (key `c`) it lists the rows of the
+exit server's plan and takes their numbers, or `a` for all of them. `--carriers K,K...` tests only the rows you name,
 each as `carrier/kind` with the kind `d` (direct), `c` (through Cloudflare) or `r` (reverse), such as
 `tcp/d,tls/r,udp/d/hop`. Rows the exit server's plan does not have are reported (`ATMISS=` in the output of a job) and the rest
-is tested. `--use` and `auto-use` take rows of any preset, and a Cloudflare row is matched without its number of edges,
+is tested; Cloudflare rows on a tunnel without a Cloudflare domain are named separately. `--use` and `auto-use` take rows of any preset, and a Cloudflare row is matched without its number of edges,
 since a new scan can find another number.
 
 **Test methodology (3.3.0).** Measurement is duration-based, not a fixed size, so slow start cannot decide the winner.
@@ -1670,7 +1670,7 @@ finalist that fails the longer run keeps its screening numbers. The table is ran
 
 **Extended transports (3.3.0; always on since 3.6.0).** Since 3.6.0 every auto exit server whose engine runs the shapes
 (3.3.0+) plans and opens them without asking (owner decision: about 10 MB RAM per idle listener, 130-200 MB for all 13);
-the entry server tests them only with the *+ Extended* preset. `wattun kharej --extended` remains the explicit form that fails on an
+the entry server tests them only with *All* or *Choose carriers*. `wattun kharej --extended` remains the explicit form that fails on an
 older engine. Extended creates one hidden single-carrier server unit
 per shape (`NAME-e-<shape>`, shared `NAME.key`, own metrics port, the parent's `ports:` allowlist, per-port `limits:`
 and `allow-clients`/`allow-clients-file`; `listen` on verified-free random UDP ports `10000..32767` for the eight UDP
@@ -2682,12 +2682,9 @@ by the Go manager never paired. 3.6.1 makes the pairing a thing of its own:
   to it that answers within 6 s is reused), then asks the ports (`--map` without a terminal, duplicate target ports
   deduplicated), creates the tunnel on the exit server through the pairing (`tunnel.create`, carrier `auto`, the map's
   target ports; if the default name is taken there, the exit server picks a free one) and builds this side from the
-  token that returns. When this run just tested the route for pairing (Normal or Anti-censor quick), those
-  measurements are reused on the new tunnel — showing the ranked pick table in the console (with `s`/`q` skip keys
-  during the test) and honouring `--pick bond` in the panel and CLI — so the route is tested once. Choosing Extended
-  pairs on Normal first and then runs the Extended test against the new tunnel's full auto plan (which carries the
-  13 shaped carriers); reusing an already-paired exit server runs the chosen test once on the new tunnel. When this
-  side fails, the exit side is deleted again. Before 4.5.5 the token built a tunnel against the hidden link, which
+  token that returns. The pairing itself only connects, with the first carrier that works; the chosen test then runs once,
+  against the new tunnel's full auto plan, with the ranked pick table in the console (`s`/`q` skip keys during the test)
+  and `--pick bond` honoured in the panel and CLI. When this side fails, the exit side is deleted again. Before 4.5.5 the token built a tunnel against the hidden link, which
   allows only port 1: it showed Up and the exit server cut every connection. An older tunnel token that also carries
   field 10 builds as before. The panel hides the Reverse only test here, as `add-kharej` does.
 - **Ports the exit side does not allow** (4.5.5). The panel compares each paired entry tunnel's target ports with
@@ -3148,7 +3145,7 @@ management channel. Since 4.1.2:
   still late. Yes runs the same flow as New
   tunnel, "On the exit server and here": the exit server makes an auto tunnel with its full plan (shaped and extended
   carriers included, unlike the link, which skips them), and this server tests it with the test-mode menu
-  (`[Enter]` normal, `[x]` extended, `[r]` reverse) and the ranked pick table (Enter = #1, a row number, `b` bond).
+  (`[a]` all, `[Enter]` normal, `[r]` reverse, ...) and the ranked pick table (Enter = #1, a row number, `b` bond).
 - The link's own test is still automatic (`--pick best`), but it is no longer the only test an owner sees.
 - In the panel the `kharej-add` job ends with **Make the first tunnel** (it reads `LINK=` from the job's result), and
   an exit server reached only through its link shows `paired, no tunnel yet` with the same button.
@@ -4021,7 +4018,8 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
 
 - **New tunnel.** "Here only, from a token" runs `wattun iran --token T --map M [--name N] [--test PRESET | --carriers K,K...]
   [--pick best|bond] [--udp-hop N] --yes`. "On the exit server and here" creates the tunnel on the exit server through a paired tunnel's scepter
-  channel, then runs the same command with the token exit server returned. The carrier list has auto, every direct
+  channel, then runs the same command with the token exit server returned. When this side fails, both halves are deleted again, also when
+  the name was left empty; a name this server already uses is refused before anything is made (5.0.2). The carrier list has auto, every direct
   carrier (`udp-hop`, `ptcp`, `spray`, `gre`, `ipip`, `gre-tcp` and `ipip-tcp` included; `udp-hop` creates `udp` on the exit server and
   sets `udp-hop: 12` on the entry server), and "reverse" variants of tcp, tls, wss, ws, grpc, h2, h2c and udp:
   The exit server then dials this server on a random free port, for paths where the entry server cannot reach the exit server. The panel no longer
@@ -4030,7 +4028,7 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
 - **Job views.** A speed test draws its dial and traces while it measures (see "What the pages show"). A carrier test (new auto tunnel, or Re-test carriers) is a live board: one row per variant as the manager
   probes it, sorted by speed, with failures and their reason, then the re-measure of the best ones and the variant
   in use. The manager feeds it with `ATPLAN=N`, `ATROW=ok|LABEL|DOWN|UP|RTT` / `ATROW=fail|LABEL|WHY` and
-  `ATPICK=LABEL` lines (unattended runs only; one `ATPICK` per bonded leg), plus `ATPRESET=normal|fast|anti|reverse|extended`
+  `ATPICK=LABEL` lines (unattended runs only; one `ATPICK` per bonded leg), plus `ATPRESET=all|normal|direct|reverse|fast|anti|custom`
   (the card shows it as a chip) and `ATNOW=LABEL` before each probe (the row "testing LABEL"). While it runs, the
   card's buttons sit next to Close: **Skip LABEL** ends the probe running now (its row reads "skipped"), and **End
   test** stops the screening and ranks what was measured. Both post `POST jobs/ID/ctl {"cmd":"skip","label":L}` or
@@ -4136,13 +4134,26 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
 - **Re-test carriers works on every entry tunnel** (4.1.1). An auto tunnel (`NAME.auto`) tests against its own
   plan. A tunnel made with one fixed carrier (e.g. a hand-made reverse `ws`) is tested through its pairing:
   The exit server makes a second, auto tunnel `TWIN-autoN` with the same ports (`tunnel.create` carrier `auto`, exit server
-  3.6.1+) and the normal test runs against its plan; the live tunnel is untouched meanwhile. A pick moves the
+  3.6.1+) and the chosen test runs against its plan; the live tunnel is untouched meanwhile. A pick moves the
   tunnel onto it: the new key goes into `NAME.key` (a shared key file such as `/etc/icmpx/wat.key` is never
   written), the variant is applied with a verified link, and on success `NAME.auto` is saved and the old exit server
   half is deleted. A dead link restores the old config and key and deletes the test tunnel; no pick deletes it
   too. Afterwards the tunnel is an ordinary auto tunnel (Change carrier, later re-tests). An unpaired fixed
   tunnel is refused with the reason: only the pairing can ask the exit server to open carriers. (4.0.11 hid the re-test on
   these tunnels instead.)
+- **A test that failed cannot block the next one** (5.0.2, on the entry server). The pairing of a plain tunnel shows only
+  that tunnel, so a `TWIN-auto1` left on the exit server was invisible here, and every later test asked for the same name
+  and was refused (`code 10: the name ... is already used`). Now N is a random number from 1000 to 9999, a name that is
+  taken is replaced by another one, and the tunnel behind it is never touched. What a test opens is written to
+  `/etc/wattun/NAME.exittest` first (exit tunnel and pairing id, one per line) and crossed out when it is deleted. A test that was killed
+  or lost its link is cleaned up by the next test, by auto-heal, or when NAME is deleted; the tunnel NAME runs on is never
+  deleted. A create or delete whose answer got lost is asked again under the same command id, so it does not run twice.
+- **One carrier test per tunnel, and no silent skip** (5.0.2). A second test of the same tunnel is refused with a message. Commands
+  that need the manager's lock (`auto-test`, `auto-use`, `tune-live`, the bond commands, `auto-retest`) wait up to 90 s for it and
+  then fail; before, they ended as a success without having done anything when auto-heal was running.
+- **An exit tunnel that several entry servers use is kept** (5.0.2 on both ends). When a test moves one of them to another carrier, the
+  old exit side stays, with a note, if other addresses are connected to it. An older exit server does not report them, so
+  there the old side is deleted and the other entry servers lose their tunnel. Through a CDN the addresses cannot be told apart.
 - **Edits of a self-paired tunnel go through another pairing** (4.1.1). The exit server never edits, restarts or deletes
   the unit the pairing channel rides on, so a tunnel paired over its own unit (rws1) had every exit-side edit
   (ports, settings, carrier) refused. When the exit server answers that refusal, the entry server resends the call through another
@@ -4235,6 +4246,7 @@ A restart cuts every connection. WatTunnel avoids restarts on a live system.
 | Users get EOF or "connection closed" under load while the link is up | The public listeners hit their cap: `max-conns` (default 4096 in total) or 1024 per source IP. Behind a CDN (Arvan, Cloudflare) all users arrive from a few edge IPs, so the per-IP cap is reached first. Since 3.6.0 the journal says `refusing connections: cap reached (...)` and the doctor shows the refused count. Raise it with `max-conns: 16384` in the entry config and restart. |
 | Auto test: every type fails on an existing tunnel, but the running tunnel works | the exit server's test carriers moved to new ports (a token rebuilt on the exit server after an update from 3.3.3-3.3.7). Show the token on the exit server (`t`) and paste it on the entry server (`t`), then test again. Since 3.6.0 the test says so itself. |
 | Carrier test or auto tunnel: `the auto wizard failed: Open ... in your provider's firewall, if it has one` | Not the firewall. An exit server on 5.0.0 in single-daemon mode needs about 3 minutes to open all carriers and is cut off at 3 (4.7.0 is slow too, but usually just in time). Update the exit server to 5.0.1. Each failed try left a tunnel `NAME-autoN` running there. Delete it only if no entry server is connected to it: after a test that worked, the live tunnel has such a name too. |
+| Carrier test: `code 10: the name 'NAME-auto1' is already used on the exit server` | A failed test of an entry server before 5.0.2 left that tunnel there, and the older version always asks for the same name. Update the entry server to 5.0.2: it takes another name. The leftover does no harm. To remove it, run `wattun delete NAME-auto1 --yes` on the exit server, but only if no entry server is connected to it: after a test that worked, the live tunnel has such a name too. |
 | Auto test: a reverse type says `port N busy here` | the exit server picked a reverse port that something on this entry server uses. Stop that service or make a new token on the exit server (new random ports). |
 | Connected, but users can't open sites | Nothing listens on the exit server's `127.0.0.1:PORT`. Since 3.3.6 a TCP service bound to `[::1]` only is reached too (the server tries `[::1]:PORT` once when `127.0.0.1` refuses); UDP targets must still listen on `127.0.0.1`, because a connected UDP socket cannot tell that nothing listens. |
 | `alive: false` on both ends, no errors | Wrong key, or the carrier is filtered. Compare the key files (`sha256sum`). Try `ping` between the servers: ICMP must pass. |
@@ -4349,6 +4361,14 @@ tunnel, ships in `dist/` as `wattun-wprobe-<os>-<arch>`, and needs Linux + CAP_N
 Update **both** servers for every release, unless an entry says otherwise. Versions 2.4.9 to 2.4.16 were steps
 toward one fix for CDN tunnels that got slower over time. If you are on any of them, go straight to 2.4.17 or later.
 
+- **5.0.2: a failed carrier test no longer blocks the next one, *All* and *Select all* in the test menu.** Wire-compatible;
+  update both servers, in any order. (1) The carrier test of a tunnel with one fixed carrier stopped at once with "the name
+  'NAME-auto1' is already used on the exit server" when an earlier test had left its tunnel there; now it takes a free name and
+  removes what it opened, also after a crash (entry server). (2) *All* replaces *Extended* and tests everything except the
+  anti-censor variants; Choose carriers has **Select all**. (3) Carrier tests, switches and tuning no longer end as a success
+  without running while auto-heal holds the lock. (4) Deleting a tunnel over the pairing closes its firewall ports (exit server).
+  (5) New tunnel in the panel removes both halves when it fails, and refuses a name that is in use here instead of deleting that
+  tunnel. (6) A test keeps an exit tunnel that other entry servers use (both servers).
 - **5.0.1: carrier tests on paired single-daemon servers work, faster `udp-hop` downloads, tunnel list on phones.**
   Wire-compatible; update both servers, in any order. (1) In single-daemon mode (4.7.0 and 5.0.0) every enable and disable
   of the manager waited 10 s for a lock that the manager itself held, and then failed. An auto tunnel has 17 helpers, so
