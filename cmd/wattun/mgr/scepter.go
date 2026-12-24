@@ -421,7 +421,7 @@ func scepterCodeHint(code int, p map[string]any) string {
 			}
 			return fmt.Sprintf("The exit server holds its maximum of %d tunnel units (an auto tunnel counts 14 on older the exit versions) — delete unused tunnels there, or update the exit server", num("cap"))
 		case "units":
-			return fmt.Sprintf("The exit server runs %d units, its limit is %d (auto tunnels run up to 15 each) — delete unused tunnels there first", num("have"), num("cap"))
+			return fmt.Sprintf("The exit server runs %d units, its limit is %d (auto tunnels run up to 19 each) — delete unused tunnels there first", num("have"), num("cap"))
 		case "create":
 			return "The exit server takes 5 new tunnels in a row, then one every 10 s — wait a few seconds and retry"
 		case "probe":

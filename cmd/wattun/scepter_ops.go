@@ -253,18 +253,29 @@ func (o *fileScepterOps) refuseSelf(name string) (map[string]any, int) {
 
 // ---- tunnel.create ----
 
-// createAuto: carrier "auto" is the manager's Kharej auto tunnel (every carrier at once plus the test plan in its
-// token), so Kharej runs its own manager unattended and hands back the token; Iran then tests and picks (3.6.1).
-func (o *fileScepterOps) createAuto(name, ports, cdn, addr string) (map[string]any, int) {
-	if p := o.capFull(16); p != nil { // an auto tunnel brings up to 15 helpers
-		return p, wat.CodeRateLimited
-	}
+// runAutoWizard runs this server's own manager unattended and returns what it printed. A test replaces it.
+var runAutoWizard = func(conf string, argv []string) (string, error) {
 	bin, err := os.Executable()
 	if err != nil {
-		return map[string]any{"detail": err.Error()}, wat.CodeInternal
+		return "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, argv...)
+	cmd.Env = append(os.Environ(), "WAT_CONF="+conf, "NONINTERACTIVE=1", "NO_COLOR=1", "WAT_NO_ANIM=1")
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return string(out), err
+}
+
+// createAuto: carrier "auto" is the manager's Kharej auto tunnel (every carrier at once plus the test plan in its
+// token), so Kharej runs its own manager unattended and hands back the token; Iran then tests and picks (3.6.1).
+func (o *fileScepterOps) createAuto(name, ports, cdn, addr string) (map[string]any, int) {
+	if p := o.capFull(19); p != nil { // an auto tunnel is up to 19 units: itself, 17 carriers it cannot bond, the reverse side
+		return p, wat.CodeRateLimited
+	}
 	argv := []string{"kharej", "--carrier", "auto", "--name", name, "--ports", ports, "--yes"}
 	if cdn != "" { // the Cloudflare domain (4.0.3): CDN carriers on Cloudflare ports, the domain in the token
 		argv = append(argv, "--cdn-domain", cdn)
@@ -274,19 +285,26 @@ func (o *fileScepterOps) createAuto(name, ports, cdn, addr string) (map[string]a
 	if net.ParseIP(addr) != nil && mgr.PublicIPNow() == "" {
 		argv = append(argv, "--addr", addr)
 	}
-	cmd := exec.CommandContext(ctx, bin, argv...)
-	cmd.Env = append(os.Environ(), "WAT_CONF="+o.conf, "NONINTERACTIVE=1", "NO_COLOR=1", "WAT_NO_ANIM=1")
-	out, err := cmd.CombinedOutput()
+	out, err := runAutoWizard(o.conf, argv)
 	tok := ""
-	for _, l := range strings.Split(string(out), "\n") {
+	for _, l := range strings.Split(out, "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "TOKEN="); ok {
 			tok = v
 		}
 	}
 	if err != nil || tok == "" {
-		last := strings.TrimSpace(string(out))
+		last := strings.TrimSpace(out)
 		if i := strings.LastIndex(last, "\n"); i >= 0 {
 			last = last[i+1:]
+		}
+		switch {
+		case errors.Is(err, context.DeadlineExceeded): // the last line is only where it was, not what is wrong
+			last = "opening every carrier took longer than 3 minutes"
+		case last == "" && err != nil:
+			last = err.Error()
+		}
+		if o.exists(name) { // the wizard had already opened part of it
+			o.Delete(name)
 		}
 		return map[string]any{"name": name, "detail": "the auto wizard failed: " + last}, wat.CodeInternal
 	}

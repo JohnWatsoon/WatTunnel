@@ -8,9 +8,11 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -2288,5 +2290,35 @@ func TestScepterAllowBothAndReverseCarrierValidation(t *testing.T) {
 	os.WriteFile(filepath.Join(conf, "vxl.yml"), []byte("mode: server\nkey: k\ncarrier: vxlan\nports:\n  - 443\n"), 0o600)
 	if p, code := o.Edit("vxl", wat.ScepterPatch{Set: map[string]string{"reverse": "true"}}); code != wat.CodeBadRequest {
 		t.Fatalf("Edit(vxl reverse=true) = %d %v, want CodeBadRequest", code, p)
+	}
+}
+
+// A remote auto create that fails says why, and takes back what the wizard had already opened (5.0.1): the parent and its
+// helpers stayed on the exit server, running, and the message was the wizard's last hint.
+func TestFileScepterOpsAutoCreateFailureCleansUp(t *testing.T) {
+	old := runAutoWizard
+	defer func() { runAutoWizard = old }()
+	for _, tc := range []struct {
+		out  string
+		err  error
+		want string
+	}{
+		{"Open 20001/udp in your provider's firewall, if it has one.\n", context.DeadlineExceeded, "longer than 3 minutes"},
+		{"made\nerror: Could not find free reverse ports on this server.\n", errors.New("exit status 1"), "free reverse ports"},
+	} {
+		o, fu, conf := testOps2(t)
+		runAutoWizard = func(string, []string) (string, error) {
+			for n, s := range map[string]string{"t1.yml": "mode: server\n", "t1-e-gre.yml": "mode: server\n", "t1-e-gre.autoext": "t1\n"} {
+				os.WriteFile(filepath.Join(conf, n), []byte(s), 0o600)
+			}
+			return tc.out, tc.err
+		}
+		p, code := o.Create(wat.ScepterTunnelSpec{Name: "t1", Carrier: "auto", Ports: "20030"})
+		if d, _ := p["detail"].(string); code != wat.CodeInternal || !strings.Contains(d, tc.want) || strings.Contains(d, "provider's firewall") {
+			t.Fatalf("create: %d %v, want %q", code, p, tc.want)
+		}
+		if o.exists("t1") || o.exists("t1-e-gre") || !fu.did("t1-e-gre:stop") {
+			t.Fatal("the half-made tunnel stayed on the exit server")
+		}
 	}
 }

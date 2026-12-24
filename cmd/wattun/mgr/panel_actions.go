@@ -73,7 +73,7 @@ func KharejRefusal(code int, p map[string]any) string {
 	if h := scepterCodeHint(code, p); h != "" {
 		s += ": " + h
 	}
-	if d, _ := p["detail"].(string); d != "" {
+	if d, _ := p["detail"].(string); d != "" && !strings.Contains(s, d) {
 		s += " (Exit server: " + d + ")"
 	}
 	return s

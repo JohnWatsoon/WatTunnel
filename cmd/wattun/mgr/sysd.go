@@ -194,12 +194,10 @@ func IsEnabled(unit string) bool { return systemctlOK("is-enabled", "-q", unit) 
 func Start(unit string) error   { return systemctlErr("start", unit) }
 func Stop(unit string) error    { return systemctlErr("stop", unit) }
 func Restart(unit string) error { return systemctlErr("restart", unit) }
-func Enable(unit string) error {
-	return withWriteLock(func() error { return systemctlErr("enable", unit) })
-}
-func Disable(unit string) error {
-	return withWriteLock(func() error { return systemctlErr("disable", unit) })
-}
+
+// Enable and Disable take no write lock: the daemon takes it itself to save its list, and waited for ours until it gave up.
+func Enable(unit string) error  { return systemctlErr("enable", unit) }
+func Disable(unit string) error { return systemctlErr("disable", unit) }
 
 func systemctlErr(args ...string) error {
 	if handled, err := daemonSystemctl(args); handled {

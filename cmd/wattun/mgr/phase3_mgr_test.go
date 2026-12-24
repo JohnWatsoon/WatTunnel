@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -325,5 +326,53 @@ func TestRestartStaleDaemonMode(t *testing.T) {
 	}
 	if len(sysdCalls) != 0 {
 		t.Fatalf("unexpected systemctl calls: %v", sysdCalls)
+	}
+}
+
+// lockingDaemon writes the enabled list the way the real daemon does: under the shared write lock.
+type lockingDaemon struct {
+	mockDaemonAPI
+	conf string
+}
+
+func (d *lockingDaemon) Enable(name string, _ bool) error {
+	return daemonctl.SetEnabled(d.conf, name, true)
+}
+
+func (d *lockingDaemon) Disable(name string, _ bool) error {
+	return daemonctl.SetEnabled(d.conf, name, false)
+}
+
+// Until 5.0.1 Enable and Disable held the write lock while the daemon waited 10 s for that same lock, and then failed: an
+// auto tunnel with its 17 helpers took three minutes to open.
+func TestEnableDoesNotLockOutTheDaemon(t *testing.T) {
+	oldP, oldFn := P, daemonClientFn
+	defer func() { P, daemonClientFn = oldP, oldFn }()
+	conf, run := t.TempDir(), t.TempDir()
+	t.Setenv("WAT_RUN", run)
+	t.Setenv("WAT_DAEMON", "")
+	P = Paths{Prefix: "wattun", Conf: conf, Run: run, DaemonUnit: "wattund.service"}
+	ts := httptest.NewServer(daemonctl.NewHandler(&lockingDaemon{conf: conf}))
+	defer ts.Close()
+	daemonClientFn = func() *daemonctl.Client { return daemonctl.NewClientWithHTTP(ts.URL, ts.Client()) }
+
+	if err := Enable(Unit("a")); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	if on, _ := daemonctl.LoadEnabled(conf); len(on) != 1 {
+		t.Fatalf("enabled list after Enable: %v", on)
+	}
+	if err := Disable(Unit("a")); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	if on, _ := daemonctl.LoadEnabled(conf); len(on) != 0 {
+		t.Fatalf("enabled list after Disable: %v", on)
+	}
+}
+
+func TestKharejRefusalSaysTheReasonOnce(t *testing.T) {
+	got := KharejRefusal(scepterCodeInternal, map[string]any{"detail": "disk full"})
+	if strings.Count(got, "disk full") != 1 {
+		t.Fatalf("%q", got)
 	}
 }
