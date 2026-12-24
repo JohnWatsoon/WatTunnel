@@ -325,7 +325,7 @@ func termLine(l string) (string, int) {
 }
 
 // listResults are the result keys a job row shows; the others (TOKEN among them) stay with the job itself.
-var listResults = []string{"RESULT", "TUNEBASE", "TUNEDONE", "ATPICK"}
+var listResults = []string{"RESULT", "TUNEBASE", "TUNEDONE", "TUNELEFT", "ATPICK"}
 
 // list returns the newest jobs first, with one line of outcome each instead of the log.
 func (j *jobs) list() []JobView {

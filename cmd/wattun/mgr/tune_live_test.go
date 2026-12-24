@@ -127,11 +127,13 @@ func TestAtTuneStaysUnderServerLimit(t *testing.T) {
 
 // tunePair is a paired reverse tunnel as Auto tune sees it. After an exit-only restart the entry side goes on saying
 // "alive" while every stream it opens is about to be reset, until it is restarted too (field 2026-12-24, rws1).
+// As on a real exit server, a pairing lists only its own unit and may not edit it: that takes the second pairing, tune2.
 type tunePair struct {
 	speed         func(conns string) float64 // 0 = the speed test fails
 	conns         string                     // on the exit server, "" = automatic
 	exit, entry   int                        // restarts of the exit half; the last one the entry half knows
 	edits, probes int
+	lose          int // the next edits are done, but their answer does not arrive
 }
 
 func newTunePair(t *testing.T, conns string, speed func(string) float64) *tunePair {
@@ -154,8 +156,9 @@ func newTunePair(t *testing.T, conns string, speed func(string) float64) *tunePa
 		twinMu.Unlock()
 	})
 	P.Conf, NonInteractive, IsTTY = t.TempDir(), true, false
-	os.WriteFile(filepath.Join(P.Conf, "tune1.yml"), []byte("mode: client\ncarrier: tls\nreverse: true\npairing: true\nlisten: \":24200\"\nmetrics: "+
+	os.WriteFile(filepath.Join(P.Conf, "tune1.yml"), []byte("mode: client\ncarrier: tls\nreverse: true\npairing: true\npeer: 203.0.113.9:24200\nlisten: \":24200\"\nmetrics: "+
 		strings.TrimPrefix(srv.URL, "http://")+"\n"), 0o600)
+	os.WriteFile(filepath.Join(P.Conf, "tune2.yml"), []byte("mode: client\ncarrier: tls\npairing: true\npeer: 203.0.113.9:24201\n"), 0o600)
 	p1Stats = func(string) (map[string]any, error) { return map[string]any{"alive": true, "rtt_ms": 40.0}, nil }
 	sysdRun = func(a ...string) error {
 		if a[0] == "restart" {
@@ -163,7 +166,7 @@ func newTunePair(t *testing.T, conns string, speed func(string) float64) *tunePa
 		}
 		return nil
 	}
-	scepterDial = func(string) (ScepterClient, error) {
+	scepterDial = func(via string) (ScepterClient, error) {
 		return fnScepterClient(func(cmd string, a map[string]any) (ScepterResult, error) {
 			ok := func(p map[string]any) (ScepterResult, error) {
 				return ScepterResult{Code: scepterCodeOK, Params: p}, nil
@@ -175,13 +178,24 @@ func newTunePair(t *testing.T, conns string, speed func(string) float64) *tunePa
 				if a["name"] != "tune1-r" {
 					t.Errorf("edited %v", a["name"])
 				}
+				if via == "tune1" {
+					return ScepterResult{Code: scepterCodeBad, Params: map[string]any{"self": "tune1-r"}}, nil
+				}
 				set, _ := a["set"].(map[string]string)
 				f.conns = set["conns"]
 				f.exit++
 				f.edits++
+				if f.lose > 0 {
+					f.lose--
+					return ScepterResult{}, fmt.Errorf("no answer")
+				}
 				return ok(nil)
 			}
-			return ok(map[string]any{"ver": "5.0.0", "state_seq": 1.0, "tunnels": []any{map[string]any{"name": "tune1-r", "conns": f.conns}}})
+			row := map[string]any{"name": "tune1-r", "conns": f.conns}
+			if via != "tune1" {
+				row = map[string]any{"name": via}
+			}
+			return ok(map[string]any{"ver": "5.0.0", "state_seq": 1.0, "tunnels": []any{row}})
 		}), nil
 	}
 	return f
@@ -233,6 +247,32 @@ func TestTuneLiveStopsWhenNothingWorks(t *testing.T) {
 	}
 	if !strings.Contains(out, "TUNEROW=conns|now|-2.0") {
 		t.Errorf("a failed speed test on a live link must not read as \"no link\":\n%s", out)
+	}
+}
+
+// An edit whose answer got lost may have been done all the same: the owner's value is still put back.
+func TestTuneLivePutsBackAfterLostAnswers(t *testing.T) {
+	f := newTunePair(t, "20", func(string) float64 { return 60 })
+	f.lose = 4 // both channels of the first two tries
+	var err error
+	out := capture(t, func() { err = TuneLive("tune1") })
+	if err == nil || f.conns != "20" {
+		t.Errorf("err %v, conns %q, want 20 back:\n%s", err, f.conns, out)
+	}
+}
+
+// A search that ended early has not shown that the current settings are the fastest, and must not say so.
+func TestTuneLiveSaysWhatItLeftOut(t *testing.T) {
+	f := newTunePair(t, "20", func(c string) float64 {
+		if c == "20" {
+			return 60
+		}
+		return 0
+	})
+	var err error
+	out := capture(t, func() { err = TuneLive("tune1") })
+	if err != nil || f.conns != "20" || !strings.Contains(out, "TUNELEFT=conns|16,24,32,48") || strings.Contains(out, "fastest") {
+		t.Errorf("err %v, conns %q:\n%s", err, f.conns, out)
 	}
 }
 

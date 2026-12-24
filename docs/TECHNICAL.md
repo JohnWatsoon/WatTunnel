@@ -4099,8 +4099,9 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   is still common: the defaults follow the host's CPU count and RAM. Before 4.0.11 Auto tune re-tested every carrier.
 
   Every try cuts the tunnel's users off for a few seconds; the panel says so and asks before it starts (5.0.0). Two
-  tries in a row without a result end the list of values. If the current setting is one of them, Auto tune puts it back,
-  checks the link and ends with an error. A failed try reads `no link`, `failed` (linked, but the speed test broke) or
+  tries in a row without a result end the list of values, and the values it did not get to are named. When the current
+  setting failed too, Auto tune puts it back, checks the link and ends with an error. A failed try reads `no link`,
+  `failed` (linked, but the speed test broke) or
   `n/a` (the value was refused). On a reverse tunnel a `conns` try restarts both halves. Before 5.0.0 only the exit half
   restarted: this side still counted the dead session as alive, the speed test started on it and was cut about 4 s
   later, so every value read "no link" while the tunnel was cut again and again. A `conns` value set by hand on the exit

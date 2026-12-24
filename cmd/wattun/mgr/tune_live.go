@@ -45,14 +45,21 @@ func TuneLive(name string) error {
 		if twin = KharejTwin(name, nil); twin == "" {
 			return fmt.Errorf("could not tell which tunnel on the exit server is %s's other side", name)
 		}
-		doc, err := scepterFetchDocOr(orStr(otherVia(name), name))
-		if err != nil {
-			return fmt.Errorf("the exit server did not answer, nothing changed: %v", err)
-		}
-		for _, t := range doc.Tunnels {
-			if t.Name == twin {
-				twinConns = t.Conns // "" = automatic, or an exit server before 5.0.0, which does not tell
+		// the number it has there now. A tunnel's own pairing lists just its own unit, so it is asked first
+		found := false
+		for _, via := range []string{name, otherVia(name)} {
+			if via == "" || found {
+				continue
 			}
+			doc, _ := scepterFetchDocOr(via)
+			for _, t := range doc.Tunnels {
+				if t.Name == twin {
+					twinConns, found = t.Conns, true // "" = automatic, or an exit server before 5.0.0, which does not tell
+				}
+			}
+		}
+		if !found {
+			return fmt.Errorf("the exit server did not say how %s is set, nothing changed", twin)
 		}
 	}
 	touched := false // the setting under test was changed somewhere, so it has to be put back
@@ -72,6 +79,8 @@ func TuneLive(name string) error {
 			}
 			if err == nil {
 				err = fmt.Errorf("%s", refused)
+			} else {
+				touched = true // the answer is missing: it may have been done
 			}
 		}
 		return err
@@ -155,7 +164,7 @@ func TuneLive(name string) error {
 	}
 	Say(fmt.Sprintf("  Tuning %s on %s: %s", name, car, strings.Join(shown, " ")))
 	tuneEmit("TUNEPLAN=%s|%s", car, strings.Join(shown, " "))
-	var changed []string
+	var changed, left []string
 	step, noResult, gain, last := 0, 0, 1.0, 0.0
 	for _, kn := range plan {
 		k, first := kn.k, true
@@ -220,6 +229,10 @@ func TuneLive(name string) error {
 			first = false
 			return s
 		})
+		if len(res.left) > 0 {
+			left = append(left, k+" "+strings.Join(res.left, ", "))
+			tuneEmit("TUNELEFT=%s|%s", k, strings.Join(res.left, ","))
+		}
 		if res.keep == "" {
 			was := orStr(kn.orig, "automatic")
 			if touched {
@@ -267,6 +280,13 @@ func TuneLive(name string) error {
 	if noResult > 0 {
 		Warn(fmt.Sprintf("%d tries got no result and count as slower.", noResult))
 	}
+	if len(left) > 0 {
+		Warn("Two tries in a row got no result, so these were not tested: " + strings.Join(left, "; "))
+	}
+	if len(changed) == 0 && len(left) > 0 {
+		Ok(fmt.Sprintf("%s keeps its settings (%.1f MB/s): nothing that was tested beat them by %d %%", car, last, tuneMargin))
+		return nil
+	}
 	if len(changed) == 0 {
 		Ok(fmt.Sprintf("%s already runs at its fastest settings (%.1f MB/s): nothing beat them by %d %% in repeated tries", car, last, tuneMargin))
 		return nil
@@ -285,9 +305,10 @@ const (
 )
 
 type tuneResult struct {
-	keep      string  // the value to keep, "" = the current one
-	none      bool    // nothing could be measured at all, the current setting included
-	best, cur float64 // the median of the setting that stays, and of the current one
+	keep      string   // the value to keep, "" = the current one
+	none      bool     // nothing could be measured at all, the current setting included
+	left      []string // the values the search did not get to, after tuneMaxFails tries without a result
+	best, cur float64  // the median of the setting that stays, and of the current one
 }
 
 // tuneSearch finds the value that beats the current setting (""). Every value is measured once; the best one then
@@ -304,15 +325,17 @@ func tuneSearch(vals []string, measure func(v string) float64) tuneResult {
 	}
 	cur := []float64{try("")}
 	top, topScore := "", 0.0
-	for _, v := range vals {
+	var left []string
+	for i, v := range vals {
 		if fails >= tuneMaxFails {
+			left = vals[i:]
 			break
 		}
 		if s := try(v); s > topScore {
 			top, topScore = v, s
 		}
 	}
-	stay := tuneResult{best: cur[0], cur: cur[0], none: cur[0] == 0}
+	stay := tuneResult{best: cur[0], cur: cur[0], none: cur[0] == 0, left: left}
 	// 10 % behind after one run each: not worth the restarts of a second look
 	if top == "" || topScore < cur[0]*0.9 {
 		return stay
@@ -331,9 +354,9 @@ func tuneSearch(vals []string, measure func(v string) float64) tuneResult {
 	}
 	c, n := median(cur), median(cand)
 	if n > c*(1+tuneMargin/100.0) {
-		return tuneResult{keep: top, best: n, cur: c}
+		return tuneResult{keep: top, best: n, cur: c, left: left}
 	}
-	return tuneResult{best: c, cur: c}
+	return tuneResult{best: c, cur: c, left: left}
 }
 
 func median(v []float64) float64 {
@@ -422,7 +445,7 @@ func liveAuto(k, kind string, hp wat.HardwareProfile, sessions int) string {
 // tuneEmit prints the panel's machine lines (TUNEPLAN=car|knobs, TUNESTEP=run/most runs, TUNEBASE=first
 // score, TUNECUR=key|value now|the engine's own number when none is set, TUNENOW=key|value under test ("now" = the
 // current one), TUNEROW=key|value|score (0: no link, -1: could not set, -2: the speed test failed; a value measured again sends a new row), TUNEKEEP=key|value
-// kept|score, TUNEGAIN=factor over the old settings, TUNEDONE=score|changes) for the Auto tune card; a terminal never sees them.
+// kept|score, TUNELEFT=key|values that were not tried after two failures, TUNEGAIN=factor over the old settings, TUNEDONE=score|changes) for the Auto tune card; a terminal never sees them.
 func tuneEmit(f string, a ...any) {
 	if machineOut() {
 		fmt.Fprintf(Stdout, f+"\n", a...)
