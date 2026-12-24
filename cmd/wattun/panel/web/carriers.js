@@ -11,16 +11,17 @@ const SHAPES=['sit','6to4','xfrm-ipsec','etherip','l2tpv3','fou-gre','gue-ipip',
 const GROUPS=[['Everyday','the first ones to try'],['Web','looks like browsing'],['Raw','for routes that block ordinary traffic']];
 export const carLabel=k=>(CAR.find(c=>c[0]===k)||[k,k])[1];
 /* name, what is tested, how long */
-export const PRESETS={all:['All','Every carrier: direct, CDN, reverse, raw and 13 disguises','3-6 min'],normal:['Normal','Direct, CDN and reverse carriers','1-3 min'],direct:['Direct only','This server dials the exit server','1-2 min'],reverse:['Reverse only','The exit server dials here (incl. icmp & udp)','1-2 min'],fast:['Anti-censor quick','rst/synrst on tcp, tls, wss × 3 SNIs','1-3 min'],
+export const PRESETS={all:['All','Every carrier: direct, CDN, reverse, raw and 13 disguises','3-11 min'],normal:['Normal','Direct, CDN and reverse carriers','2-9 min'],direct:['Direct only','This server dials the exit server','1-3 min'],reverse:['Reverse only','The exit server dials here (incl. icmp & udp)','1-7 min'],fast:['Anti-censor quick','rst/synrst on tcp, tls, wss × 3 SNIs','1-3 min'],
   anti:['Anti-censor full'],extended:['Extended']}; /* not in the list: named here for the jobs that ran them */
 export const presetName=p=>p==='custom'?'your selection':PRESETS[p]?PRESETS[p][0].toLowerCase()+' test':'';
 const OWN='See them all, direct and reverse, and tick your own';
-const mins=n=>n?Math.ceil((30+5*n)/60)+' min':''; /* 5 s a row plus the set-up: 41 rows took 198 s in the test pair */
+/* 5 s a row when it works, 8 s when it is blocked, 36 s when a reverse one is (atWaitFor in the manager), plus the set-up */
+const mins=sel=>{const n=sel.size,r=[...sel].filter(k=>k.includes('/r')).length,a=Math.max(1,Math.floor((30+5*n)/60)),b=Math.ceil((30+8*(n-r)+36*r)/60);return n?(a<b?a+'-'+b:a)+' min':''};
 /* testPick({ext: raw and shaped too, rev, cdn, on}): the presets as a list, one line each, and "Choose carriers" which opens the full table.
    .value() is the body of the request: {test} or {carriers} */
 export function testPick(o={}){const ext=o.ext!==false;let cur=o.cur||'normal';const sel=new Set(['tcp/d','tls/d','udp/d',...(o.rev===false?[]:['tcp/r','tls/r'])]),g=h('div.tps',{role:'group','aria-label':'Which test'}),more=h('div.cpw',{hidden:true}),box=h('div.tpk',null,g,more);let built=false;
   const ids=Object.keys(PRESETS).filter(k=>PRESETS[k][1]&&(ext||k!=='all')&&!(o.rev===false&&k==='reverse')),T=new Map();
-  const cnt=()=>{const [,s,t]=T.get('custom').children,on=cur==='custom';s.textContent=on?sel.size+' ticked':OWN;t.textContent=on?mins(sel.size):'';if(o.on)o.on(cur)};
+  const cnt=()=>{const [,s,t]=T.get('custom').children,on=cur==='custom';s.textContent=on?sel.size+' ticked':OWN;t.textContent=on?mins(sel):'';if(o.on)o.on(cur)};
   const tile=(k,a,b,t)=>{const e=h('button.opt',{type:'button','aria-pressed':k===cur,onclick:()=>{cur=k;T.forEach((x,i)=>x.setAttribute('aria-pressed',i===k));if(k==='custom'&&!built){built=true;more.append(list())}more.hidden=k!=='custom';cnt();if(k==='custom')more.scrollIntoView({block:'nearest',behavior:RM?'auto':'smooth'})}},h('b',null,a),h('span',null,b),h('em',null,t),h('i.tk',null,ico('check')));T.set(k,e);return e};
   g.append(...ids.map(k=>tile(k,...PRESETS[k])),tile('custom','Choose carriers',OWN,''));
   function list(){const cells=[],mk=(k,l)=>{const c=h('button.ckb',{type:'button',role:'checkbox','aria-checked':sel.has(k),'aria-label':l,onclick:()=>{sel.has(k)?sel.delete(k):sel.add(k);paint()}},ico('check'));cells.push([k,c]);return c};

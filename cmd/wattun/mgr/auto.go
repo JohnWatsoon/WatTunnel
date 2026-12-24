@@ -83,14 +83,15 @@ const acFastModes = "rst synrst"
 const acFastSNIs = "mci.ir irancell.ir cloudflare.com"
 
 // at_preset time estimates shown in the Test mode menu (one table so they can be tuned without touching the
-// box rows): each preset tests only its own slice — no overlap (4.5.7).
+// box rows). From 5 s a row when all work to 8 s a blocked direct row and 36 s a blocked reverse row (atWaitFor);
+// the panel's carriers.js shows the same numbers.
 const (
-	atEstAll     = "~3-6 min"
-	atEstNormal  = "~1-3 min"
+	atEstAll     = "~3-11 min"
+	atEstNormal  = "~2-9 min"
 	atEstFast    = "~1-3 min"
 	atEstAnti    = "~6-12 min"
-	atEstReverse = "~1-2 min"
-	atEstDirect  = "~1-2 min"
+	atEstReverse = "~1-7 min"
+	atEstDirect  = "~1-3 min"
 )
 
 const atScreenMBStart = 8
@@ -3106,7 +3107,7 @@ func atNone() {
 }
 
 // at_preset_ask — normal | fast | anti | reverse | CDN domain. Non-interactive path takes NI_TEST.
-// Time estimates per preset (one table, see atEst* above): rows x ~20 s, rounded to a range.
+// Time estimates per preset: one table, see atEst* above.
 // tok is the token under test: the box reads its address and plan, and [d] writes the domain back into it. Before
 // 4.1.2 the box ran before autoTest loaded the token, so it showed no address, refused [x] on every token, and
 // lost a domain typed under [d].

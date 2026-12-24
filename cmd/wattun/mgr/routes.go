@@ -42,7 +42,8 @@ func init() {
 	Register("reset_traffic", func(a ...string) int { resetTraffic(arg(a, 0)); return 0 })
 	Register("mgr_lock", func(a ...string) int { return b2i(mgrLock()) })
 	Register("mgr_lock_wait", func(a ...string) int { return b2i(mgrLockWait(10 * time.Second)) })
-	Register("mgr_lock_job", func(a ...string) int { return b2i(mgrLockWait(90 * time.Second)) })
+	// longer than the longest carrier test: a second job is visible in the panel and can be ended there
+	Register("mgr_lock_job", func(a ...string) int { return b2i(mgrLockWait(20 * time.Minute)) })
 	registerStatusScreens() // the P1 tag is dropped; the status screens join the registry
 }
 
