@@ -10,8 +10,9 @@ package wat
 // timestamps, wscale 7), the server answers a SYN-ACK, the client ACKs and sends the mimic ClientHello
 // (tcp_mimic.go) as the first flight, and the session's datagrams follow as PSH|ACK data segments with
 // moving seq/ack numbers and TCP timestamps. A new flow (fresh source port, ISN and handshake) opens every
-// N..1.5N packets — the fieldprobe's spray numbers say <= 20 keeps a margin under the ~30 cut — and the
-// retired flow gets a FIN|ACK and stays readable hopGrace for segments already in flight.
+// N..1.5N packets, or once answers arrive on it (hopGot) — the fieldprobe's spray numbers say <= 20 keeps a
+// margin under the ~30 cut, which counts both directions — and the retired flow gets a FIN|ACK and stays
+// readable hopGrace for segments already in flight.
 //
 // Not reverse mode, on purpose: the field run showed Kharej -> Iran cuts NOTHING, so the reverse direction
 // has no reason to look like TCP (a plain tcp carrier already passes); -reverse is refused like gre/ipip.
@@ -113,6 +114,7 @@ type ptcpFlow struct {
 	hello    bool   // the ClientHello first flight went out
 	left     int    // packets it may still carry
 	sent     int    // packets it carried (the tuple test reads it)
+	got      int    // data segments that came back on it: the filter counts them too, see hopGot
 	acksDue  int    // downlink bytes since our last pure ACK
 	acks     int    // pure ACKs it may still send: they count against the cut like data
 	at       time.Time
@@ -350,6 +352,7 @@ func (p *PTCPClient) unwrap(b []byte, _ net.Addr) ([]byte, int, net.Addr) {
 		}
 		f = nil
 	case len(data) > 0:
+		f.got++
 		if e := seq + uint32(len(data)); int32(e-f.ack) > 0 {
 			f.ack = e
 		}
@@ -417,7 +420,7 @@ func (p *PTCPClient) tend(now time.Time, out *frames) {
 		p.hops, p.winAt = 0, now
 	}
 	// a flow that is nearly spent is what makes a next one necessary: an idle tunnel opens nothing
-	if p.flow != nil && p.flow.left > p.hopN/2 && p.hops == 0 {
+	if p.flow != nil && p.flow.left > p.hopN/2 && p.flow.got < hopGot && p.hops == 0 {
 		return
 	}
 	for len(p.opening)+len(p.ready) < p.want && p.newFlow(now, out) {
@@ -434,7 +437,7 @@ func (p *PTCPClient) retire(f *ptcpFlow, now time.Time, out *frames) {
 // hop returns the flow for the next packet (p.mu held), nil when no handshake has completed yet.
 func (p *PTCPClient) hop(now time.Time, out *frames) *ptcpFlow {
 	f := p.flow
-	if f != nil && f.left > 0 {
+	if f != nil && f.left > 0 && f.got < hopGot {
 		return f
 	}
 	if len(p.ready) > 0 {

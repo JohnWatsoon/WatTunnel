@@ -31,8 +31,9 @@ type UDPClient struct {
 }
 
 // udpHop is Wraith: the client sends from a fresh UDP socket (a new source port) every N..1.5N packets, so no 5-tuple
-// carries more than ~1.5N packets uplink. Built for an Iran -> Kharej path that cuts each flow after ~30 packets
-// (field 2026-11-14: rotating only the source port passed 99.7 %). The server is a plain udp server: it already keys
+// carries more than ~1.5N packets uplink, and sooner once answers arrive on it (hopGot). Built for an Iran -> Kharej
+// path that cuts each flow after ~30 packets, both directions counted, and only towards Kharej (field 2026-11-14:
+// rotating only the source port passed 99.7 %). The server is a plain udp server: it already keys
 // sessions by session id and replies to the newest authenticated source (Session.SetPeer), so no wire or server
 // change and any udp server works. An old socket stays open hopGrace to catch replies already in flight.
 // Each source port can take its own path, so delay spreads and packets reorder with no queue of ours: Profile.Spread
@@ -52,10 +53,11 @@ type udpHop struct {
 	n      int
 	peer   *net.UDPAddr
 	laddr  *net.UDPAddr
-	mu     sync.Mutex // guards c, left, born
+	mu     sync.Mutex // guards c, left, born, got
 	c      *net.UDPConn
 	left   int
 	born   time.Time
+	got    *atomic.Int32 // what c has received; every socket has its own counter
 	rx     chan hopRxItem
 	retire chan hopRetire
 	done   chan struct{}
@@ -70,6 +72,13 @@ const hopGrace = 500 * time.Millisecond // > the path RTT (~40-100 ms): replies 
 // hopAge (5.0.0): a port is also replaced once it is this old. The server answers the newest port and the filter counts its
 // packets too: a client that had little to send stayed on a cut port, and the server could not reach it any more.
 const hopAge = 250 * time.Millisecond
+
+// hopGot (5.0.0): a port is also replaced once this many packets came back to it. The filter counts both directions and
+// sees a burst before we do: on the live pair 101 packets of a download had passed it when the 16th reached us, and every
+// ack that port still sent was cut, so the server sent 22.7 % of its packets again while 0.7 % were lost (2026-12-24).
+// Fewer than ackEvery, so that the first ack of a burst already leaves on a new port. A port receives nothing before its
+// first packet made the round trip, so this costs about one more port per round trip at most.
+const hopGot = 4
 
 // SetHop turns Wraith on: rotate the source socket every n..1.5n packets (n >= 2; 0 = off). Call before the first Send.
 func (u *UDPClient) SetHop(n int) error {
@@ -96,6 +105,7 @@ func (u *UDPClient) SetHop(n int) error {
 	// recvmmsg state is per socket; a hop socket lives for a few packets. Each one sends its share of a burst in one
 	// UDP_SEGMENT write (5.0.0): 12 packets, 12 system calls before.
 	u.bx = nil
+	h.got = new(atomic.Int32)
 	h.c = u.c // left 0: the first Send moves to a fresh plain socket (u.c carries UDP_GRO, which h.read does not split) and retires this one
 	u.hop = h
 	go h.reapLoop()
@@ -175,8 +185,8 @@ func (h *udpHop) reapLoop() {
 	}
 }
 
-// read feeds one socket's datagrams to rx until the socket closes.
-func (h *udpHop) read(c *net.UDPConn) {
+// read feeds one socket's datagrams to rx until the socket closes, and counts them in got.
+func (h *udpHop) read(c *net.UDPConn, got *atomic.Int32) {
 	for {
 		bp := h.pool.Get().(*[4096]byte)
 		n, err := c.Read(bp[:])
@@ -188,6 +198,7 @@ func (h *udpHop) read(c *net.UDPConn) {
 			time.Sleep(time.Millisecond) // ICMP port unreachable and similar: keep reading, but never spin on it
 			continue
 		}
+		got.Add(1)
 		select {
 		case h.rx <- hopRxItem{buf: bp, n: n}:
 		case <-h.done:
@@ -201,14 +212,14 @@ func (h *udpHop) read(c *net.UDPConn) {
 func (h *udpHop) take(want int) (*net.UDPConn, int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if now := time.Now(); h.left <= 0 || now.Sub(h.born) > hopAge {
+	if now := time.Now(); h.left <= 0 || h.got.Load() >= hopGot || now.Sub(h.born) > hopAge {
 		c, err := net.DialUDP("udp", h.laddr, h.peer)
 		if err != nil {
 			return h.c, 1, err // fd exhaustion and the like: keep sending on the old socket rather than drop
 		}
 		old := h.c
-		h.c, h.left, h.born = c, h.quota(), now
-		go h.read(c)
+		h.c, h.left, h.born, h.got = c, h.quota(), now, new(atomic.Int32)
+		go h.read(c, h.got)
 		select {
 		case h.retire <- hopRetire{c: old, at: now.Add(hopGrace)}:
 		default:

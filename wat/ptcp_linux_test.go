@@ -154,6 +154,9 @@ func TestPTCPLoopback(t *testing.T) {
 		t.Errorf("only %d flows for %d packets with hop=4", len(ports), n)
 	}
 
+	cli.mu.Lock()
+	cli.flow.left = 50 // far from its own quota
+	cli.mu.Unlock()
 	for i := 0; i < 10; i++ {
 		if err := srv.SendTo([]byte{byte(200 + i)}, 0, dst); err != nil {
 			t.Fatalf("sendto %d: %v", i, err)
@@ -169,5 +172,18 @@ func TestPTCPLoopback(t *testing.T) {
 		case <-timeout:
 			t.Fatalf("client got %d/10 downlink datagrams", i)
 		}
+	}
+
+	// the filter counts those answers too, so what the client sends next leaves on another flow (5.0.0)
+	if err := cli.Send([]byte{150}, 0); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case g := <-up:
+		if g.src.String() == dst.String() {
+			t.Errorf("still on flow %v after 10 answers", dst)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the packet after the answers never arrived")
 	}
 }
