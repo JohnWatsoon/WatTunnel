@@ -1002,6 +1002,7 @@ func heal() {
 		_ = os.WriteFile(stamp, nil, 0o644)
 		_ = os.Chtimes(stamp, time.Now(), time.Now())
 		autoMigrateAll(false)
+		sweepAllExitTests()
 	}
 	for _, u := range orphanHelpers() { // 4.1.2 / 4.6.3: a deleted or rolled-back auto tunnel left its helpers running
 		parent := autoExtParent(u)

@@ -161,6 +161,11 @@ func Run(args []string) int {
 	return runCommand(cmd, args)
 }
 
+// jobLock takes the manager lock for a command somebody asked for. It waits for the pass that holds it (auto-heal runs
+// every minute) and fails when that takes too long. Up to 5.0.1 such a command skipped its work and still reported success:
+// a carrier test that met a heal pass ended as "Done" with nothing tested, and heal's own re-test met the pass that started it.
+func jobLock() bool { return dispatch("mgr_lock_job") == 0 }
+
 // runCommand mirrors the dispatch case block of main(). Commands whose screens
 // P2/P3/P4 own route through screenRegistry under the bash function's name;
 // the small ones P1 owns run inline.
@@ -194,7 +199,7 @@ func runCommand(cmd string, args []string) int {
 			Err("usage: rename OLD NEW")
 			return 1
 		}
-		if dispatch("mgr_lock") != 0 {
+		if !jobLock() {
 			return 1
 		}
 		return errRC(RenameTunnel(args[1], args[2]))
@@ -292,8 +297,8 @@ func runCommand(cmd string, args []string) int {
 		if !NeedTunnel(posNI(args, 0)) {
 			return 1
 		}
-		if dispatch("mgr_lock") != 0 { // lock held (bash: mgr_lock || return 0)
-			return 0
+		if !jobLock() {
+			return 1
 		}
 		return dispatch("ac_matrix_cmd", posNI(args, 0))
 	case "reset-traffic":
@@ -312,24 +317,24 @@ func runCommand(cmd string, args []string) int {
 		if !NeedTunnel(posNI(args, 0)) {
 			return 1
 		}
-		if dispatch("mgr_lock") != 0 { // lock held (bash: mgr_lock || return 0)
-			return 0
+		if !jobLock() {
+			return 1
 		}
 		return dispatch("auto_test_cmd", posNI(args, 0))
 	case "tune-live":
 		if !NeedTunnel(posNI(args, 0)) {
 			return 1
 		}
-		if dispatch("mgr_lock") != 0 {
-			return 0
+		if !jobLock() {
+			return 1
 		}
 		return dispatch("tune_live", posNI(args, 0))
 	case "auto-use":
 		if !NeedTunnel(posNI(args, 0)) {
 			return 1
 		}
-		if dispatch("mgr_lock") != 0 {
-			return 0
+		if !jobLock() {
+			return 1
 		}
 		return dispatch("auto_use", posNI(args, 0), posNI(args, 1))
 	case "move-ports":
@@ -346,16 +351,16 @@ func runCommand(cmd string, args []string) int {
 		if !NeedTunnel(posNI(args, 0)) {
 			return 1
 		}
-		if dispatch("mgr_lock") != 0 {
-			return 0
+		if !jobLock() {
+			return 1
 		}
 		return dispatch("bond_add_rev", posNI(args, 0), posNI(args, 1))
 	case "bond-del-rev":
 		if !NeedTunnel(posNI(args, 0)) {
 			return 1
 		}
-		if dispatch("mgr_lock") != 0 {
-			return 0
+		if !jobLock() {
+			return 1
 		}
 		return dispatch("bond_del_rev", posNI(args, 0), posNI(args, 1))
 	case "bond-mode":
@@ -375,8 +380,8 @@ func runCommand(cmd string, args []string) int {
 		if !NeedTunnel(posNI(args, 0)) {
 			return 1
 		}
-		if dispatch("mgr_lock") != 0 { // lock held (bash: mgr_lock || return 0)
-			return 0
+		if !jobLock() {
+			return 1
 		}
 		return dispatch("auto_reopen", posNI(args, 0))
 	case "auto-narrow", "auto-prune":
@@ -391,16 +396,16 @@ func runCommand(cmd string, args []string) int {
 		if !NeedTunnel(name) {
 			return 1
 		}
-		if dispatch("mgr_lock") != 0 { // lock held (bash: mgr_lock || return 0)
-			return 0
+		if !jobLock() {
+			return 1
 		}
 		return dispatch("auto_retest", name)
 	case "bond-retest":
 		if !NeedTunnel(posNI(args, 0)) {
 			return 1
 		}
-		if dispatch("mgr_lock") != 0 { // lock held (bash: mgr_lock || return 0)
-			return 0
+		if !jobLock() {
+			return 1
 		}
 		return dispatch("bond_retest_job", posNI(args, 0))
 	case "cdn-tune":

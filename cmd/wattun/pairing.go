@@ -525,6 +525,7 @@ type unitSource struct {
 	dir                    string // the config dir; a pairing link lists the tunnels in it (3.6.1)
 	statsf                 func() wat.Stats
 	alivef                 func() bool
+	clientsf               func() []clientJSON // server side only
 	hist                   *statsHistory
 	logs                   *logRing
 }
@@ -632,12 +633,16 @@ func (u *unitSource) TunnelStats(name string) (map[string]any, bool) {
 		return u.siblingStats(name)
 	}
 	st := u.statsf()
-	return map[string]any{
+	m := map[string]any{
 		"name": u.name, "alive": u.alivef(), "streams": st.Streams, "rate_bps": st.RateBps,
 		"srtt_ms": float64(st.SRTT) / 1e6, "min_rtt_ms": float64(st.MinRTT) / 1e6,
 		"pkts_in": st.PktsIn, "pkts_out": st.PktsOut, "bytes_in": st.BytesIn, "bytes_out": st.BytesOut,
 		"retrans": st.Retrans, "loss_pct": st.LossPct,
-	}, true
+	}
+	if u.clientsf != nil { // 5.0.2: a carrier test asks whether another entry server uses this tunnel too
+		m["clients"] = u.clientsf()
+	}
+	return m, true
 }
 
 func (u *unitSource) TunnelLogs(name string, tail int) ([]string, bool) {

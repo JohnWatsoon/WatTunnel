@@ -8,17 +8,18 @@ import (
 	"strings"
 )
 
-// The tests that are a selection of the Normal and Extended rows (5.0.0). They name rows by avKey (carrier/kind: d direct,
+// The tests that are a selection of the "normal" and "extended" rows (5.0.0). They name rows by avKey (carrier/kind: d direct,
 // c through Cloudflare, r reverse), so they keep working when labels change.
 var atSelects = map[string]func(variant) bool{
 	"direct": func(v variant) bool { return v.Kind == "d" && !isExtCarrier(v.Car) },
 	"custom": func(v variant) bool { return slices.Contains(atOnly, avKey(v)) },
-	"all":    func(variant) bool { return true }, // internal: find the rows of a finished test, or list them to choose from
+	"all":    func(variant) bool { return true }, // every row, without the anti-censor grids
 }
 
 var (
 	atOnly    []string // --carriers: the row keys of the custom preset
 	atMissing string   // the ones the exit server's plan does not have
+	atNoCDN   string   // the ones that need a Cloudflare domain, on a tunnel without one
 )
 
 var carrierKeyRe = regexp.MustCompile(`^[a-z0-9-]+/(d|c|r|d/hop)$`)
@@ -36,13 +37,13 @@ func vCarrierKeys(s string) ([]string, bool) {
 
 func atTestOK(p string) bool {
 	switch p {
-	case "normal", "direct", "reverse", "fast", "anti", "extended", "custom":
+	case "all", "normal", "direct", "reverse", "fast", "anti", "custom":
 		return true
 	}
 	return false
 }
 
-// autoVariantsSelect fills av with the preset's part of the Normal and Extended rows.
+// autoVariantsSelect fills av with the preset's part of the "normal" and "extended" rows.
 func autoVariantsSelect(tok Token, keep func(variant) bool) {
 	saved := atPreset
 	defer func() { atPreset = saved }()
@@ -56,18 +57,23 @@ func autoVariantsSelect(tok Token, keep func(variant) bool) {
 	}
 	av = slices.DeleteFunc(rows, func(v variant) bool { return !keep(v) })
 	ar = make([]result, len(av))
-	atScreenSkipped, atMissing = "", ""
+	atScreenSkipped, atMissing, atNoCDN = "", "", ""
 	if saved == "all" {
 		atScreenSkipped = skipped
 	}
 	if saved == "custom" {
-		var miss []string
+		var miss, cdn []string
 		for _, k := range atOnly {
-			if !slices.ContainsFunc(av, func(v variant) bool { return avKey(v) == k }) {
+			if slices.ContainsFunc(av, func(v variant) bool { return avKey(v) == k }) {
+				continue
+			}
+			if tok.SNI == "" && strings.HasSuffix(k, "/c") {
+				cdn = append(cdn, strings.TrimSuffix(k, "/c"))
+			} else {
 				miss = append(miss, keyName(k))
 			}
 		}
-		atMissing = strings.Join(miss, ", ")
+		atMissing, atNoCDN = strings.Join(miss, ", "), strings.Join(cdn, ", ")
 	}
 }
 
@@ -157,7 +163,11 @@ func atAskCarriers() bool {
 	}
 	Box(Stdout, "Choose carriers", rows...)
 	var only []string
-	for _, f := range strings.Fields(strings.NewReplacer(",", " ", "+", " ").Replace(Ask("Numbers to test (e.g. 1,3,4, Enter = back)", ""))) {
+	for _, f := range strings.Fields(strings.NewReplacer(",", " ", "+", " ").Replace(Ask("Numbers to test (e.g. 1,3,4, a = all, Enter = back)", ""))) {
+		if strings.EqualFold(f, "a") {
+			only = keys
+			break
+		}
 		n, err := strconv.Atoi(f)
 		if err != nil || n < 1 || n > len(keys) {
 			Err("No row " + f + " in the list.")
@@ -172,6 +182,9 @@ func atAskCarriers() bool {
 }
 
 func atMissingNote() {
+	if atNoCDN != "" {
+		Hint("Not tested through Cloudflare, this tunnel has no Cloudflare domain: " + atNoCDN)
+	}
 	if atMissing == "" {
 		return
 	}

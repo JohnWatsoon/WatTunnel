@@ -1746,6 +1746,9 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			}
 			src := &unitSource{name: unitName, carrier: *carrier, metrics: *metrics, dir: filepath.Dir(*cfgPath),
 				statsf: stats, alivef: alive, hist: hist, logs: unitLogs}
+			if srv != nil {
+				src.clientsf = func() []clientJSON { return clientsJSON(srv.Clients()) }
+			}
 			jp := filepath.Join(filepath.Dir(pairPath), ".pairing.journal")
 			var serr error
 			if scepter, serr = wat.NewScepterState(cfg.Pairing, src, jp); serr != nil {

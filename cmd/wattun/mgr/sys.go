@@ -118,6 +118,11 @@ func FWOpenQuiet(specs ...string) {
 	sysutil.FWOpenQuiet(specs...)
 }
 
+// FWCloseQuiet closes firewall ports silently (delegates to internal/sysutil).
+func FWCloseQuiet(specs ...string) {
+	sysutil.FWCloseQuiet(specs...)
+}
+
 func fwClose(specs ...string) {
 	fw := fwKind()
 	if fw == "" {
@@ -128,7 +133,7 @@ func fwClose(specs ...string) {
 			if exec.Command("ufw", "delete", "allow", p).Run() == nil {
 				Ok("ufw: closed " + p)
 			}
-		} else if exec.Command("firewall-cmd", "-q", "--permanent", "--remove-port="+p).Run() == nil {
+		} else if exec.Command("firewall-cmd", "-q", "--permanent", "--remove-port="+strings.Replace(p, ":", "-", 1)).Run() == nil {
 			Ok("firewalld: closed " + p)
 		}
 	}

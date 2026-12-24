@@ -443,3 +443,39 @@ func TestApiNewDirectCDNDomain(t *testing.T) {
 		t.Fatalf("wss + domain did not pass domain to KharejCreate: calls=%v", fakeCalls)
 	}
 }
+
+// 5.0.2: New tunnel with the name of a tunnel that runs here was refused only at its end, and its cleanup then
+// deleted the running one. With no name given, a failed create left its tunnel on the exit server.
+func TestApiNewCleansUpOnlyItsOwn(t *testing.T) {
+	fakeCalls = nil
+	setFakeKharej([]Kharej{{Host: "1.2.3.4", Via: []string{"t1"}, Online: true}})
+	defer setFakeKharej(nil)
+	s, _ := newTestServer(t, "")
+	s.kh = fakeBE{}.Kharej()
+	ck := signIn(t, s, "")
+	for _, where := range []string{"both", "here"} {
+		w := do(s, "POST", api+"new", `{"where":"`+where+`","token":"wat1:abc","via":"1.2.3.4","carrier":"auto","map":"443","name":"t1"}`, xr, ck)
+		if w.Code != 409 || len(fakeCalls) != 0 {
+			t.Fatalf("%s: a taken name gave %d %s, calls %v", where, w.Code, w.Body, fakeCalls)
+		}
+	}
+
+	fakeCreateName, fakeArgvFail = "auto-7", true
+	defer func() { fakeCreateName, fakeArgvFail, fakeKharejCall = "", false, nil }()
+	var gone any
+	fakeKharejCall = func(_, cmd string, args map[string]any) (map[string]any, string, error) {
+		if cmd == "tunnel.delete" {
+			gone = args["name"]
+		}
+		return map[string]any{}, "", nil
+	}
+	if w := do(s, "POST", api+"new", `{"where":"both","via":"1.2.3.4","carrier":"auto","map":"443"}`, xr, ck); w.Code != 200 {
+		t.Fatalf("new: %d %s", w.Code, w.Body)
+	}
+	for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if gone != "auto-7" {
+		t.Fatalf("a failed create without a name deleted %v on the exit server, want auto-7", gone)
+	}
+}

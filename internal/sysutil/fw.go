@@ -21,7 +21,12 @@ func FWKind() string {
 }
 
 // FWOpenQuiet opens "443/tcp" style specs in ufw or firewalld without printing UI output.
-func FWOpenQuiet(specs ...string) {
+func FWOpenQuiet(specs ...string) { fwQuiet(specs, []string{"allow"}, "--add-port=") }
+
+// FWCloseQuiet removes the rules FWOpenQuiet made.
+func FWCloseQuiet(specs ...string) { fwQuiet(specs, []string{"delete", "allow"}, "--remove-port=") }
+
+func fwQuiet(specs, ufw []string, firewalld string) {
 	if len(specs) == 0 {
 		return
 	}
@@ -31,9 +36,9 @@ func FWOpenQuiet(specs ...string) {
 	}
 	for _, p := range specs {
 		if fw == "ufw" {
-			_ = exec.Command("ufw", "allow", p).Run()
+			_ = exec.Command("ufw", append(append([]string{}, ufw...), p)...).Run()
 		} else {
-			_ = exec.Command("firewall-cmd", "-q", "--permanent", "--add-port="+strings.Replace(p, ":", "-", 1)).Run()
+			_ = exec.Command("firewall-cmd", "-q", "--permanent", firewalld+strings.Replace(p, ":", "-", 1)).Run()
 		}
 	}
 	if fw == "firewalld" {

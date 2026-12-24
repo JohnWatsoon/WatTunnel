@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
 // A pairing link's process answers for the visible tunnels of its config dir; a plain unit only for itself.
@@ -34,5 +36,9 @@ func TestLinkSourceSiblings(t *testing.T) {
 	// its own allowlist too: without it the entry side read "every port allowed" and moved ports were refused
 	if got := plain.Tunnels(); len(got) != 1 || got[0].Name != "t1" || got[0].Ports != "443,80" || got[0].Conns != "20" {
 		t.Errorf("a plain unit lists %+v, want itself with ports 443,80 and conns 20", got)
+	}
+	plain.statsf, plain.clientsf = func() wat.Stats { return wat.Stats{} }, func() []clientJSON { return []clientJSON{{IP: "198.51.100.1"}} }
+	if m, ok := plain.TunnelStats("t1"); !ok || len(m["clients"].([]clientJSON)) != 1 {
+		t.Errorf("a plain unit's stats carry no clients: %v", m)
 	}
 }

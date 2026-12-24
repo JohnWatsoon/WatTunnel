@@ -736,7 +736,7 @@ func (mgrBackend) KharejCall(via, cmd string, args map[string]any) (map[string]a
 	return mgr.KharejCall(via, cmd, args)
 }
 
-func (mgrBackend) KharejCreate(via, name, carrier, ports, domain string) (string, error) {
+func (mgrBackend) KharejCreate(via, name, carrier, ports, domain string) (string, string, error) {
 	kharejMu.Lock()
 	defer kharejMu.Unlock()
 	return mgr.KharejCreate(via, name, carrier, ports, domain)

@@ -74,6 +74,9 @@ var (
 	fakeKhMu   sync.Mutex
 	fakePaired bool
 	fakeCalls  []string
+
+	fakeCreateName string // the name the exit server picks for a create without one
+	fakeArgvFail   bool   // the manager command fails
 )
 
 func (fakeBE) Unit(n, a string) error { fakeCalls = append(fakeCalls, a+" "+n); return nil }
@@ -95,6 +98,9 @@ func (fakeBE) SpeedTest(n, d string, mb int) (Speed, error) {
 func (fakeBE) Token(string) string { return "wat1:abc" }
 func (fakeBE) ManagerArgv(a ...string) []string {
 	fakeCalls = append(fakeCalls, "mgr "+strings.Join(a, " "))
+	if fakeArgvFail {
+		return []string{os.Args[0], "-no-such-flag"}
+	}
 	return append([]string{os.Args[0], "-test.run=TestHelperNothing", "--"}, a...)
 }
 
@@ -107,13 +113,16 @@ func (fakeBE) KharejCall(via, cmd string, args map[string]any) (map[string]any, 
 	}
 	return map[string]any{}, "", nil
 }
-func (fakeBE) KharejCreate(via, n, c, p, d string) (string, error) {
+func (fakeBE) KharejCreate(via, n, c, p, d string) (string, string, error) {
 	if d != "" {
 		fakeCalls = append(fakeCalls, "create "+c+" "+p+" "+d)
 	} else {
 		fakeCalls = append(fakeCalls, "create "+c+" "+p)
 	}
-	return "wat1:new", nil
+	if n == "" {
+		n = fakeCreateName
+	}
+	return n, "wat1:new", nil
 }
 func (fakeBE) KharejKeyRotate(via, n string) (string, string, error) {
 	fakeCalls = append(fakeCalls, "keyrotate "+n)

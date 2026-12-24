@@ -2,7 +2,11 @@
 
 package mgr
 
-import "time"
+import (
+	"os"
+	"time"
+)
 
 func lockFile(string) bool                    { return true }
 func lockFileWait(string, time.Duration) bool { return true }
+func flockFile(string) (*os.File, bool)       { return nil, true }

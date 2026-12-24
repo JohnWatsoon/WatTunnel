@@ -1056,6 +1056,12 @@ func deleteNow(n string) {
 		units = append(units, n+"-r")
 	}
 	units = append(units, extListenerNames(n)...)
+	if IsActive(Unit(n)) { // the last chance to reach what a carrier test left on the exit server
+		sweepExitTests(n)
+	}
+	for _, t := range exitTests(n) {
+		Warn("The exit server still has " + t.tunnel + " from a carrier test: delete it there (wattun delete " + t.tunnel + ").")
+	}
 	// read before the configs go: the listen ports (firewall) and the state files (state-dir)
 	ports := listenPortsOf(n)
 	var states []string
@@ -1075,7 +1081,7 @@ func deleteNow(n string) {
 			os.Remove(filepath.Join(P.Conf, u+ext))
 		}
 	}
-	for _, ext := range []string{".link", ".bondretest", ".bondretest.tmp", ".bondfail", ".bondfail.tmp", ".keepopen", ".finalized", ".trimmed", ".iranip", ".repaste"} {
+	for _, ext := range []string{".link", ".bondretest", ".bondretest.tmp", ".bondfail", ".bondfail.tmp", ".keepopen", ".finalized", ".trimmed", ".iranip", ".repaste", ".exittest"} {
 		os.Remove(filepath.Join(P.Conf, n+ext))
 	}
 	for _, ext := range []string{".down", ".cycles", ".retest", ".sla_triggered", ".autoprune", ".autoprune.done", ".autowiden", ".autowiden.down", ".abandoned"} {

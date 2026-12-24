@@ -2322,3 +2322,25 @@ func TestFileScepterOpsAutoCreateFailureCleansUp(t *testing.T) {
 		}
 	}
 }
+
+// 5.0.2: a delete closes the firewall rules of the whole auto family (a carrier test opened up to 17 and deleted the
+// tunnel after it), but not of a port another tunnel listens on, nor of the metrics port.
+func TestFileScepterOpsDeleteClosesFirewall(t *testing.T) {
+	o, _, conf := testOps2(t)
+	w := func(n, s string) { os.WriteFile(filepath.Join(conf, n), []byte(s), 0o600) }
+	w("a.yml", "mode: server\ncarrier: tcp+udp\nlisten-tcp: \":24001\"\nlisten-udp: \":24002\"\nmetrics: 127.0.0.1:24009\n")
+	w("a-r.yml", "mode: server\ncarrier: tcp\nreverse: true\npeer: 1.2.3.4:24003\n")
+	w("a-e-spray.yml", "mode: server\ncarrier: spray\nlisten: \":31000\"\n")
+	w("a-e-spray.autoext", "a\n")
+	w("a-e-ptcp.yml", "mode: server\ncarrier: ptcp\nlisten: \":24004\"\n")
+	w("a-e-ptcp.autoext", "a\n")
+	w("other.yml", "mode: server\ncarrier: tcp\nlisten: \":24004\"\n")
+	var closed []string
+	o.fwClose = func(specs ...string) { closed = append(closed, specs...) }
+	if p, code := o.Delete("a"); code != wat.CodeOK {
+		t.Fatalf("delete: %d %v", code, p)
+	}
+	if got := strings.Join(closed, " "); got != "24001/tcp 24002/udp 31000:31999/udp" {
+		t.Fatalf("closed %q", got)
+	}
+}

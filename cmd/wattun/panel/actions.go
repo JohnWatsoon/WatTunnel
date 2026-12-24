@@ -419,7 +419,7 @@ func (s *Server) apiTune(c *call) {
 }
 
 var (
-	testPresets = map[string]bool{"": true, "normal": true, "fast": true, "anti": true, "reverse": true, "extended": true, "direct": true}
+	testPresets = map[string]bool{"": true, "normal": true, "fast": true, "anti": true, "reverse": true, "all": true, "extended": true, "direct": true}
 	picks       = map[string]bool{"": true, "best": true, "bond": true}
 	labelRe     = regexp.MustCompile(`^[A-Za-z0-9 :./_+()·-]{1,64}$`) // "l2tpv3 (shape only)", "wss · chrome+ech"
 	// one row of a carrier test: carrier/kind, d direct, c through Cloudflare, r reverse (5.0.0)
@@ -791,6 +791,10 @@ func (s *Server) apiNew(c *call) {
 		c.fail(http.StatusBadRequest, "Name: letters, digits, - and _, up to 32.")
 		return
 	}
+	if _, taken := s.tunnel(in.Name); taken { // the create would fail at its end, and its cleanup would delete that tunnel
+		c.fail(http.StatusConflict, "This server already has a tunnel named "+in.Name+". Pick another name.")
+		return
+	}
 	if !testPresets[in.Test] || !picks[in.Pick] || !carrierKeysOK(in.Carriers) {
 		c.fail(http.StatusBadRequest, "unknown test preset or pick")
 		return
@@ -871,29 +875,34 @@ func (s *Server) apiNew(c *call) {
 				kcar = "udp" // udp-hop is a client-side flag on top of the udp server carrier
 			}
 			say("Creating the tunnel on the exit server (%s, ports %s) ...", in.Carrier, strings.Join(kports, ","))
-			tok, err := s.be.KharejCreate(viaName, in.Name, kcar, strings.Join(kports, ","), in.Domain)
+			far, tok, err := s.be.KharejCreate(viaName, in.Name, kcar, strings.Join(kports, ","), in.Domain)
 			if err != nil && strings.Contains(err.Error(), "already used on the exit server") {
-				// usually the Kharej half of a tunnel deleted here only
-				return fmt.Errorf("%v. Pick another name, or delete %s on the exit server first (Servers, the exit card, Delete on that row)", err, in.Name)
+				// usually the Kharej half of a tunnel deleted here only; a tunnel's own pairing does not list it
+				return fmt.Errorf("%v. Pick another name, or run this on the exit server first: wattun delete %s", err, in.Name)
 			}
 			if err != nil {
 				return err
 			}
 			say("The exit server made it. Writing this side and starting it ...")
-			err = runInto(s.be.ManagerArgv(iranArgs(tok)...), say, "WAT_AT_CTL="+s.jobs.path(id, "ctl"))
-			if err != nil && in.Name != "" {
+			here := in.Name // left empty, the entry side picks one and prints it
+			err = runInto(s.be.ManagerArgv(iranArgs(tok)...), func(f string, a ...any) {
+				l := fmt.Sprintf(f, a...)
+				if n, ok := strings.CutPrefix(l, "TUNNEL="); ok {
+					here = n
+				}
+				say("%s", l)
+			}, "WAT_AT_CTL="+s.jobs.path(id, "ctl"))
+			if err != nil {
 				// undo both halves, so the same name can be tried again (a kept half blocked it: "already used")
-				say("This side failed: removing %s here and on the exit server so the name is free again ...", in.Name)
-				if _, ok := s.tunnel(in.Name); ok {
-					_ = runInto(s.be.ManagerArgv("delete", in.Name, "--yes"), say)
+				say("This side failed: removing the tunnel here and %s on the exit server again ...", far)
+				if _, ok := s.tunnel(here); ok {
+					_ = runInto(s.be.ManagerArgv("delete", here, "--yes"), say)
 				}
-				if _, refused, derr := s.be.KharejCall(viaName, "tunnel.delete", map[string]any{"name": in.Name, "confirm": in.Name}); derr != nil || refused != "" {
-					say("Could not delete %s on the exit server (%v %s): delete it there by hand.", in.Name, derr, refused)
+				if _, refused, derr := s.be.KharejCall(viaName, "tunnel.delete", map[string]any{"name": far, "confirm": far}); derr != nil || refused != "" {
+					say("Could not delete %s on the exit server (%v %s): delete it there by hand.", far, derr, refused)
 				}
-				s.refreshKharej()
-			} else {
-				s.refreshKharej()
 			}
+			s.refreshKharej()
 			return err
 		})
 		s.jobReply(c, "new tunnel (both sides)", in.Name, id, err)

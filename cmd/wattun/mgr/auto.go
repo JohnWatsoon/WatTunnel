@@ -85,12 +85,12 @@ const acFastSNIs = "mci.ir irancell.ir cloudflare.com"
 // at_preset time estimates shown in the Test mode menu (one table so they can be tuned without touching the
 // box rows): each preset tests only its own slice — no overlap (4.5.7).
 const (
+	atEstAll     = "~3-6 min"
 	atEstNormal  = "~1-3 min"
 	atEstFast    = "~1-3 min"
 	atEstAnti    = "~6-12 min"
 	atEstReverse = "~1-2 min"
 	atEstDirect  = "~1-2 min"
-	atEstExt     = "~2-3 min"
 )
 
 const atScreenMBStart = 8
@@ -2013,7 +2013,7 @@ func autoVariants(tok Token) {
 				continue
 			}
 			if isExtCarrier(name) {
-				continue // the single-only carriers belong to the Extended preset (4.5.7)
+				continue // the single-only carriers are the "extended" rows (4.5.7)
 			}
 			if p != "" {
 				avAdd(name, name, "d", JoinHP(atAddr, p), "", "", "", "", "", "", "", "")
@@ -3124,7 +3124,7 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 		Hint("Carrier test: " + atPresetLabel(p) + ", as for the pairing")
 		return p, nil
 	}
-	// Interactive box: [Enter] Normal / [o] Direct only / [r] Reverse only / [f] Anti-censor quick / [x] Extended /
+	// Interactive box: [a] All / [Enter] Normal / [o] Direct only / [r] Reverse only / [f] Anti-censor quick /
 	// [c] Choose carriers / [d] domain / [q] Cancel. The panel shows the same list (owner, 2026-12-24).
 	domLbl := avTok.SNI
 	if domLbl == "" {
@@ -3136,15 +3136,15 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 		row := func(k, label, desc, est string) string {
 			return keyLabel(k) + strings.Repeat(" ", 7-len(k)) + fmt.Sprintf("%-20s", label) + GRY + fmt.Sprintf("%-28s", desc) + est + RST
 		}
-		rows := []string{
+		var rows []string
+		if hasExt { // without raw and shaped carriers in the token, All is the same test as Normal
+			rows = append(rows, row("a", "All", "everything but anti-censor", atEstAll))
+		}
+		rows = append(rows,
 			row("Enter", "Normal", "direct, CDN & reverse", atEstNormal),
 			row("o", "Direct only", "this server dials out", atEstDirect),
 			row("r", "Reverse only", "the exit server dials here", atEstReverse),
-			row("f", "Anti-censor quick", "rst/synrst on tcp/tls/wss", atEstFast)}
-		if hasExt { // a pairing token never carries them: no row that can only refuse (field report 2026-12-04)
-			rows = append(rows, row("x", "Extended", "raw carriers & 13 shapes", atEstExt))
-		}
-		rows = append(rows,
+			row("f", "Anti-censor quick", "rst/synrst on tcp/tls/wss", atEstFast),
 			row("c", "Choose carriers", "pick your own from a list", ""),
 			row("d", "Cloudflare domain", domLbl, ""),
 			row("q", "Cancel", "", ""))
@@ -3163,12 +3163,10 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 			if atAskCarriers() {
 				return "custom", nil
 			}
-		case "x", "X":
-			if !hasExt {
-				Hint("This token carries no extended carriers (a pairing token never does). Pick another test.")
-				continue
+		case "a", "A":
+			if hasExt {
+				return "all", nil
 			}
-			return "extended", nil
 		case "r", "R":
 			return "reverse", nil
 		case "d", "D":
@@ -3815,6 +3813,11 @@ func autoTestCmd(name string) error {
 	if Role(name) != "Iran" {
 		return fmt.Errorf("'%s' is not an entry tunnel: the carrier test runs on the entry side.", name)
 	}
+	unlock, ok := lockTest(name)
+	if !ok {
+		return fmt.Errorf("another carrier test of %s is still running: let it finish or end it, then test again", name)
+	}
+	defer unlock()
 	var tok Token
 	var ft *fixedTest
 	if fileExists(filepath.Join(P.Conf, name+".auto")) {
@@ -3988,6 +3991,11 @@ func autoRetest(name string) error {
 	if err != nil || tok.Auto == "" {
 		return fmt.Errorf("not an auto tunnel")
 	}
+	unlock, ok := lockTest(name)
+	if !ok {
+		return fmt.Errorf("another carrier test of %s is still running", name)
+	}
+	defer unlock()
 	savedTunnel, savedVerify := atTunnel, atVerify
 	defer func() {
 		atTunnel, atVerify = savedTunnel, savedVerify
@@ -4212,8 +4220,8 @@ func atPresetLabel(p string) string {
 		return "Anti-censor quick"
 	case "anti":
 		return "Anti-censor full"
-	case "extended":
-		return "Extended"
+	case "all":
+		return "All"
 	case "reverse":
 		return "Reverse only"
 	case "direct":

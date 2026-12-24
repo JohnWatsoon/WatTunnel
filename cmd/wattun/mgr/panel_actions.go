@@ -22,45 +22,72 @@ import (
 // it, the current base_seq (one retry when Kharej changed in between). refused is the console's plain-words
 // refusal ("Kharej refused it (code N): ...") and is "" on success; err is a channel failure.
 func KharejCall(via, cmd string, args map[string]any) (params map[string]any, refused string, err error) {
+	p, code, err := kharejCall(via, cmd, args, true)
+	switch {
+	case err != nil:
+		return nil, "", err
+	case code == scepterCodeOK:
+		return p, "", nil
+	case code == scepterCodeUnknownCmd && cmd == "host.procs":
+		return p, "This exit server shows its processes from version 5.0.0 on. Update it first.", nil
+	}
+	return p, KharejRefusal(code, p), nil
+}
+
+// kharejRefused is a refusal a caller can tell apart by its code.
+type kharejRefused struct {
+	code   int
+	params map[string]any
+}
+
+func (e *kharejRefused) Error() string { return KharejRefusal(e.code, e.params) }
+
+// kharejResend: the commands whose lost answer leaves a tunnel nobody knows about, so they are asked again.
+var kharejResend = map[string]bool{"tunnel.create": true, "tunnel.delete": true}
+
+// kharejCall is KharejCall with the answer's code. REROUTE: a command about the very unit this channel rides goes
+// through another tunnel to the same exit server.
+func kharejCall(via, cmd string, args map[string]any, reroute bool) (map[string]any, int, error) {
 	cl, err := scepterDial(via)
 	if err != nil {
-		return nil, "", err
+		return nil, 0, err
 	}
 	if args == nil {
 		args = map[string]any{}
 	}
 	write := kharejWrites[cmd]
 	for try := 0; ; try++ {
+		up := false
 		if write {
 			args["id"] = scepterNewID()
 			if _, has := args["ttl_s"]; !has {
 				args["ttl_s"] = scepterTTLDefault
 			}
 			if doc, derr := scepterFetchDoc(cl); derr == nil {
-				args["base_seq"] = doc.StateSeq
+				args["base_seq"], up = doc.StateSeq, true
 			}
 		}
 		res, err := cl.Call(cmd, args)
-		if err != nil {
-			return nil, "", err
+		if err != nil && up && kharejResend[cmd] && waitPaired(via, kharejResendWait) == nil {
+			// the link broke while the exit server worked: the same id gets the answer of the first try, it does not run twice
+			res, err = cl.Call(cmd, args)
 		}
-		if res.Code == scepterCodeOK {
-			return res.Params, "", nil
+		if err != nil {
+			return nil, 0, err
 		}
 		if res.Code == scepterCodeStale && try == 0 {
 			continue
 		}
-		if _, self := res.Params["self"]; self { // Kharej never edits the unit this channel rides: use another one
+		if _, self := res.Params["self"]; self && res.Code != scepterCodeOK && reroute { // Kharej never edits the unit this channel rides: use another one
 			if alt := otherVia(via); alt != "" {
-				return KharejCall(alt, cmd, args)
+				return kharejCall(alt, cmd, args, true)
 			}
 		}
-		if res.Code == scepterCodeUnknownCmd && cmd == "host.procs" {
-			return res.Params, "This exit server shows its processes from version 5.0.0 on. Update it first.", nil
-		}
-		return res.Params, KharejRefusal(res.Code, res.Params), nil
+		return res.Params, res.Code, nil
 	}
 }
+
+var kharejResendWait = 45 * time.Second
 
 var kharejWrites = map[string]bool{"tunnel.create": true, "tunnel.edit": true, "tunnel.delete": true,
 	"tunnel.start": true, "tunnel.stop": true, "tunnel.restart": true, "limits.set": true, "limits.reset": true,
@@ -277,11 +304,10 @@ func SetPortLimit(name, port, rate, quota, period string) error {
 }
 
 // KharejCreate creates tunnel NAME (empty: Kharej picks) on Kharej through VIA, carrying CARRIER and allowing the
-// target PORTS ("18999,2000"), and returns the token for this side. CARRIER "reverse-tcp" (any rpool carrier) makes
+// target PORTS ("18999,2000"), and returns its name there and the token for this side. CARRIER "reverse-tcp" (any rpool carrier) makes
 // Kharej dial this server instead, on a random free port here, for paths where Iran cannot reach Kharej.
-func KharejCreate(via, name, carrier, ports, domain string) (string, error) {
-	_, tok, err := kharejCreateNamed(via, name, carrier, ports, domain)
-	return tok, err
+func KharejCreate(via, name, carrier, ports, domain string) (made, token string, err error) {
+	return kharejCreateNamed(via, name, carrier, ports, domain)
 }
 
 // randRemotePort picks a random high port in 10000..32767 (skipping reserved ranges and already-tried ports) for
@@ -363,7 +389,7 @@ func kharejCreateNamed(via, name, carrier, ports, domain string) (string, string
 	}
 	tried := map[int]bool{}
 	var p map[string]any
-	var refused string
+	var code int
 	var err error
 	maxAttempts := 6
 	if len(cfPorts)+3 > maxAttempts {
@@ -383,17 +409,22 @@ func kharejCreateNamed(via, name, carrier, ports, domain string) (string, string
 			tried[rp] = true
 			params["listen"] = ":" + strconv.Itoa(rp)
 		}
-		p, refused, err = KharejCall(via, "tunnel.create", scepterCreateArgs(name, carrier, ports, params, 0, ""))
+		p, code, err = kharejCall(via, "tunnel.create", scepterCreateArgs(name, carrier, ports, params, 0, ""), true)
 		if err != nil {
 			return "", "", err
 		}
-		if refused != "" && autoPort && (strings.Contains(refused, "already bound") || strings.Contains(refused, "port_busy")) {
+		if autoPort && (code == scepterCodePortBusy || code != scepterCodeOK && strings.Contains(KharejRefusal(code, p), "already bound")) {
 			continue
 		}
 		break
 	}
-	if refused != "" {
-		return "", "", fmt.Errorf("%s", refused)
+	if code != scepterCodeOK {
+		if code == scepterCodeInternal && name != "" {
+			// the exit server checks the name first, so a create that failed halfway is ours. Before 5.0.1 it left the
+			// half-made tunnel there, and every next try was refused as "already used"
+			_, _, _ = kharejCall(via, "tunnel.delete", map[string]any{"name": name, "confirm": name}, false)
+		}
+		return "", "", &kharejRefused{code, p}
 	}
 	rname, _ := p["name"].(string)
 	if rname == "" {

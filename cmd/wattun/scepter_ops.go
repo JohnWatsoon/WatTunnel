@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -85,6 +86,7 @@ type fileScepterOps struct {
 	sshdConf   string                          // the port guard's sshd_config ("" = /etc/ssh/sshd_config; tests point it elsewhere)
 	denyExtra  string                          // -scepter-deny-ports: the owner's own guarded targets (Kharej-local)
 	fwOpen     func(...string)                 // opens ufw/firewalld for newly bound carrier ports (nil = no-op in tests)
+	fwClose    func(...string)                 // closes them again after a delete (nil = no-op in tests)
 	logf       func(string, ...any)
 	latch      *atomic.Pointer[latchMonitor] // where this tunnel publishes its latch, for Doctor
 
@@ -167,7 +169,7 @@ const scepterLinkWait = 4 * time.Second
 // server, which owns no yml the cockpit could collide with by name).
 func newFileScepterOps(conf, self string, known func(string) bool, logf func(string, ...any)) *fileScepterOps {
 	o := &fileScepterOps{
-		conf: conf, self: self, maxTunnels: scepterMaxTunnels, known: known, fwOpen: mgr.FWOpenQuiet, logf: logf, latch: &latchNow,
+		conf: conf, self: self, maxTunnels: scepterMaxTunnels, known: known, fwOpen: mgr.FWOpenQuiet, fwClose: mgr.FWCloseQuiet, logf: logf, latch: &latchNow,
 		unit: func(name, action string) error {
 			if sup := activeSupervisor(); sup != nil {
 				switch action {
@@ -1353,9 +1355,13 @@ func listenPort(binds map[int]string) int {
 
 // openBindsFW opens ufw/firewalld for every non-metrics carrier port in BINDS (4.5.5).
 func (o *fileScepterOps) openBindsFW(binds map[int]string) {
-	if o.fwOpen == nil {
-		return
+	if specs := bindsFWSpecs(binds); o.fwOpen != nil && len(specs) > 0 {
+		o.fwOpen(specs...)
 	}
+}
+
+// bindsFWSpecs is BINDS without the metrics port as "443/tcp" style firewall rules.
+func bindsFWSpecs(binds map[int]string) []string {
 	ps := make([]int, 0, len(binds))
 	for p, what := range binds {
 		if what != "metrics" {
@@ -1375,9 +1381,7 @@ func (o *fileScepterOps) openBindsFW(binds map[int]string) {
 			specs = append(specs, fmt.Sprintf("%d/tcp", p))
 		}
 	}
-	if len(specs) > 0 {
-		o.fwOpen(specs...)
-	}
+	return specs
 }
 
 // CarrierChange: carrier.change {name, carrier, params} (plan C.1) — the auto_apply discipline remotely:
@@ -2264,6 +2268,16 @@ func (o *fileScepterOps) Delete(name string) (map[string]any, int) {
 	if !o.waitActive(name, false) {
 		return map[string]any{"detail": "unit would not stop"}, wat.CodeInternal
 	}
+	// read before the configs go: the firewall rules of every carrier port of the family
+	binds := map[int]string{}
+	for _, u := range append([]string{name}, helpers...) {
+		if cfg, code, _ := o.tunnelCfg(u); code == wat.CodeOK {
+			carrier, _ := cfg.get("carrier")
+			rev, _ := cfg.get("reverse")
+			maps.Copy(binds, scepterBinds(carrier, rev == "true" || rev == "1",
+				func(k string) string { v, _ := cfg.get(k); return v }, ""))
+		}
+	}
 	o.disableUnit(name) // best effort: a never-enabled unit is fine (round-2 F6, 2026-11-22: through the
 	// o.unit seam like every other unit action — Delete was the one direct runSystemctl caller left)
 	// reversible by construction (plan D3): parent config/key/token move aside to .bak, undone if any step fails.
@@ -2293,6 +2307,14 @@ func (o *fileScepterOps) Delete(name string) (map[string]any, int) {
 			_ = os.Remove(o.path(h, ext))
 		}
 		o.cleanStateFiles(h)
+	}
+	if o.fwClose != nil { // a carrier test opens up to 17 ports and is deleted after it: its rules stayed for good
+		for p := range o.portUsers(name) {
+			delete(binds, p) // another tunnel listens there too
+		}
+		if specs := bindsFWSpecs(binds); len(specs) > 0 {
+			o.fwClose(specs...)
+		}
 	}
 	o.logf("scepter ops: deleted tunnel %s (files kept as .bak)", name)
 	return map[string]any{"name": name, "stopped": true, "backup": o.path(name, "yml") + ".bak"}, wat.CodeOK

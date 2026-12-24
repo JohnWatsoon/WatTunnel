@@ -117,8 +117,11 @@ func niParse(args []string) error {
 			}
 			NI.PoolBytes = v
 		case "--test":
+			if v == "extended" { // up to 5.0.1: only the raw and shaped rows. All has them too
+				v = "all"
+			}
 			if !atTestOK(v) {
-				Err("--test: use normal, direct, reverse, fast, anti or extended, or name the rows with --carriers (got '" + v + "')")
+				Err("--test: use all, normal, direct, reverse, fast or anti, or name the rows with --carriers (got '" + v + "')")
 				return fmt.Errorf("bad --test %q", v)
 			}
 			NI.Test = v

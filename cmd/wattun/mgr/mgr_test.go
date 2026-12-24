@@ -40,6 +40,16 @@ func TestScreenRegistryDispatch(t *testing.T) {
 	if contains(calls, "heal-ran-anyway") {
 		t.Error("heal ran while the lock was held")
 	}
+	// a carrier test somebody started must not end as a success without having run (up to 5.0.1 it did)
+	Register("mgr_lock_job", func(args ...string) int { return 1 })
+	Register("auto_test_cmd", func(args ...string) int { calls = append(calls, "tested"); return 0 })
+	os.WriteFile(filepath.Join(P.Conf, "busy.yml"), []byte("mode: client\n"), 0o600)
+	for _, cmd := range []string{"auto-test", "auto-use", "auto-retest", "tune-live"} {
+		if rc := runCommand(cmd, []string{cmd, "busy"}); rc == 0 || contains(calls, "tested") {
+			t.Errorf("%s with a held lock: rc %d, calls %v", cmd, rc, calls)
+		}
+	}
+	os.Remove(filepath.Join(P.Conf, "busy.yml"))
 	Register("mgr_lock", func(args ...string) int { calls = append(calls, "mgr_lock"); return 0 })
 	// a tunnel command gates on the config file first
 	if rc := runCommand("token", []string{"token", "ghost"}); rc == 0 {
