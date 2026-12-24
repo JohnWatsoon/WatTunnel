@@ -37,6 +37,10 @@ func TestAggregateStatsAutoKharejHelpers(t *testing.T) {
 		t.Fatalf("RTT/Loss = (%v, %v), want (42.5, 1.2)", got.RTTms, got.LossPct)
 	}
 
+	if want := "127.0.0.1:19750 127.0.0.1:19751 127.0.0.1:19752"; got.From != want {
+		t.Fatalf("From = %q, want the three that answered: %q", got.From, want)
+	}
+
 	// All unreachable returns ok=false
 	if _, ok := aggregateStats([]string{"127.0.0.1:19753"}, fetch); ok {
 		t.Fatal("expected ok=false when every unit is unreachable")

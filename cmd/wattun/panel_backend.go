@@ -386,10 +386,12 @@ func aggregateStats(addrs []string, fetch func(string) (*mgr.Stats, error)) (pan
 	var agg panel.Counters
 	var got, gotAlive bool
 	var fallbackRTT, fallbackLoss float64
-	for _, st := range results {
+	var from []string
+	for i, st := range results {
 		if st == nil {
 			continue
 		}
+		from = append(from, addrs[i])
 		if !got {
 			fallbackRTT, fallbackLoss = st.RTTms, st.LossPct
 		}
@@ -420,6 +422,7 @@ func aggregateStats(addrs []string, fetch func(string) (*mgr.Stats, error)) (pan
 	if !gotAlive {
 		agg.RTTms, agg.LossPct = fallbackRTT, fallbackLoss
 	}
+	agg.From = strings.Join(from, " ")
 	return agg, true
 }
 

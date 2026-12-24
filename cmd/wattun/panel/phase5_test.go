@@ -220,13 +220,37 @@ type meterBE struct {
 	fakeBE
 	in   map[string]float64
 	dead map[string]bool
+	from map[string]string
 }
 
 func (b meterBE) Tunnels() []Tunnel {
 	return []Tunnel{{Name: "a", Role: "Iran", Active: true}, {Name: "b", Role: "Iran", Active: true}}
 }
 func (b meterBE) Stats(n string) (Counters, bool) {
-	return Counters{Alive: true, BytesIn: b.in[n]}, !b.dead[n]
+	return Counters{Alive: true, BytesIn: b.in[n], PktsOut: b.in[n], From: b.from[n]}, !b.dead[n]
+}
+
+// TestHelperMissesOneAnswer: the numbers of a tunnel with helpers are the sum of what its processes moved in their whole
+// life. When one misses an answer the sum falls and then comes back, and that is not traffic.
+func TestHelperMissesOneAnswer(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	be := meterBE{in: map[string]float64{}, dead: map[string]bool{}, from: map[string]string{}}
+	s.be = be
+	at := time.Now().Truncate(time.Hour).Add(-30 * time.Minute)
+	for _, x := range []struct {
+		from string
+		in   float64
+	}{{"main helper", 5e11}, {"main helper", 5e11 + 1000}, {"main", 3000}, {"main", 4000}, {"main helper", 5e11 + 5000}, {"main helper", 5e11 + 6000}} {
+		at = at.Add(time.Second)
+		be.in["a"], be.from["a"] = x.in, x.from
+		s.sample(at)
+	}
+	if r := s.tr.perTunnel(at.Add(-time.Minute), at)["a"]; len(r) != 1 || r[0][3] != 1000 {
+		t.Errorf("fastest moment: %v, want 1000 B/s", r)
+	}
+	if n := len(s.lossW["a"]); n != 2 {
+		t.Errorf("the loss is counted over %d answers, want the 2 since the helper came back", n)
+	}
 }
 
 // TestThroughputPeak: a day is drawn as averages of many minutes, so the fastest moment is kept next to them. The owner

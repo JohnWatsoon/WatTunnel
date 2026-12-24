@@ -149,6 +149,8 @@ type Counters struct {
 	Retrans  float64
 	// KernFwd: what Linux forwards by itself ("on, 2 ports"), KernFwdWhy: why it is not (fully) on (5.0.0)
 	KernFwd, KernFwdWhy string
+	// From names the processes these totals are the sum of. Totals of other processes cannot be compared.
+	From string
 }
 
 type Kharej struct {

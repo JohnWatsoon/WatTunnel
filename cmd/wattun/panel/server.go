@@ -713,6 +713,11 @@ func (s *Server) sample(now time.Time) {
 		if ok {
 			row.Alive, row.RTT, row.Streams, row.Conns = c.Alive, c.RTTms, c.Streams, c.Conns
 			row.KernFwd, row.KernFwdWhy = c.KernFwd, c.KernFwdWhy
+			p, had := s.last[t.Name]
+			if p.From != c.From { // the sum of other processes: the difference is not traffic
+				had = false
+				delete(s.lossW, t.Name)
+			}
 			row.Loss = s.windowLoss(t.Name, c.Counters, now)
 			in, out := c.BytesIn, c.BytesOut
 			if t.Role == "Kharej" {
@@ -720,7 +725,6 @@ func (s *Server) sample(now time.Time) {
 			}
 			// the time since this tunnel's own last answer: after one it did not give, or one that was slow, the time since
 			// the last round would turn the bytes of many seconds into one false peak
-			p, had := s.last[t.Name]
 			dt := c.at.Sub(p.at).Seconds()
 			if had && dt > 0.2 {
 				pin, pout := p.BytesIn, p.BytesOut

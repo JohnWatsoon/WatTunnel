@@ -31,6 +31,11 @@ assert.equal(details, n, 'a finished job is read only once');
 assert.ok(Math.abs(ui.nowS() - started) < 5, 'server time is off by ' + (ui.nowS() - started) + ' s');
 assert.equal(ui.ago(started - 120), '2 min ago');
 
+/* on a computer whose clock is right, an answer that took a minute says nothing about the clock */
+ui.syncClock(new Date().toUTCString(), Date.now());
+ui.syncClock(new Date().toUTCString(), Date.now() - 60000);
+assert.ok(Math.abs(ui.nowS() - Date.now() / 1000) < 2, 'a slow answer moved the clock by ' + (ui.nowS() - Date.now() / 1000) + ' s');
+
 /* a canvas takes "r,g,b", and a colour may be written with three digits: this was the invisible time under the charts */
 const { rgb } = await import('./matrix.js');
 assert.equal(rgb('var(--fg)'), '23,23,26');
