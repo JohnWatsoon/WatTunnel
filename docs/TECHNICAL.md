@@ -3836,8 +3836,9 @@ Measured 2026-10-10 on the real entry server <-> The exit server path (only ICMP
   an opt-in). A run of equal-size datagrams leaves as one UDP GSO write and arrives through GRO; the packets on the
   wire are the same, so the other end can be older. `udp-hop` and `spray` send each port's share as one write and never put
   more packets on a port than before. A kernel, card or path MTU that refuses a burst switches that socket back to single
-  datagrams, logged once. Bench 2026-12-23 (one PC, 40 ms, 60 MB/s), CPU per GB on the sending side: `udp` -33 % up
-  and -43 % down, `udp-hop: 12` -26 % up, `spray` -47 % up and -45 % down. At 4 MB/s `udp-hop` saves nothing on
+  datagrams, logged once. Bench 2026-12-24 (one PC, 40 ms, 60 MB/s, bursts split into packets as a network card does,
+  three rounds against 4.7.0), CPU per GB on the sending side: `udp` -27 % up and -34 % down, `udp-hop: 12` -30 % down,
+  `spray` -49 % up and -43 % down. At 4 MB/s `udp-hop` saves nothing on
   upload, because a burst is one or two packets there. `spray` keeps hand-made packets with `src-ip` and between two
   programs on one machine. `WAT_GSO=0` turns bursts off for a comparison.
 - **`icmp-type`** picks the ICMP message type the tunnel hides in: `echo` (8 request / 0 reply, the default),
@@ -4233,6 +4234,7 @@ A restart cuts every connection. WatTunnel avoids restarts on a live system.
 | A CDN tunnel connects and then stalls | Run `wattun cdn-tune NAME full`. |
 | Users get EOF or "connection closed" under load while the link is up | The public listeners hit their cap: `max-conns` (default 4096 in total) or 1024 per source IP. Behind a CDN (Arvan, Cloudflare) all users arrive from a few edge IPs, so the per-IP cap is reached first. Since 3.6.0 the journal says `refusing connections: cap reached (...)` and the doctor shows the refused count. Raise it with `max-conns: 16384` in the entry config and restart. |
 | Auto test: every type fails on an existing tunnel, but the running tunnel works | the exit server's test carriers moved to new ports (a token rebuilt on the exit server after an update from 3.3.3-3.3.7). Show the token on the exit server (`t`) and paste it on the entry server (`t`), then test again. Since 3.6.0 the test says so itself. |
+| Carrier test or auto tunnel: `the auto wizard failed: Open ... in your provider's firewall, if it has one` | Not the firewall. An exit server on 4.7.0 or 5.0.0 in single-daemon mode needs more than 3 minutes to open all carriers and is cut off. Update the exit server to 5.0.1. Each failed try left a tunnel `NAME-auto1`, `NAME-auto2`, ... running there: delete it in the panel or with `wattun delete NAME-auto1`. |
 | Auto test: a reverse type says `port N busy here` | the exit server picked a reverse port that something on this entry server uses. Stop that service or make a new token on the exit server (new random ports). |
 | Connected, but users can't open sites | Nothing listens on the exit server's `127.0.0.1:PORT`. Since 3.3.6 a TCP service bound to `[::1]` only is reached too (the server tries `[::1]:PORT` once when `127.0.0.1` refuses); UDP targets must still listen on `127.0.0.1`, because a connected UDP socket cannot tell that nothing listens. |
 | `alive: false` on both ends, no errors | Wrong key, or the carrier is filtered. Compare the key files (`sha256sum`). Try `ping` between the servers: ICMP must pass. |
@@ -4347,6 +4349,16 @@ tunnel, ships in `dist/` as `wattun-wprobe-<os>-<arch>`, and needs Linux + CAP_N
 Update **both** servers for every release, unless an entry says otherwise. Versions 2.4.9 to 2.4.16 were steps
 toward one fix for CDN tunnels that got slower over time. If you are on any of them, go straight to 2.4.17 or later.
 
+- **5.0.1: carrier tests on paired single-daemon servers work, faster `udp-hop` downloads, tunnel list on phones.**
+  Wire-compatible; update both servers, in any order. (1) In single-daemon mode (4.7.0 and 5.0.0) every enable and disable
+  of the manager waited 10 s for a lock that the manager itself held, and then failed. An auto tunnel has 17 helpers, so
+  opening one took longer than the 3 minutes a paired entry server waits: the carrier test of a tunnel with one fixed
+  carrier, and an auto tunnel made from the entry server, ended with "the auto wizard failed" and a firewall hint (the exit
+  server needs the update). In a sandbox the same step went from no result after 60 s to 3.4 s. A create that fails now
+  names the reason and removes what it had opened. (2) `udp-hop`: a hop socket has the same 4 MB receive buffer as the
+  other UDP sockets; the default one lost part of every burst. Bench without a rate limit: 60 to 286 MB/s down, unchanged up
+  to 1 Gbit/s (the entry server needs the update). (3) Panel: on phones the first tunnel of the Overview list no longer lies
+  under the second one.
 - **5.0.0: new web panel, less CPU for UDP carriers, fixes for tunnels that stalled or sent data twice, `gre-tcp`,
   `ipip-tcp` and `kernel-forward` (experimental).** Wire-compatible; update both servers, in any order. Only the two new
   carriers and `kernel-forward` need 5.0.0 on both. Every change with its numbers: `docs/release-notes/v5.0.0.md`.
