@@ -1927,6 +1927,7 @@ type TCPPoolServer struct {
 	// writes to those, so an unauthenticated dialer can neither receive the tunnel's packets nor hold it hostage.
 	trustMu     sync.Mutex
 	trusted     atomic.Pointer[trustedIPs]
+	trustLive   atomic.Bool // a connection from a trusted address is up; see trustNow
 	sweepNeeded atomic.Bool // set on add/addTrustedIP; cleared once sweepUntrusted finds zero untrusted conns (4.6.6)
 }
 
@@ -1967,13 +1968,35 @@ func (s *TCPPoolServer) addTrustedIP(ip string) {
 	list = append(list, ips...)
 	list = append(list, ip)
 	s.trusted.Store(&list)
+	s.trustLive.Store(true)
 	s.sweepNeeded.Store(true)
+}
+
+// trustNow is the list that restricts the reverse pool, nil while no connection from a trusted address is up: then every
+// connection is as good as before the first authenticated packet. Until 5.0.2 the list held forever, so a server that
+// came back from another address got no packet it could answer and stayed locked out until this side restarted.
+func (s *TCPPoolServer) trustNow() *trustedIPs {
+	if !s.trustLive.Load() {
+		return nil
+	}
+	return s.trusted.Load()
+}
+
+// noteTrust runs when a connection of the reverse pool SET came or went, with s.mu held.
+func (s *TCPPoolServer) noteTrust(set map[*poolConn]struct{}) {
+	s.trustMu.Lock()
+	defer s.trustMu.Unlock()
+	ts, live := s.trusted.Load(), false
+	for pc := range set {
+		live = live || trustedHas(ts, pc.ip)
+	}
+	s.trustLive.Store(live)
 }
 
 // ipTrusted reports whether ip is allowed to receive tunnel packets on a merged reverse pool. Before any address has
 // authenticated, every connection is allowed (the pool has nothing to protect yet); afterwards only authenticated ones.
 func (s *TCPPoolServer) ipTrusted(ip string) bool {
-	cur := s.trusted.Load()
+	cur := s.trustNow()
 	return cur == nil || trustedHas(cur, ip)
 }
 
@@ -2055,7 +2078,7 @@ func (s *TCPPoolServer) healthLoop() {
 				}
 			}
 			if s.merge.Load() { // reverse pool: after the first authenticated packet, strangers lose their slots
-				if ts := s.trusted.Load(); ts != nil {
+				if ts := s.trustNow(); ts != nil {
 					for _, cs := range pools {
 						for _, pc := range cs {
 							if !trustedHas(ts, pc.ip) && now.Sub(pc.born) > poolTrustGrace {
@@ -2217,7 +2240,7 @@ func (s *TCPPoolServer) add(key string, pc *poolConn) bool {
 			return false
 		}
 		victim := o[0]
-		if ts := s.trusted.Load(); ts != nil {
+		if ts := s.trustNow(); ts != nil {
 			for _, c := range o {
 				if !trustedHas(ts, c.ip) {
 					victim = c
@@ -2238,6 +2261,7 @@ func (s *TCPPoolServer) add(key string, pc *poolConn) bool {
 	set[pc] = struct{}{}
 	s.ordered[key] = append(s.ordered[key], pc) // born order kept on change: SendTo must not sort per packet
 	if s.merge.Load() {
+		s.noteTrust(set)
 		s.sweepNeeded.Store(true)
 	}
 	return true
@@ -2248,6 +2272,9 @@ func (s *TCPPoolServer) remove(key string, pc *poolConn) {
 	defer s.mu.Unlock()
 	if set := s.pools[key]; set != nil {
 		delete(set, pc)
+		if s.merge.Load() {
+			s.noteTrust(set)
+		}
 		if len(set) == 0 {
 			delete(s.pools, key)
 			delete(s.ordered, key)
@@ -2333,7 +2360,7 @@ func (s *TCPPoolServer) SendTo(p []byte, lane int, dst net.Addr) error {
 	s.mu.RUnlock()
 	var ts *trustedIPs
 	if s.merge.Load() {
-		ts = s.trusted.Load()
+		ts = s.trustNow()
 	}
 	pc := pickConnTrusted(conns, lane, int(s.rr.Add(1)), ts)
 	if pc != nil {
@@ -2356,7 +2383,7 @@ func (s *TCPPoolServer) SendBatchTo(ps [][]byte, lanes []int, dst net.Addr) erro
 	s.mu.RUnlock()
 	var ts *trustedIPs
 	if s.merge.Load() {
-		ts = s.trusted.Load()
+		ts = s.trustNow()
 	}
 	now := time.Now().UnixNano()
 	base := int(s.rr.Add(uint32(len(ps)))) - len(ps) + 1
@@ -2412,7 +2439,7 @@ func (s *TCPPoolServer) BackloggedTo(dst net.Addr) bool {
 	s.mu.RUnlock()
 	var ts *trustedIPs
 	if s.merge.Load() {
-		ts = s.trusted.Load()
+		ts = s.trustNow()
 	}
 	return backloggedTrusted(conns, ts)
 }

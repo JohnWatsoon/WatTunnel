@@ -3,6 +3,7 @@ package mgr
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -163,5 +164,16 @@ func TestSprayBaseSkipsUsed(t *testing.T) {
 	envRandOpenPort = func(string, []string) (int, error) { q := tries[0]; tries = tries[1:]; return q, nil }
 	if q := sprayBase([]string{"40500"}); q != 42000 { // 40000 covers 40500, 64800 overflows
 		t.Errorf("sprayBase = %d, want 42000", q)
+	}
+}
+
+// systemd-run needs a program first: 3.3.9 to 5.0.1 passed "auto-watch" as if it were one, so the watcher never ran.
+func TestSystemdRunStartsTheManager(t *testing.T) {
+	old := P
+	defer func() { P = old }()
+	P.Mgr = "/usr/local/bin/wattun-manager"
+	a := systemdRunArgs("u", 60, "auto-watch", "t")
+	if i := slices.IndexFunc(a, func(s string) bool { return !strings.HasPrefix(s, "--") }); i < 0 || !slices.Equal(a[i:], []string{P.Mgr, "auto-watch", "t"}) {
+		t.Fatalf("%q", a)
 	}
 }

@@ -154,4 +154,11 @@ func TestScepterHubWaitsOutOldTomb(t *testing.T) {
 	if dials != 2 {
 		t.Fatalf("dials = %d after the window, want 2", dials)
 	}
+	// 5.0.2: a newer exit server has no such window, so an outage longer than the hello timeout must not keep the
+	// channel shut for two more minutes after the link is back.
+	h.modern, h.lost = true, time.Now().Add(-wat.ScepterTomb)
+	h.callRaw("scepter.ping", nil, "", io.Discard)
+	if dials != 3 {
+		t.Fatalf("dials = %d with a newer exit server, want 3 (no wait)", dials)
+	}
 }

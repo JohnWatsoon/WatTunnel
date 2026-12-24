@@ -44,6 +44,7 @@ type scepterHub struct {
 	up      bool      // last known channel state, for one log line per change
 	lost    time.Time // when the last client was aborted: Kharej drops sid 0 for a short while after (wat.ScepterTomb)
 	noHello bool      // the last hello got no answer: wait out an old exit server's long tombstone (oldScepterTomb)
+	modern  bool      // the exit server's last hello was from 4.1.2 or newer: no long tombstone there
 	logf    func(string, ...any)
 	onNew   func(*wat.ScepterClient) // a fresh client (after the hello): the claim store hooks in here
 }
@@ -55,7 +56,7 @@ func (h *scepterHub) callRaw(cmd string, args map[string]any, id string, w io.Wr
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.c == nil {
-		if h.noHello && time.Since(h.lost) < oldScepterTomb {
+		if h.noHello && !h.modern && time.Since(h.lost) < oldScepterTomb {
 			// an exit server before 4.1.2 tombstones sid 0 for 2 min after every reset: a hello inside that
 			// window is dropped and its reset renews it, so the channel would never come back
 			return wat.CodeInternal, wat.ErrScepterNoHello
@@ -76,6 +77,8 @@ func (h *scepterHub) callRaw(cmd string, args map[string]any, id string, w io.Wr
 			return wat.CodeInternal, err
 		}
 		h.c, h.noHello = c, false
+		ver, _ := c.Hello["ver"].(string)
+		h.modern = ver != "" && !wat.OlderVersion(ver, "4.1.2")
 		if h.onNew != nil {
 			h.onNew(c)
 		}

@@ -451,8 +451,13 @@ func shapedSupportedLive(list string) (bool, string) {
 
 // systemdRun starts a transient unit that stops itself after maxSec.
 func systemdRun(unit string, maxSec int, args ...string) error {
-	a := append([]string{"--unit=" + unit, "--quiet", "--collect", fmt.Sprintf("--property=RuntimeMaxSec=%d", maxSec)}, args...)
-	return exec.Command("systemd-run", a...).Run()
+	return exec.Command("systemd-run", systemdRunArgs(unit, maxSec, args...)...).Run()
+}
+
+// systemdRunArgs: the unit runs this manager with ARGS.
+func systemdRunArgs(unit string, maxSec int, args ...string) []string {
+	a := append([]string{"--unit=" + unit, "--quiet", "--collect", fmt.Sprintf("--property=RuntimeMaxSec=%d", maxSec)}, runEnvArgs()...)
+	return append(append(a, P.Mgr), args...)
 }
 
 // hasHTTPLeg: the carrier list has a leg that sends a URL path (ws, wss, h2, h2c, grpc).

@@ -301,6 +301,45 @@ func TestReversePoolSendsOnlyToAuthenticatedSource(t *testing.T) {
 	}
 }
 
+// The exit server moved to another address (its IPv6 one, or a new IPv4): the client speaks first, so the new connection
+// must get packets before it has proved anything. Once a trusted address is connected again, only that one does.
+func TestReversePoolFollowsAServerToANewAddress(t *testing.T) {
+	s := newTrustedTestPool()
+	gets := func(pc *poolConn) bool {
+		t.Helper()
+		before := pc.tx.Load() + uint64(len(pc.q))
+		for range 16 {
+			if err := s.SendTo([]byte("data"), 0, poolAddr{key: reverseKey}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return pc.tx.Load()+uint64(len(pc.q)) > before
+	}
+	old, other := testPoolConn(t, "10.0.0.1"), testPoolConn(t, "2001:db8::1")
+	s.add(reverseKey, old)
+	s.addTrustedIP("10.0.0.1")
+	s.add(reverseKey, other)
+	if gets(other) {
+		t.Fatal("a stranger got packets next to a trusted connection")
+	}
+	s.remove(reverseKey, old)
+	if !gets(other) {
+		t.Fatal("the server's new address gets nothing, so it can never authenticate")
+	}
+	s.addTrustedIP("2001:db8::1")
+	stranger := testPoolConn(t, "10.0.0.66")
+	s.add(reverseKey, stranger)
+	if gets(stranger) || !gets(other) {
+		t.Fatal("the new address is not pinned")
+	}
+	s.remove(reverseKey, other)
+	back := testPoolConn(t, "10.0.0.1")
+	s.add(reverseKey, back) // trusted from before
+	if gets(stranger) || !gets(back) {
+		t.Fatal("a known address is not preferred when it comes back")
+	}
+}
+
 // A full merged reverse pool must still admit a new dialer (evicting the oldest conn) instead of letting strangers
 // lock the real side out of its own pool.
 func TestReversePoolEvictsForNewDialer(t *testing.T) {
