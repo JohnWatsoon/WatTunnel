@@ -6,7 +6,7 @@
 
 **Fast, ultra-lightweight encrypted port forwarding (Entry ⇄ Exit) that stays connected on heavily filtered networks — even when only ping gets through.**
 
-[![Release](https://img.shields.io/badge/release-v4.7.0-blue?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel/releases)
+[![Release](https://img.shields.io/badge/release-v5.0.0-blue?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go)](go.mod)
 ![Platform](https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-lightgrey?style=flat-square)
@@ -83,12 +83,12 @@ Save a mirror/proxy once in `wattun` → `s` → `p` so future `wattun update` r
 
 ## Key Features
 
-- **25+ transports & shapes:** `icmp`, `udp` (`udp-hop` / `udp-dns`), `tcp`, `tls`, `ws`, `wss`, `h2`, `h2c`, `grpc`, `gre`, `ipip`, `gre-tcp`, `ipip-tcp`, Cloudflare CDN with ECH, `ptcp`, `spray`, 13 shaped carriers (`l2tpv3`, `vxlan`, `ntp-direct`, …), and **reverse mode** for all of them.
+- **25+ transports & shapes:** `icmp`, `udp` (`udp-hop` / `udp-dns`), `tcp`, `tls`, `ws`, `wss`, `h2`, `h2c`, `grpc`, `gre`, `ipip`, `gre-tcp`, `ipip-tcp`, Cloudflare CDN with ECH, `ptcp`, `spray`, 13 shaped carriers (`l2tpv3`, `vxlan`, `ntp-direct`, …), and **reverse mode** for `icmp`, `udp` and every TCP-based carrier from `tcp` to `grpc`.
 - **Direct + Reverse bonding without drops:** combine direct and reverse legs in a single session (`balanced`, `adaptive`, `active-backup`, `replicate`, or split `:up`/`:down`). Switching legs drops zero active connections.
 - **Built-in anti-censorship:** fake-SNI desync, `tcp-mimic`, `udp-hop`, DNS-shaped UDP, uTLS fingerprints, ECH, zero fixed header bytes, nginx 404 / decoy responses, and delay-based pacing (packet loss does not tank throughput).
-- **Web panel & SSH-free exit control:** manage multiple exit servers through the encrypted tunnel itself (Scepter) — live throughput & speed-test charts, 24 h outage watchdog, per-port stats/quotas, remote carrier tests, encrypted backups, one-click updates with auto-rollback, and 2FA.
+- **Web panel & SSH-free exit control:** manage multiple exit servers through the encrypted tunnel itself (Scepter) — live throughput & speed-test charts, 30 days of CPU, memory and network history for every server, 24 h outage watchdog, per-port stats/quotas, remote carrier tests, encrypted backups, one-click updates with auto-rollback, and 2FA.
 - **Zero-restart port changes:** add, remove, or move TCP/UDP/`/both` ports live across both servers in ~3 seconds without dropping users.
-- **Less CPU when you need it:** with `kernel-forward: true` Linux carries your users' TCP itself, for about half the CPU on both servers. It lowers the load and adds no speed. This traffic is visible as IPsec, so leave it off where the carrier's disguise matters ([details](docs/TECHNICAL.md#linux-forwarding-kernel-forward-472)).
+- **Less CPU when you need it (experimental):** with `kernel-forward: true` Linux carries your users' TCP itself. On our bench that took about half the CPU on both servers. It lowers the load and adds no speed. This traffic is visible as IPsec, so leave it off where the carrier's disguise matters ([details](docs/TECHNICAL.md#linux-forwarding-kernel-forward-500)).
 - **Single static binary:** Go 1.26, zero external dependencies, auto-tuned for your CPU and RAM, automatic log/history pruning so disk never fills.
 
 ---

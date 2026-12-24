@@ -669,7 +669,7 @@ uses its smallest leg's bound). The 3.3.0 shaped carriers have their own, lower 
 protocol 47) or IP-in-IP (protocol 4) device, and the ordinary `tcp` pool runs inside it. A route that passes only the raw
 protocol then carries what `tcp` carries. Bench 2026-12-23 (one PC, two cores a side, 40 ms, download): `gre` 300 MB/s,
 `gre-tcp` 726, `ipip-tcp` 761, plain `tcp` 649. At 60 MB/s down, CPU per GB on the exit server was 6.41 s with `gre` and 3.25
-with `gre-tcp`. Not measured on a real route yet.
+with `gre-tcp`. **Experimental:** not run between real servers yet.
 
 - **Setup.** `carrier: gre-tcp` on both ends, `peer:` the exit server's bare IPv4 address on the entry server, no `listen`.
   `conns`, `sessions`, `mtu` and `keep-slow` work as on `tcp`. Linux with `iproute2` and `iptables` on both ends.
@@ -1534,6 +1534,9 @@ over `udp-hop` stays at 92 ms: there the gain is the packets no longer sent twic
 client packets that were lost left on a port that the new rule would already have replaced; the new version itself has
 not run on that pair yet.
 
+A filter that also cuts the answers still hurts downloads over `udp-hop`, because one burst is longer than the limit: in the
+lab the exit server resent 63 % with a limit of 30 packets, 40 % with 60, 18 % with 100 and nothing with 200 (one run each).
+
 Measured on that pair (2026-11-20): plain udp was cut and the link died; `udp-hop: 12` kept it up and uploaded
 8.9-10.4 MB/s with ~3 % retransmits.
 
@@ -1884,7 +1887,7 @@ connections, `tcp` carrier, average of two runs, CPU of each server per GB):
 The ceiling is lower: 383 MB/s down and 413 up, against 556 and 587 through the tunnel. On a route with random loss a single
 user is slower as well, because the user's own TCP crosses the whole way instead of the pool's many connections (1 % loss in
 the same bench: about 190 MB/s against 580). A new connection takes one more round trip between the servers. Turn it on when
-the CPU is the limit and the route is clean. Not measured on a real route yet.
+the CPU is the limit and the route is clean. **Experimental:** not run between real servers yet.
 
 - **It is visible.** The users' traffic leaves as ESP between the two real addresses, and a filter sees an ordinary IPsec
   link, whatever the carrier pretends to be. Leave it off where the disguise of the carrier (`tls`, `wss`, a shaped carrier,
@@ -4344,52 +4347,29 @@ tunnel, ships in `dist/` as `wattun-wprobe-<os>-<arch>`, and needs Linux + CAP_N
 Update **both** servers for every release, unless an entry says otherwise. Versions 2.4.9 to 2.4.16 were steps
 toward one fix for CDN tunnels that got slower over time. If you are on any of them, go straight to 2.4.17 or later.
 
-- **5.0.0: less CPU for UDP carriers, `gre-tcp` and `ipip-tcp`, Linux forwarding.** Wire-compatible; either end can be updated
-  first, only the two new carriers and `kernel-forward` need 5.0.0 on both. (1) `udp`, `udp-hop` and `spray` send bursts through UDP GSO and GRO by default on
-  Linux. (2) New carriers `gre-tcp` and `ipip-tcp`: the tcp pool inside a GRE or IP-in-IP device that Linux builds, part of
-  the Extended carrier test. (3) The service units let old `iptables` versions take their lock, so `ptcp` rules work there too.
-  (4) New setting `kernel-forward`: Linux carries the users' TCP itself for about half the CPU, see
-  [Linux forwarding](#linux-forwarding-kernel-forward-500). (5) `iran-firewall` no longer saves the rules of running tunnels
-  into `/etc/iptables/rules.v4`. (6) Single-daemon mode: a carrier switch no longer gives up on a tunnel that is still
-  starting (based on PR #13 by amirradmansh73-lgtm), and an edit from the entry server's panel or manager is no longer
-  refused because of the edited tunnel's own metrics port (update the exit server for this one). (7) All sessions of a
-  tunnel together open 64 connections at most when wattun picks the number, in the engine and in both tuning steps: the
-  exit server takes 128 from one address, and 8 sessions used to open 256 (PR #13). (8) `sessions` and `conns` leave the
-  config when a tunnel moves to a carrier, a bond or a direction that cannot use them, because the engine does not start
-  with a left-over `sessions`; an undo puts them back (PR #13).
-  (9) A new tunnel from an auto token no longer gets `sessions` or `conns` twice when they are also given with a flag or
-  a preset and the test tuned them; the engine refuses a duplicate key.
-  (10) Auto tune on a reverse tunnel: a try of the connections restarts both sides, so it is measured at all; two tries in
-  a row without a result end the run, and the exit server's own value is put back (update both servers for that last part).
-  (11) In single-daemon mode each tunnel counts its own pool connections, and one that dies no longer makes the other
-  tunnels resend packets. (12) The carrier tests are six choices: Normal, Direct only, Reverse only, Anti-censor quick,
-  Extended and Choose carriers; the full anti-censor test runs with `--test anti`.
-  (13) Security, single-daemon mode with `tls-pin`: a tunnel could connect past its pin when another tunnel in the process,
-  or the same one before its pin was changed, had already connected to that listener. TLS session tickets now stay inside
-  one tunnel (the dialing end needs the update; `fp` other than `go` was never affected).
-  (14) Single-daemon mode, the rest of what tunnels still shared: `tcp-cc` applies to its own tunnel (the tunnel started
-  last used to set it for new connections of all); the `dgram_*` flow counters, `tcp_cc`, `filter_profile` and
-  `raw_send_fails` in `/stats` are this tunnel's own; a speed test no longer blocks one on another tunnel, which Auto tune
-  counted as a failed try; `debug: true` works; about 40 more log lines reach the log of their own tunnel (a few
-  low-level socket warnings are in the journal only); the latch listener follows the tunnel's port limits and
-  `dns-upstream`, and doctor shows its real state; a stopped tunnel with `fake-sni` closes its packet sniffer. Warnings
-  about a too large `mtu`, refused UDP bursts and gre-tcp/ipip-tcp devices are always logged, not only when a tunnel
-  uses `fake-sni`. Each end needs the update for its own part.
-  (15) Panel: a job that ended between two looks of the page, such as a speed test of 1 second, no longer stays on
-  "Running". Ages, countdowns and the days of the charts follow the server's clock, so a computer whose clock is wrong no
-  longer shows "0 s". The 1 hour and 24 hour speed charts draw the fastest moment of each step with the average as a
-  quiet line below it: they drew averages of up to 24 minutes, so a burst that the 5 minute view showed was missing and
-  "Peak" was too low (the real peaks are kept from this version on). A tunnel that answers late no longer makes a false
-  peak, and a tunnel with helper processes no longer counts a helper's whole lifetime as traffic after that helper missed
-  one answer. "Downloaded" is right for a tunnel younger than the range. Activity opens again when the log holds a failed read
-  that an older version wrote without an action, and Activity and Settings say so when a list cannot be read. The time
-  under the pointer is readable in the light theme.
-  (16) `udp-hop` and `ptcp` on a route that cuts each flow after ~30 packets: the filter counts the answers too, the
-  client did not, so its acknowledgements were cut and the exit server resent 22.7 % of its packets on a live pair with
-  0.7 % real loss. The client now changes the port once 4 packets came back on it. In the lab that took the resends from
-  24 % to 0 %, and the mean page over `ptcp` from about 360 to 100 ms; not yet measured on a live pair. Only the entry
-  server needs the update. See [Source-port hopping](#source-port-hopping-udp-hop-wraith-339).
-- **Also in 5.0.0: correct CPU and connection numbers in the panel, working offline bundle.** (1) The panel no longer shows false 90-100 % CPU spikes. (2) In single-daemon mode each tunnel counts only its own connections (three tunnels used to report the total three times). (3) `wattun bundle` works again: in 4.7.0 it always stopped with `Checksum mismatch for SHA256SUMS`, because it looked for that file inside its own list. (4) The Go manager reads the anti-censorship presets and shaped-carrier MTU limits from the engine instead of keeping copies. (5) Uploads over `ptcp` and over udp with `udp-hop` no longer stall: they stood at 0-2 MB/s on a 1 Gbit, 40 ms bench link and now fill it (update the entry server for this). (6) `spray`: two clients behind one IP address no longer get each other's packets (exit server). (7) Batched system calls are on by default for every datagram carrier, busy streams write to the local socket in larger pieces, and acks are spaced out above about 12,000 packets per second: less CPU at high rates. (8) In single-daemon mode, restarting or deleting a tunnel no longer leaves background loops behind, and a start after a slow stop waits for the old instance. (9) Bonds of udp with a TCP carrier (`udp+tcp`, `udp+tls`, ...) no longer get stuck near 0.2-2 MB/s in one direction after a transfer in the other: on the bench a download after an upload went from 1 to 107 MB/s. The sending end needs the update, so update both. (10) Datagram carriers no longer resend everything on paths with a round trip above about 120 ms: they gave up on every packet before its first ack could arrive. (11) `udp-hop`, `spray`, `ptcp` and bonds with a hopping leg cope with routes of different length: arrived packets are no longer resent, and a longer route is no longer taken for a queue that holds the rate at the floor. The receiving end reports what arrived, so update both ends. (12) A bond no longer freezes when a filter cuts one carrier in one direction only; both ends need the update. (13) A bond that loses the faster of two carriers moves to the other one at speed instead of crawling for 10-17 s. On a real Iran-Kharej pair, capped at 3 MB/s, a `udp+tcp` bond with `udp-hop` downloaded at 2.66-2.70 MB/s in 10 of 10 runs; before, 0-2.2 MB/s. (14) `udp-hop` also changes the port once it is 250 ms old, so the exit server reaches a client that sends little after a filter cut its port (entry server). Routes that cut a flow after fewer than about 100 packets in both directions together still stall a download.
+- **5.0.0: new web panel, less CPU for UDP carriers, fixes for tunnels that stalled or sent data twice, `gre-tcp`,
+  `ipip-tcp` and `kernel-forward` (experimental).** Wire-compatible; update both servers, in any order. Only the two new
+  carriers and `kernel-forward` need 5.0.0 on both. Every change with its numbers: `docs/release-notes/v5.0.0.md`.
+  (1) **Security, single-daemon mode:** a tunnel could connect past its `tls-pin`, because all tunnels shared one cache of
+  TLS session tickets. It belongs to one tunnel now (the dialing end needs the update; `fp` other than `go` was never
+  affected). (2) **Panel:** seven pages in a sidebar, 30 days of history for this server and every exit server, a simpler
+  New tunnel dialog, quick actions, a list of all jobs, speed charts that keep the real peaks, correct CPU numbers. The
+  carrier tests are six choices; `--test anti` still runs the full anti-censor test. (3) **Less CPU:** `udp`, `udp-hop` and
+  `spray` send bursts through UDP GSO and GRO (`WAT_GSO=0` turns it off), batched system calls are on for every datagram
+  carrier, local writes are larger and acks are spaced out above about 12,000 packets per second. (4) **Datagram carriers:**
+  uploads over `ptcp` and `udp-hop` no longer stall; routes above about 120 ms and routes of different length no longer
+  cause resends of data that arrived; `udp-hop` and `ptcp` count the answers against a filter's packet limit (22.7 % of the
+  packets resent on a live pair before, 24 % to 0 % in the lab, see
+  [Source-port hopping](#source-port-hopping-udp-hop-wraith-339)); `udp-hop` changes a port that is 250 ms old; `spray`
+  keeps two clients behind one address apart. (5) **Bonds:** `udp` with a TCP carrier no longer sticks near 1 MB/s after a
+  transfer in the other direction, survives a cut in one direction, and moves over at speed when the faster carrier dies.
+  (6) **Single-daemon mode:** each tunnel has its own counters, `tcp-cc`, `debug`, log lines and speed test; carrier switches
+  and remote edits work; a stopped tunnel leaves no loops behind. (7) **Manager:** Auto tune compares fairly and no longer
+  cuts a reverse tunnel for nothing; all sessions of a tunnel open 64 connections at most when wattun picks the number;
+  `sessions` and `conns` leave the config when the new carrier cannot use them; `wattun bundle` works again (4.7.0 always
+  stopped with a checksum error); `iran-firewall` no longer saves the rules of running tunnels into
+  `/etc/iptables/rules.v4`; the service units let the legacy `iptables` take its lock. Parts of (6) and (7) are based on PR #13
+  by amirradmansh73-lgtm.
 - **4.7.0: single-daemon multi-tunnel supervisor (`wattund.service`), native Go manager/heal (bash removed), remote Kharej daemon switching over Scepter & Web Panel, and per-tunnel isolation.** Wire-compatible with older peers (`daemon.mode` returns `unknown_cmd` on pre-4.7.0 servers). Runs all enabled `/etc/wattun/*.yml` tunnels inside one unified `wattun -daemon` process managed over `/run/wattun/daemon.sock` (`internal/daemonctl`), cutting live RAM on a 52-tunnel exit server from 629 MB to 71–84 MB (−87% to −89%) and a 3-tunnel production entry server (617 active streams) from 110 MB to 53 MB, with `wattun heal` running in ~80–105 ms. Fresh installs default to single-daemon mode (`--per-unit` opts out); upgrades keep existing `wattun@*` units running until switched via `wattun daemon enable` (with automatic 8 s health rollback) or the Web Panel's System / Exit servers controls. Removed legacy bash `wattun-manager` and `test-manager.sh` (`install.sh` symlinks `/usr/local/bin/wattun-manager -> /usr/local/bin/wattun`). Fixed `wattun-panel` `SIGTERM` shutdown (`panel.RunContext`), isolated per-tunnel `Batch`/`LossCeiling`/`Governor`/`tcp-cc`/`dns-relay-upstream`/`ScepterState.SetHostInfo`, and added a 60 s idle heap scavenger. Details: `docs/release-notes/v4.7.0.md`.
 - **4.6.3–4.6.6: core CPU/RAM optimization & field hotfixes.** Eliminated the `poolConn.fill` 100% CPU busy-loop, fixed the `Session.outStack` 52× allocation leak and 32 KB/conn TCP copy heap growth, gated the fake-SNI sniffer behind an idle SYN-only BPF filter, unlocked `udp-hop` congestion floor (1.12 → 26.40 MB/s), auto-scaled bonded `-conns`, fixed trim carriers & low speed limits (PR #10), fixed stuck auto carrier-test state and reverse companion backoff, and added idle heap scavenging. Details: `docs/release-notes/v4.6.3.md` through `v4.6.6.md`.
 - **4.6.2: fix false `Ports refused` on multi-tunnel hosts without a `.link` tunnel.** Entry-server panel/manager fix; wire format is unchanged (updating the entry server clears false `Ports refused` badges immediately). When an entry server pairs with an exit host directly over multiple individual tunnels with no `.link` tunnel, each tunnel's `tunnels.list` only returns its own exit unit: (1) `panel_backend.go` (`Kharej`, `askKharejList`) now merges `tunnels.list` across every active tunnel to that host when `k.Link == ""` so each tunnel is port-checked against its own exit unit; (2) `mgr.KharejTwin` stops falling through to `twinByList`'s single-item fallback when `scepter.hello` explicitly named this tunnel's exit unit, preventing unrelated exit units from being cross-matched. Details: `docs/release-notes/v4.6.2.md`.
