@@ -391,6 +391,7 @@ type ScepterTunnelInfo struct {
 	State   string `json:"state"`             // "active" | "inactive"
 	Health  string `json:"health"`            // "ok" | "down"
 	Metrics string `json:"metrics,omitempty"` // 127.0.0.1:port of this unit's /stats
+	Conns   string `json:"conns,omitempty"`   // conns as set in its config, empty = automatic (5.0.0): Auto tune puts it back
 }
 
 // ScepterSource is the live view the state document is built from (implemented by the binary over its own unit;

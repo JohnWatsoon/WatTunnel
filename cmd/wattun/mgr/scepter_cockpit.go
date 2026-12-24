@@ -56,6 +56,7 @@ func ScepterFleetEntry() int {
 // scepterTunRow is one remote tunnel of the state document's tunnel list.
 type scepterTunRow struct {
 	Name, Carrier, Ports, State, Health, Metrics string
+	Conns                                        string // the conns set in its config, "" = automatic (5.0.0)
 }
 
 // scepterDoc is the state document's cockpit subset. Fields render as-is;
@@ -98,6 +99,7 @@ func scepterParseDoc(p map[string]any) (scepterDoc, error) {
 			r.State, _ = m["state"].(string)
 			r.Health, _ = m["health"].(string)
 			r.Metrics, _ = m["metrics"].(string)
+			r.Conns, _ = m["conns"].(string)
 			d.Tunnels = append(d.Tunnels, r)
 		}
 	}

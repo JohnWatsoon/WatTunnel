@@ -1,7 +1,12 @@
 package mgr
 
 import (
+	"fmt"
 	"math/rand"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -117,5 +122,131 @@ func TestAtTuneStaysUnderServerLimit(t *testing.T) {
 	capture(t, func() { tune, _, _ = atTune([]int{0}) })
 	if tune != "sessions: 16\nconns: 4" {
 		t.Errorf("tuned %q, want 16 sessions with 4 connections each (64 in all)", tune)
+	}
+}
+
+// tunePair is a paired reverse tunnel as Auto tune sees it. After an exit-only restart the entry side goes on saying
+// "alive" while every stream it opens is about to be reset, until it is restarted too (field 2026-12-24, rws1).
+type tunePair struct {
+	speed         func(conns string) float64 // 0 = the speed test fails
+	conns         string                     // on the exit server, "" = automatic
+	exit, entry   int                        // restarts of the exit half; the last one the entry half knows
+	edits, probes int
+}
+
+func newTunePair(t *testing.T, conns string, speed func(string) float64) *tunePair {
+	t.Helper()
+	f := &tunePair{speed: speed, conns: conns}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.probes++
+		v := f.speed(f.conns)
+		if f.entry != f.exit {
+			v = 0
+		}
+		fmt.Fprintf(w, `{"ok":%v,"mb_per_s":%f,"seconds":1,"error":"stream reset"}`, v > 0, v/2)
+	}))
+	oldP, oldDial, oldRun, oldStats, oldNI, oldTTY := P, scepterDial, sysdRun, p1Stats, NonInteractive, IsTTY
+	t.Cleanup(func() {
+		srv.Close()
+		P, scepterDial, sysdRun, p1Stats, NonInteractive, IsTTY = oldP, oldDial, oldRun, oldStats, oldNI, oldTTY
+		twinMu.Lock()
+		delete(twins, "tune1")
+		twinMu.Unlock()
+	})
+	P.Conf, NonInteractive, IsTTY = t.TempDir(), true, false
+	os.WriteFile(filepath.Join(P.Conf, "tune1.yml"), []byte("mode: client\ncarrier: tls\nreverse: true\npairing: true\nlisten: \":24200\"\nmetrics: "+
+		strings.TrimPrefix(srv.URL, "http://")+"\n"), 0o600)
+	p1Stats = func(string) (map[string]any, error) { return map[string]any{"alive": true, "rtt_ms": 40.0}, nil }
+	sysdRun = func(a ...string) error {
+		if a[0] == "restart" {
+			f.entry = f.exit
+		}
+		return nil
+	}
+	scepterDial = func(string) (ScepterClient, error) {
+		return fnScepterClient(func(cmd string, a map[string]any) (ScepterResult, error) {
+			ok := func(p map[string]any) (ScepterResult, error) {
+				return ScepterResult{Code: scepterCodeOK, Params: p}, nil
+			}
+			switch cmd {
+			case "scepter.hello":
+				return ok(map[string]any{"host": map[string]any{"tunnel": "tune1-r"}})
+			case "tunnel.edit":
+				if a["name"] != "tune1-r" {
+					t.Errorf("edited %v", a["name"])
+				}
+				set, _ := a["set"].(map[string]string)
+				f.conns = set["conns"]
+				f.exit++
+				f.edits++
+				return ok(nil)
+			}
+			return ok(map[string]any{"ver": "5.0.0", "state_seq": 1.0, "tunnels": []any{map[string]any{"name": "tune1-r", "conns": f.conns}}})
+		}), nil
+	}
+	return f
+}
+
+// Every connection count of a reverse tunnel is measured after both halves restarted, so none of them reads "no link".
+func TestTuneLiveReverseMeasures(t *testing.T) {
+	speed := map[string]float64{"": 60, "4": 30, "8": 60, "16": 90, "24": 70, "32": 65, "48": 50}
+	f := newTunePair(t, "", func(c string) float64 { return speed[c] })
+	var err error
+	out := capture(t, func() { err = TuneLive("tune1") })
+	if err != nil || f.conns != "16" || !strings.Contains(out, "TUNEKEEP=conns|16|90.0") {
+		t.Errorf("err %v, the exit server ended on conns %q:\n%s", err, f.conns, out)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "TUNEROW=conns|") && (strings.HasSuffix(l, "|0.0") || strings.Contains(l, "|-")) {
+			t.Errorf("a working value was reported as failed: %s", l)
+		}
+	}
+}
+
+// A number the owner set on the exit server is the current setting: it is what the others are compared with, and it
+// comes back when none of them is faster.
+func TestTuneLiveKeepsTheExitServersOwnConns(t *testing.T) {
+	f := newTunePair(t, "20", func(c string) float64 {
+		if c == "20" {
+			return 60
+		}
+		return 40
+	})
+	var err error
+	out := capture(t, func() { err = TuneLive("tune1") })
+	if err != nil || f.conns != "20" || !strings.Contains(out, "TUNECUR=conns|20|") {
+		t.Errorf("err %v, conns %q, want 20 back:\n%s", err, f.conns, out)
+	}
+}
+
+// When nothing can be measured, Auto tune stops after two tries, puts the setting back and says so. It used to cut the
+// tunnel once per value and then call the result "already at its fastest".
+func TestTuneLiveStopsWhenNothingWorks(t *testing.T) {
+	f := newTunePair(t, "20", func(string) float64 { return 0 })
+	var err error
+	out := capture(t, func() { err = TuneLive("tune1") })
+	if err == nil || strings.Contains(out, "fastest") || strings.Contains(out, "TUNEDONE") {
+		t.Errorf("err %v:\n%s", err, out)
+	}
+	if f.conns != "20" || f.edits > 3 || f.probes > 2 || f.entry != f.exit {
+		t.Errorf("conns %q after %d edits and %d speed tests, entry side restarted: %v", f.conns, f.edits, f.probes, f.entry == f.exit)
+	}
+	if !strings.Contains(out, "TUNEROW=conns|now|-2.0") {
+		t.Errorf("a failed speed test on a live link must not read as \"no link\":\n%s", out)
+	}
+}
+
+// Values the tunnel cannot run (two in a row) end the list, and the best of the others is still found.
+func TestTuneSearchStopsAfterTwoFailures(t *testing.T) {
+	var ran []string
+	r := tuneSearch([]string{"4", "16", "32", "48", "64"}, func(v string) float64 {
+		ran = append(ran, v)
+		return map[string]float64{"": 20, "4": 15, "16": 30}[v]
+	})
+	if r.keep != "16" || strings.Join(ran[:5], " ") != " 4 16 32 48" || len(ran) != 9 {
+		t.Errorf("kept %q after %q", r.keep, ran)
+	}
+	if r := tuneSearch([]string{"4", "8"}, func(string) float64 { return 0 }); !r.none || r.keep != "" {
+		t.Errorf("nothing worked: %+v", r)
 	}
 }

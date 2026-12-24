@@ -543,6 +543,9 @@ func (u *unitSource) Tunnels() []wat.ScepterTunnelInfo {
 	if u.dir != "" {
 		if raw, err := os.ReadFile(filepath.Join(u.dir, u.name+".yml")); err == nil {
 			t.Ports = ymlPorts(string(raw))
+			if cfg, err := parseConfig(string(raw), nil); err == nil {
+				t.Conns, _ = cfg.get("conns")
+			}
 		}
 	}
 	return []wat.ScepterTunnelInfo{t}
@@ -744,6 +747,7 @@ func (u *unitSource) sibling(n string) (wat.ScepterTunnelInfo, bool) {
 	if cfg, err := parseConfig(string(raw), nil); err == nil {
 		t.Carrier, _ = cfg.get("carrier")
 		t.Metrics, _ = cfg.get("metrics")
+		t.Conns, _ = cfg.get("conns")
 		t.Ports = cfgAllowPorts(cfg)
 	} else {
 		for _, l := range strings.Split(string(raw), "\n") {

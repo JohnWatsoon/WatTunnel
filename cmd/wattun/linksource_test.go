@@ -13,15 +13,15 @@ func TestLinkSourceSiblings(t *testing.T) {
 	w("pair.yml", "mode: server\n")
 	w("pair.link", "kharej\n")
 	w("pair-r.yml", "mode: server\n")
-	w("t1.yml", "mode: server\ncarrier: tls\nmetrics: 127.0.0.1:1\nports:\n  - \"443\"\n  - 80\n")
+	w("t1.yml", "mode: server\ncarrier: tls\nmetrics: 127.0.0.1:1\nconns: 20\nports:\n  - \"443\"\n  - 80\n")
 	w("t1-e-sit.yml", "mode: server\n")
 	w("t1-e-sit.autoext", "")
 
 	for _, unit := range []string{"pair", "pair-r"} {
 		u := &unitSource{name: unit, dir: dir}
 		got := u.Tunnels()
-		if len(got) != 1 || got[0].Name != "t1" || got[0].Carrier != "tls" || got[0].Ports != "443,80" {
-			t.Fatalf("%s lists %+v, want only t1 (tls, 443,80)", unit, got)
+		if len(got) != 1 || got[0].Name != "t1" || got[0].Carrier != "tls" || got[0].Ports != "443,80" || got[0].Conns != "20" {
+			t.Fatalf("%s lists %+v, want only t1 (tls, 443,80, conns 20)", unit, got)
 		}
 		if _, ok := u.TunnelStats("t1"); !ok {
 			t.Errorf("%s: stats of t1 not found", unit)
@@ -32,7 +32,7 @@ func TestLinkSourceSiblings(t *testing.T) {
 	}
 	plain := &unitSource{name: "t1", dir: dir, alivef: func() bool { return true }}
 	// its own allowlist too: without it the entry side read "every port allowed" and moved ports were refused
-	if got := plain.Tunnels(); len(got) != 1 || got[0].Name != "t1" || got[0].Ports != "443,80" {
-		t.Errorf("a plain unit lists %+v, want itself with ports 443,80", got)
+	if got := plain.Tunnels(); len(got) != 1 || got[0].Name != "t1" || got[0].Ports != "443,80" || got[0].Conns != "20" {
+		t.Errorf("a plain unit lists %+v, want itself with ports 443,80 and conns 20", got)
 	}
 }

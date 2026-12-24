@@ -4091,12 +4091,21 @@ results; the page never prints a `TOKEN=` line, it offers a Show button.
   | `udp` | `sessions` 1/2/4, `mtu` 1200, `udp-hop` 12, `batch` off, `win-max` |
   | `icmp` | `mtu` 1000/1400, `batch` off, `win-max` |
   | bond | `conns` 4/8/16/32, `win-max` |
-  | reverse | `conns` 4/8/16/24/32/48 (set on the exit server through the pairing, and compared with its automatic number), `win-max` |
+  | reverse | `conns` 4/8/16/24/32/48 (set on the exit server through the pairing, and compared with the number it has there), `win-max` |
 
   Values that would open more than 64 connections in all sessions together are skipped and shown as `n/a`: the exit
   server takes 128 from one address. `win-max` tries 8/16/32/64, up to a 64th of the host's RAM in MB. A run takes
   5 to 10 minutes and each try restarts the tunnel. Before 5.0.0 the current setting was measured once without a restart and each candidate right after one,
   with 8 MB split over all sessions and streams, so ramp-up favoured the default. A result of "already at its fastest"
+
+  Every try cuts the tunnel's users off for a few seconds; the panel says so and asks before it starts (5.0.0). Two
+  tries in a row without a result end the list of values. If the current setting is one of them, Auto tune puts it back,
+  checks the link and ends with an error. A failed try reads `no link`, `failed` (linked, but the speed test broke) or
+  `n/a` (the value was refused). On a reverse tunnel a `conns` try restarts both halves. Before 5.0.0 only the exit half
+  restarted: this side still counted the dead session as alive, the speed test started on it and was cut about 4 s
+  later, so every value read "no link" while the tunnel was cut again and again. A `conns` value set by hand on the exit
+  server is put back when nothing beats it (`conns` in the pairing's tunnel list, 5.0.0 on the exit server; an older one
+  goes back to automatic).
   is still common: the defaults follow the host's CPU count and RAM. Before 4.0.11 Auto tune re-tested every carrier.
 - **Re-test carriers works on every entry tunnel** (4.1.1). An auto tunnel (`NAME.auto`) tests against its own
   plan. A tunnel made with one fixed carrier (e.g. a hand-made reverse `ws`) is tested through its pairing:

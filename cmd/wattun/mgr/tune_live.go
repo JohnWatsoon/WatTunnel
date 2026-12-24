@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/JohnWatsoon/WatTunnel/wat"
 )
@@ -16,6 +15,8 @@ import (
 //
 // Until 5.0.0 the current setting was measured once, warm, without a restart, against candidates measured right after
 // one, with 8 MB split over every session and stream: ramp-up decided the result and the default nearly always won.
+// On a reverse tunnel no connection count was measured at all: changing it restarted only the exit side, this side went
+// on saying "alive" for the dead session, and the speed test was cut when it noticed 4 s later (field 2026-12-24).
 func TuneLive(name string) error {
 	if Role(name) != "Iran" {
 		return fmt.Errorf("auto tune runs on the entry side")
@@ -39,36 +40,60 @@ func TuneLive(name string) error {
 	if needTwin && !IsPaired(name) {
 		return fmt.Errorf("a reverse tunnel's connections are set on the exit server, and %s is not paired", name)
 	}
-	twin := ""
+	twin, twinConns := "", ""
 	if needTwin {
 		if twin = KharejTwin(name, nil); twin == "" {
 			return fmt.Errorf("could not tell which tunnel on the exit server is %s's other side", name)
 		}
+		doc, err := scepterFetchDocOr(orStr(otherVia(name), name))
+		if err != nil {
+			return fmt.Errorf("the exit server did not answer, nothing changed: %v", err)
+		}
+		for _, t := range doc.Tunnels {
+			if t.Name == twin {
+				twinConns = t.Conns // "" = automatic, or an exit server before 5.0.0, which does not tell
+			}
+		}
+	}
+	touched := false // the setting under test was changed somewhere, so it has to be put back
+	// edit changes the exit half, which restarts it, and then restarts this half: only a new session here says honestly
+	// whether the link is back. Another pairing to the same exit server goes first, since a try that failed took this
+	// tunnel's own link down.
+	edit := func(args map[string]any) (err error) {
+		args["name"] = twin
+		for _, via := range []string{otherVia(name), name} {
+			if via == "" {
+				continue
+			}
+			var refused string
+			if _, refused, err = KharejCall(via, "tunnel.edit", args); err == nil && refused == "" {
+				touched = true
+				return Restart(Unit(name))
+			}
+			if err == nil {
+				err = fmt.Errorf("%s", refused)
+			}
+		}
+		return err
 	}
 	set := func(k, v string) error {
 		if remote(k) {
-			_, refused, err := KharejCall(name, "tunnel.edit", map[string]any{"name": twin, "set": map[string]string{k: v}})
-			if err == nil && refused != "" {
-				err = fmt.Errorf("Exit server refused: %s", refused)
-			}
-			return err
+			return edit(map[string]any{"set": map[string]string{k: v}})
 		}
+		touched = true
 		if err := SetValue(name, k, v); err != nil {
 			return err
 		}
 		return Restart(Unit(name))
 	}
 	reset := func(k, orig string) error { // back to the value the tunnel came with
-		if remote(k) { // Kharej's old value is not known here: the default is what every candidate is compared with
-			_, refused, err := KharejCall(name, "tunnel.edit", map[string]any{"name": twin, "drop": []string{k}})
-			if err == nil && refused != "" {
-				err = fmt.Errorf("Exit server refused: %s", refused)
-			}
-			return err
-		}
 		if orig != "" {
 			return set(k, orig)
 		}
+		if remote(k) {
+			return edit(map[string]any{"drop": []string{k}})
+		}
+		touched = true
 		if err := UnsetValue(name, k); err != nil {
 			return err
 		}
@@ -76,24 +101,30 @@ func TuneLive(name string) error {
 	}
 	mbDown, mbUp := 0, 0
 	// score measures the running setting the same way every time: link up, settle, one transfer thrown away to open the
-	// windows, then both directions for about tuneSecs each.
+	// windows, then both directions for about tuneSecs each. A failed transfer ends it: more megabytes over a link that
+	// just failed only keep it busy.
 	score := func() float64 {
 		if !waitLink(name, 25) {
 			return 0
 		}
-		time.Sleep(2 * time.Second)
+		timeSleep(2000)
 		d, _ := SpeedTestOnce(name, "down", 8)
+		if !d.OK {
+			return tuneNoTest
+		}
 		if mbDown == 0 {
 			u, _ := SpeedTestOnce(name, "up", 8)
-			if !d.OK || !u.OK {
-				return 0
+			if !u.OK {
+				return tuneNoTest
 			}
 			mbDown, mbUp = atProbeMB(d.MBps, tuneSecs, tuneMaxMB), atProbeMB(u.MBps, tuneSecs, tuneMaxMB)
 		}
-		d, _ = SpeedTestOnce(name, "down", mbDown)
+		if d, _ = SpeedTestOnce(name, "down", mbDown); !d.OK {
+			return tuneNoTest
+		}
 		u, _ := SpeedTestOnce(name, "up", mbUp)
-		if !d.OK || !u.OK {
-			return 0
+		if !u.OK {
+			return tuneNoTest
 		}
 		return d.MBps + u.MBps
 	}
@@ -107,8 +138,8 @@ func TuneLive(name string) error {
 	for _, kv := range strings.Fields(knobs) {
 		k, vals, _ := strings.Cut(kv, ":")
 		kn := knob{k: k}
-		if !remote(k) {
-			kn.orig = Cfg(name, k)
+		if kn.orig = Cfg(name, k); remote(k) {
+			kn.orig = twinConns
 		}
 		for _, v := range strings.Split(vals, ",") {
 			// with no value set the engine picks one itself: trying that same number again is no test
@@ -125,7 +156,7 @@ func TuneLive(name string) error {
 	Say(fmt.Sprintf("  Tuning %s on %s: %s", name, car, strings.Join(shown, " ")))
 	tuneEmit("TUNEPLAN=%s|%s", car, strings.Join(shown, " "))
 	var changed []string
-	step, gain, last := 0, 1.0, 0.0
+	step, noResult, gain, last := 0, 0, 1.0, 0.0
 	for _, kn := range plan {
 		k, first := kn.k, true
 		sessions, conns := atoi(Cfg(name, "sessions")), atoi(Cfg(name, "conns")) // as the steps before this one left them
@@ -154,6 +185,7 @@ func TuneLive(name string) error {
 			}
 			return v
 		}
+		touched = false
 		res := tuneSearch(vals, func(v string) float64 {
 			step++
 			tuneEmit("TUNESTEP=%d/%d", step, total)
@@ -165,27 +197,56 @@ func TuneLive(name string) error {
 				err = set(k, v)
 			}
 			if err != nil {
+				noResult++
 				Warn(k + " " + label(v) + ": " + err.Error())
 				tuneEmit("TUNEROW=%s|%s|-1", k, label(v))
 				return -1
 			}
 			s := score()
-			Say(fmt.Sprintf("  %s %s: %.1f MB/s down+up", k, label(v), s))
+			switch s {
+			case 0:
+				Say(fmt.Sprintf("  %s %s: the link did not come up", k, label(v)))
+			case tuneNoTest:
+				Say(fmt.Sprintf("  %s %s: linked, but the speed test failed", k, label(v)))
+			default:
+				Say(fmt.Sprintf("  %s %s: %.1f MB/s down+up", k, label(v), s))
+			}
 			tuneEmit("TUNEROW=%s|%s|%.1f", k, label(v), s)
-			if v == "" && first && last == 0 {
+			if s <= 0 {
+				noResult++
+			} else if v == "" && first && last == 0 {
 				tuneEmit("TUNEBASE=%.1f", s)
 			}
 			first = false
 			return s
 		})
-		last = res.best
-		tuneEmit("TUNEKEEP=%s|%s|%.1f", k, res.keep, res.best)
 		if res.keep == "" {
-			if err := reset(k, kn.orig); err != nil {
-				return fmt.Errorf("could not put %s back: %v", k, err)
+			was := orStr(kn.orig, "automatic")
+			if touched {
+				err := reset(k, kn.orig)
+				if err != nil {
+					waitLink(name, 25)
+					err = reset(k, kn.orig)
+				}
+				if err != nil {
+					return fmt.Errorf("could not put %s back to %s: %v", k, was, err)
+				}
 			}
+			if res.none {
+				if !waitLink(name, 25) {
+					return fmt.Errorf("Auto tune stopped: %s has no link. %s is back to %s", name, k, was)
+				}
+				if touched {
+					return fmt.Errorf("Auto tune stopped: two tries in a row got no result. %s is back to %s and %s is linked", k, was, name)
+				}
+				continue // refused before anything changed: the other settings can still be tried
+			}
+			last = res.best
+			tuneEmit("TUNEKEEP=%s|%s|%.1f", k, res.keep, res.best)
 			continue
 		}
+		last = res.best
+		tuneEmit("TUNEKEEP=%s|%s|%.1f", k, res.keep, res.best)
 		changed = append(changed, k+" "+res.keep)
 		if res.cur > 0 {
 			gain *= res.best / res.cur
@@ -195,9 +256,17 @@ func TuneLive(name string) error {
 			return err
 		}
 	}
-	waitLink(name, 25)
+	if !waitLink(name, 25) {
+		return fmt.Errorf("%s has not linked again after the last restart: check it", name)
+	}
+	if last == 0 {
+		return fmt.Errorf("no setting of %s could be tried, nothing changed", name)
+	}
 	tuneEmit("TUNEGAIN=%.3f", gain)
 	tuneEmit("TUNEDONE=%.1f|%s", last, strings.Join(changed, ", "))
+	if noResult > 0 {
+		Warn(fmt.Sprintf("%d tries got no result and count as slower.", noResult))
+	}
 	if len(changed) == 0 {
 		Ok(fmt.Sprintf("%s already runs at its fastest settings (%.1f MB/s): nothing beat them by %d %% in repeated tries", car, last, tuneMargin))
 		return nil
@@ -211,36 +280,53 @@ const (
 	tuneMaxMB    = 256 // the exit server's cap for one stream
 	tuneRechecks = 2   // extra runs of the best candidate and of the current setting, in turns
 	tuneMargin   = 5   // percent the candidate's median must win by
+	tuneMaxFails = 2   // tries in a row without a result that end a search: each one cuts the tunnel's users off
+	tuneNoTest   = -2  // score: linked, but the speed test failed (0 = no link, -1 = the value could not be set)
 )
 
 type tuneResult struct {
 	keep      string  // the value to keep, "" = the current one
+	none      bool    // nothing could be measured at all, the current setting included
 	best, cur float64 // the median of the setting that stays, and of the current one
 }
 
 // tuneSearch finds the value that beats the current setting (""). Every value is measured once; the best one then
 // meets the current setting again in turns, so a route that gets faster or slower meanwhile hits both, and the medians
-// decide. measure answers 0 or less for a setting that did not work.
+// decide. measure answers 0 or less for a setting that did not work; tuneMaxFails of those in a row end the search.
 func tuneSearch(vals []string, measure func(v string) float64) tuneResult {
-	cur := []float64{measure("")}
+	fails := 0
+	try := func(v string) float64 {
+		s := measure(v)
+		if fails++; s > 0 {
+			fails = 0
+		}
+		return max(s, 0)
+	}
+	cur := []float64{try("")}
 	top, topScore := "", 0.0
 	for _, v := range vals {
-		if s := measure(v); s > topScore {
+		if fails >= tuneMaxFails {
+			break
+		}
+		if s := try(v); s > topScore {
 			top, topScore = v, s
 		}
 	}
+	stay := tuneResult{best: cur[0], cur: cur[0], none: cur[0] == 0}
 	// 10 % behind after one run each: not worth the restarts of a second look
 	if top == "" || topScore < cur[0]*0.9 {
-		return tuneResult{best: cur[0], cur: cur[0]}
+		return stay
 	}
 	cand := []float64{topScore}
-	for i := 0; i < tuneRechecks; i++ {
-		if i%2 == 0 {
-			cur = append(cur, measure(""))
-			cand = append(cand, measure(top))
+	fails = 0
+	for i := 0; i < 2*tuneRechecks; i++ {
+		if fails >= tuneMaxFails {
+			return stay
+		}
+		if i%4 == 0 || i%4 == 3 { // now, top, top, now
+			cur = append(cur, try(""))
 		} else {
-			cand = append(cand, measure(top))
-			cur = append(cur, measure(""))
+			cand = append(cand, try(top))
 		}
 	}
 	c, n := median(cur), median(cand)
@@ -335,7 +421,7 @@ func liveAuto(k, kind string, hp wat.HardwareProfile, sessions int) string {
 
 // tuneEmit prints the panel's machine lines (TUNEPLAN=car|knobs, TUNESTEP=run/most runs, TUNEBASE=first
 // score, TUNECUR=key|value now|the engine's own number when none is set, TUNENOW=key|value under test ("now" = the
-// current one), TUNEROW=key|value|score (-1: could not set; a value measured again sends a new row), TUNEKEEP=key|value
+// current one), TUNEROW=key|value|score (0: no link, -1: could not set, -2: the speed test failed; a value measured again sends a new row), TUNEKEEP=key|value
 // kept|score, TUNEGAIN=factor over the old settings, TUNEDONE=score|changes) for the Auto tune card; a terminal never sees them.
 func tuneEmit(f string, a ...any) {
 	if machineOut() {
