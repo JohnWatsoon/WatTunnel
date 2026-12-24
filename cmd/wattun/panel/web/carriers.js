@@ -11,8 +11,8 @@ const SHAPES=['sit','6to4','xfrm-ipsec','etherip','l2tpv3','fou-gre','gue-ipip',
 const GROUPS=[['Everyday','the first ones to try'],['Web','looks like browsing'],['Raw','for routes that block ordinary traffic']];
 export const carLabel=k=>(CAR.find(c=>c[0]===k)||[k,k])[1];
 /* name, what is tested, how long */
-export const PRESETS={normal:['Normal','Direct, CDN and reverse carriers','1-3 min'],quick:['Quick','tcp, tls, wss and udp, plus reverse tcp and tls','1 min'],direct:['Direct only','This server dials the exit server','1-2 min'],reverse:['Reverse only','The exit server dials here (incl. icmp & udp)','1-2 min'],fast:['Anti-censor','rst/synrst on tcp, tls, wss × 3 SNIs','1-3 min'],anti:['Anti-censor full','All working desync modes + TLS frag & fingerprints','6-12 min'],extended:['Extended','ptcp, spray, gre-tcp, ipip-tcp and 13 shaped carriers','2-3 min'],
-  web:['Looks like HTTPS'],nontcp:['Without TCP'],cdn:['Cloudflare only'],all:['Everything']}; /* these four: only as --test NAME, named here for their jobs */
+export const PRESETS={normal:['Normal','Direct, CDN and reverse carriers','1-3 min'],direct:['Direct only','This server dials the exit server','1-2 min'],reverse:['Reverse only','The exit server dials here (incl. icmp & udp)','1-2 min'],fast:['Anti-censor quick','rst/synrst on tcp, tls, wss × 3 SNIs','1-3 min'],extended:['Extended','ptcp, spray, gre-tcp, ipip-tcp and 13 shaped carriers','2-3 min'],
+  anti:['Anti-censor full']}; /* only as --test anti: named here for its jobs */
 export const presetName=p=>p==='custom'?'your selection':PRESETS[p]?PRESETS[p][0].toLowerCase()+' test':'';
 const OWN='See them all, direct and reverse, and tick your own';
 const mins=n=>n?Math.max(1,Math.round(n/3))+' min':'';

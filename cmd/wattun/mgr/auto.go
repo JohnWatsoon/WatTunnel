@@ -89,6 +89,7 @@ const (
 	atEstFast    = "~1-3 min"
 	atEstAnti    = "~6-12 min"
 	atEstReverse = "~1-2 min"
+	atEstDirect  = "~1-2 min"
 	atEstExt     = "~2-3 min"
 )
 
@@ -3123,8 +3124,8 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 		Hint("Carrier test: " + atPresetLabel(p) + ", as for the pairing")
 		return p, nil
 	}
-	// Interactive box: [Enter] Normal / [s] Quick / [o] Direct only / [r] Reverse only / [f] Anti-censor /
-	// [a] Anti-censor full / [x] Extended / [d] domain / [q] Cancel. The panel shows the same list.
+	// Interactive box: [Enter] Normal / [o] Direct only / [r] Reverse only / [f] Anti-censor quick / [x] Extended /
+	// [c] Choose carriers / [d] domain / [q] Cancel. The panel shows the same list (owner, 2026-12-24).
 	domLbl := avTok.SNI
 	if domLbl == "" {
 		domLbl = "none (optional)"
@@ -3135,15 +3136,16 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 		row := func(k, label, desc, est string) string {
 			return keyLabel(k) + strings.Repeat(" ", 7-len(k)) + fmt.Sprintf("%-20s", label) + GRY + fmt.Sprintf("%-28s", desc) + est + RST
 		}
-		rows := append([]string{row("Enter", "Normal", "direct, CDN & reverse", atEstNormal)}, atSelectRows(row)...)
-		rows = append(rows,
+		rows := []string{
+			row("Enter", "Normal", "direct, CDN & reverse", atEstNormal),
+			row("o", "Direct only", "this server dials out", atEstDirect),
 			row("r", "Reverse only", "the exit server dials here", atEstReverse),
-			row("f", "Anti-censor", "rst/synrst on tcp/tls/wss", atEstFast),
-			row("a", "Anti-censor full", "all modes + TLS frag/fp", atEstAnti))
+			row("f", "Anti-censor quick", "rst/synrst on tcp/tls/wss", atEstFast)}
 		if hasExt { // a pairing token never carries them: no row that can only refuse (field report 2026-12-04)
 			rows = append(rows, row("x", "Extended", "raw carriers & 13 shapes", atEstExt))
 		}
 		rows = append(rows,
+			row("c", "Choose carriers", "pick your own from a list", ""),
 			row("d", "Cloudflare domain", domLbl, ""),
 			row("q", "Cancel", "", ""))
 		Box(Stdout, "Carrier test", rows...)
@@ -3155,8 +3157,12 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 			return "normal", nil
 		case "f", "F":
 			return "fast", nil
-		case "a", "A":
-			return "anti", nil
+		case "o", "O":
+			return "direct", nil
+		case "c", "C":
+			if atAskCarriers() {
+				return "custom", nil
+			}
 		case "x", "X":
 			if !hasExt {
 				Hint("This token carries no extended carriers (a pairing token never does). Pick another test.")
@@ -3174,12 +3180,6 @@ func atPresetAsk(nonInteractive bool, niTest string, tok *Token) (string, error)
 			}
 		case "q", "Q", "esc":
 			return "", fmt.Errorf("cancelled")
-		default:
-			for _, p := range atSelectOrder {
-				if strings.EqualFold(k, atSelects[p].key) {
-					return p, nil
-				}
-			}
 		}
 	}
 	return "", fmt.Errorf("cancelled")
@@ -3281,8 +3281,8 @@ func atPickFromSaved(tok Token, from string, nonInteractive bool, niPick string)
 			byLabel[f[1]] = result{Why: strings.Join(f[2:], "|")}
 		}
 	}
-	if atPreset = orStr(savedPreset, "normal"); atPreset == "custom" {
-		atPreset = "all" // the ticked rows are not saved; every row it can have is among these
+	if atPreset = orStr(savedPreset, "normal"); atPreset == "custom" || !atTestOK(atPreset) {
+		atPreset = "all" // the ticked rows are not saved; every row it can have is among these. Same for a test that is gone
 	}
 	autoVariants(tok)
 	ar = make([]result, len(av))
@@ -4209,16 +4209,17 @@ var atPresetSticky string
 func atPresetLabel(p string) string {
 	switch p {
 	case "fast":
-		return "Anti-censor"
+		return "Anti-censor quick"
 	case "anti":
 		return "Anti-censor full"
 	case "extended":
 		return "Extended"
 	case "reverse":
 		return "Reverse only"
-	}
-	if s, ok := atSelects[p]; ok {
-		return s.label
+	case "direct":
+		return "Direct only"
+	case "custom":
+		return "Your selection"
 	}
 	return "Normal"
 }

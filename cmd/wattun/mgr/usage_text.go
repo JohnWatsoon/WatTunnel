@@ -110,8 +110,7 @@ or NONINTERACTIVE=1). Plain output, errors on stderr, exit code 0 = done, 1 = fa
          --test picks the preset (default normal): normal = direct+CDN+reverse; fast = rst/synrst against
          mci.ir/irancell.ir/cloudflare.com on every direct pool carrier (best row applied); anti = the full
          fake-SNI/fp grid; reverse = only the plan's r= carriers; extended = the 13 shaped carriers, ptcp, spray, gre-tcp and ipip-tcp;
-         quick = tcp, tls, wss, udp and reverse tcp, tls; direct; cdn; web = tls, wss, h2, grpc both ways;
-         nontcp = icmp, udp and raw carriers; all = normal + extended.
+         direct = only the carriers this server dials.
          --carriers tests only the rows you name, carrier/kind with d direct, c Cloudflare, r reverse: tcp/d,tls/r,udp/d/hop.
          --sessions N writes "sessions: N", 1-16 (only with wattun 2.3.0 or newer and one udp/tcp/tls/ws/wss/h2/h2c/grpc/gre-tcp/ipip-tcp
          carrier: the engine refuses it on icmp/gre/ipip, the F19 shapes, bonds and reverse; otherwise it is ignored with a warning)

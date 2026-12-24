@@ -118,7 +118,7 @@ func niParse(args []string) error {
 			NI.PoolBytes = v
 		case "--test":
 			if !atTestOK(v) {
-				Err("--test: use normal, quick, direct, reverse, cdn, web, nontcp, fast, anti, extended, all or custom (got '" + v + "')")
+				Err("--test: use normal, direct, reverse, fast, anti or extended, or name the rows with --carriers (got '" + v + "')")
 				return fmt.Errorf("bad --test %q", v)
 			}
 			NI.Test = v

@@ -4,34 +4,16 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
-// The test presets that are a selection of the Normal and Extended rows (5.0.0). A preset names rows by avKey
-// (carrier/kind: d direct, c through Cloudflare, r reverse), so it keeps working when labels change.
-type atSelect struct {
-	label, desc, est, key string // key: the letter in the console's box; the ones without are only --test NAME
-	keep                  func(v variant) bool
-}
-
-// the selections the console offers. The others overlap with these and only made the menu long (owner, 2026-12-23).
-var atSelectOrder = []string{"quick", "direct"}
-
-var atSelects = map[string]atSelect{
-	"quick": {"Quick", "the usual winners only", "~1 min", "s", func(v variant) bool {
-		return slices.Contains([]string{"tcp/d", "tls/d", "wss/d", "udp/d", "tcp/r", "tls/r"}, avKey(v))
-	}},
-	"direct": {"Direct only", "this server dials out", "~1-2 min", "o", func(v variant) bool { return v.Kind == "d" && !isExtCarrier(v.Car) }},
-	"cdn":    {"Cloudflare only", "", "", "", func(v variant) bool { return v.Kind == "c" }},
-	"web": {"Looks like HTTPS", "", "", "", func(v variant) bool {
-		return slices.Contains([]string{"tls", "wss", "h2", "grpc"}, v.Car)
-	}},
-	"nontcp": {"Without TCP", "", "", "", func(v variant) bool {
-		return v.Car == "udp" || v.Car == "icmp" || IsRawCarrier(v.Car) || isExtCarrier(v.Car) && v.Car != "ptcp"
-	}},
-	"all": {"Everything", "", "", "", func(variant) bool { return true }},
-	// custom keeps the rows named with --carriers
-	"custom": {"Your selection", "", "", "", func(v variant) bool { return slices.Contains(atOnly, avKey(v)) }},
+// The tests that are a selection of the Normal and Extended rows (5.0.0). They name rows by avKey (carrier/kind: d direct,
+// c through Cloudflare, r reverse), so they keep working when labels change.
+var atSelects = map[string]func(variant) bool{
+	"direct": func(v variant) bool { return v.Kind == "d" && !isExtCarrier(v.Car) },
+	"custom": func(v variant) bool { return slices.Contains(atOnly, avKey(v)) },
+	"all":    func(variant) bool { return true }, // internal: find the rows of a finished test, or list them to choose from
 }
 
 var (
@@ -54,15 +36,14 @@ func vCarrierKeys(s string) ([]string, bool) {
 
 func atTestOK(p string) bool {
 	switch p {
-	case "normal", "anti", "fast", "reverse", "extended":
+	case "normal", "direct", "reverse", "fast", "anti", "extended", "custom":
 		return true
 	}
-	_, ok := atSelects[p]
-	return ok
+	return false
 }
 
 // autoVariantsSelect fills av with the preset's part of the Normal and Extended rows.
-func autoVariantsSelect(tok Token, sel atSelect) {
+func autoVariantsSelect(tok Token, keep func(variant) bool) {
 	saved := atPreset
 	defer func() { atPreset = saved }()
 	var rows []variant
@@ -73,7 +54,7 @@ func autoVariantsSelect(tok Token, sel atSelect) {
 		rows = append(rows, av...)
 		skipped = joinNonEmpty(skipped, ", ", atScreenSkipped)
 	}
-	av = slices.DeleteFunc(rows, func(v variant) bool { return !sel.keep(v) })
+	av = slices.DeleteFunc(rows, func(v variant) bool { return !keep(v) })
 	ar = make([]result, len(av))
 	atScreenSkipped, atMissing = "", ""
 	if saved == "all" {
@@ -102,8 +83,6 @@ func atWants(kind string) (want, only bool) {
 		return false, false
 	case "reverse":
 		return kind == "r", kind == "r"
-	case "cdn":
-		return kind == "c", kind == "c"
 	case "custom":
 		n := 0
 		for _, k := range atOnly {
@@ -163,12 +142,33 @@ func atFindTested(tok Token, want []string) ([]int, bool) {
 	return nil, false
 }
 
-func atSelectRows(row func(k, label, desc, est string) string) (rows []string) {
-	for _, p := range atSelectOrder {
-		s := atSelects[p]
-		rows = append(rows, row(s.key, s.label, s.desc, s.est))
+// atAskCarriers is "Choose carriers" on the console: the rows of the exit server's plan, and the numbers to test.
+func atAskCarriers() bool {
+	saved := atPreset
+	atPreset = "all"
+	autoVariants(avTok)
+	atPreset = saved
+	var keys, rows []string
+	for _, v := range av {
+		if k := avKey(v); carrierKeyRe.MatchString(k) && !slices.Contains(keys, k) {
+			keys = append(keys, k)
+			rows = append(rows, fmt.Sprintf("%3d  %s", len(keys), keyName(k)))
+		}
 	}
-	return rows
+	Box(Stdout, "Choose carriers", rows...)
+	var only []string
+	for _, f := range strings.Fields(strings.NewReplacer(",", " ", "+", " ").Replace(Ask("Numbers to test (e.g. 1,3,4, Enter = back)", ""))) {
+		n, err := strconv.Atoi(f)
+		if err != nil || n < 1 || n > len(keys) {
+			Err("No row " + f + " in the list.")
+			return false
+		}
+		only = append(only, keys[n-1])
+	}
+	if len(only) > 0 {
+		atOnly = only
+	}
+	return len(only) > 0
 }
 
 func atMissingNote() {

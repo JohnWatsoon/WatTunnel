@@ -419,10 +419,9 @@ func (s *Server) apiTune(c *call) {
 }
 
 var (
-	testPresets = map[string]bool{"": true, "normal": true, "fast": true, "anti": true, "reverse": true, "extended": true,
-		"quick": true, "direct": true, "cdn": true, "web": true, "nontcp": true, "all": true}
-	picks   = map[string]bool{"": true, "best": true, "bond": true}
-	labelRe = regexp.MustCompile(`^[A-Za-z0-9 :./_+()·-]{1,64}$`) // "l2tpv3 (shape only)", "wss · chrome+ech"
+	testPresets = map[string]bool{"": true, "normal": true, "fast": true, "anti": true, "reverse": true, "extended": true, "direct": true}
+	picks       = map[string]bool{"": true, "best": true, "bond": true}
+	labelRe     = regexp.MustCompile(`^[A-Za-z0-9 :./_+()·-]{1,64}$`) // "l2tpv3 (shape only)", "wss · chrome+ech"
 	// one row of a carrier test: carrier/kind, d direct, c through Cloudflare, r reverse (5.0.0)
 	carrierKeyRe = regexp.MustCompile(`^[a-z0-9-]{1,16}/(d|c|r|d/hop)$`)
 )
