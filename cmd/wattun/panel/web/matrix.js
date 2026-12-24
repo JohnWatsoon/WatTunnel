@@ -10,7 +10,7 @@ const tick=now=>{raf=0;{ON.forEach(m=>{if(now-m.at<(m.fast?0:30))return;m.at=now
 /* mount(canvas, draw): draw(now) paints one picture and answers false once nothing moves any more */
 export function mount(c,draw){const m={c,draw,vis:true,at:0,fast:false,born:performance.now(),wake(){ON.add(m);if(!raf)raf=requestAnimationFrame(tick)}};c.mx=m;ALL.add(m);eye.observe(c);m.wake();return m}
 /* ---- colours, read once per theme ---- */
-let RGB={};export const rgb=v=>RGB[v]=RGB[v]||(x=>/^#[\da-f]{6}/i.test(x)?[1,3,5].map(i=>parseInt(x.slice(i,i+2),16)).join():x||'160,160,170')(v.startsWith('var(')?cv(v.slice(4,-1)):v);
+let RGB={};export const rgb=v=>RGB[v]=RGB[v]||(x=>/^#[\da-f]{3}$/i.test(x)?[...x.slice(1)].map(c=>parseInt(c+c,16)).join():/^#[\da-f]{6}/i.test(x)?[1,3,5].map(i=>parseInt(x.slice(i,i+2),16)).join():x||'160,160,170')(v.startsWith('var(')?cv(v.slice(4,-1)):v);
 new MutationObserver(()=>{RGB={};ALL.forEach(m=>{if(!m.c.isConnected)return ALL.delete(m);m.stale=true;m.wake()})}).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
 export const fit=(c,w,H)=>{const r=Math.min(2,devicePixelRatio||1);c.width=Math.round(w*r);c.height=Math.round(H*r);c.style.width=w+'px';c.style.height=H+'px';const x=c.getContext('2d');x.setTransform(r,0,0,r,0,0);return x};
 /* dots of one colour and strength are filled in one go, so a field of thousands stays cheap */

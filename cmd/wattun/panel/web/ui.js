@@ -34,9 +34,12 @@ export const hm=t=>new Date(t*1000).toLocaleTimeString('en-GB',{hour:'2-digit',m
 export const hms=t=>new Date(t*1000).toLocaleTimeString('en-GB');
 export const dayName=(d,o)=>(d instanceof Date?d:new Date(d*1000)).toLocaleDateString(calName(),o||{month:'short',day:'numeric'});
 export const isoDay=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
-export function dayWord(t){const d=new Date(t*1000),n=new Date();if(isoDay(d)===isoDay(n))return 'Today';n.setDate(n.getDate()-1);return isoDay(d)===isoDay(n)?'Yesterday':dayName(d,{month:'long',day:'numeric'})}
+/* the server's time. Its stamps are compared with this and never with the browser's own clock, which can be an hour off */
+let skew=0;export const nowS=()=>Date.now()/1000+skew,nowD=()=>new Date(nowS()*1000);
+export function syncClock(date,sent){const got=Date.now(),t=Date.parse(date||'');if(!t||got-sent>3000&&skew)return;const s=t/1000+.5-(sent+got)/2000;if(Math.abs(s-skew)>2)skew=Math.abs(s)>2?s:0}
+export function dayWord(t){const d=new Date(t*1000),n=nowD();if(isoDay(d)===isoDay(n))return 'Today';n.setDate(n.getDate()-1);return isoDay(d)===isoDay(n)?'Yesterday':dayName(d,{month:'long',day:'numeric'})}
 export const when=t=>dayWord(t)+' '+hm(t);
-export const ago=t=>{const s=Date.now()/1000-t;return s<60?'just now':s<3600?Math.round(s/60)+' min ago':s<86400?Math.round(s/3600)+' h ago':dur(s)+' ago'};
+export const ago=t=>{const s=nowS()-t;return s<60?'just now':s<3600?Math.round(s/60)+' min ago':s<86400?Math.round(s/3600)+' h ago':dur(s)+' ago'};
 export const spl=(v,u,cls)=>{const s=String(v),i=s.indexOf('.');return h('span.n'+(cls?'.'+cls:''),null,i<0?s:s.slice(0,i),i<0?null:h('span.fr',null,s.slice(i)),u?h('span.u',null,u):null)};
 /* ---- a page's life ----
    A page is made of parts. Each part remembers what it was made of and holds its own subscriptions, so that new data

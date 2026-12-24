@@ -1,5 +1,5 @@
 // Traffic: how much, when, through which tunnel and port, and how fast it was measured.
-import {h,ico,btn,ib,seg,card,small,head,bar,part,spl,bytes,bytesParts,sum,tip,tb,dur,when,dayName,isoDay,store,menu,pickOne} from './ui.js';
+import {h,ico,btn,ib,seg,card,small,head,bar,part,spl,bytes,bytesParts,sum,tip,tb,dur,when,dayName,isoDay,store,menu,pickOne,nowS,nowD} from './ui.js';
 import {S,api,tunnels,tun,colOf,isGone,testsOf,portsOf,isUp,saveBlob,toastErr} from './store.js';
 import {clock,month,runs,ribbons} from './charts.js';
 import {bars} from './plot.js';
@@ -8,16 +8,16 @@ import {redraw} from './app.js';
 let days=30,who='',CH,TOT,LEG;
 const keep=n=>store.get('wat.trGone')==='1'||!isGone(n),nm=n=>n+(isGone(n)?' (deleted)':'');
 export function trafficPage(jump){
-  const TR=S.tr||{days:[],hours:[],totals:{}},now=new Date(),h0=new Date();h0.setHours(0,0,0,0);const t0=h0/1000,byH={};TR.hours.forEach(x=>byH[x.t]=x);
+  const TR=S.tr||{days:[],hours:[],totals:{}},now=nowD(),h0=nowD();h0.setHours(0,0,0,0);const t0=h0/1000,byH={};TR.hours.forEach(x=>byH[x.t]=x);
   const names=[...new Set([...tunnels().map(t=>t.name),...TR.days.flatMap(d=>Object.keys(d.tunnels)),...Object.keys(TR.totals)])],gone=names.filter(isGone),use=names.filter(keep);let cols=[],D=[],val=()=>[0,0],lab;
   if(days===1){/* the hour split per tunnel starts with this version of the server; before it, one bar for all */
     const R=S.tp[24],per={};if(R)Object.entries(R.tunnels||{}).filter(([n])=>keep(n)).forEach(([n,p])=>p.forEach((x,i)=>{const hr=Math.floor((x[0]-t0)/3600);if(hr<0||hr>23)return;const dt=R.step||(p[i+1]?p[i+1][0]-x[0]:300);const a=(per[n]=per[n]||{})[hr]=(per[n][hr]||[0,0]);a[0]+=x[1]*dt;a[1]+=x[2]*dt}));
     const pn=Object.keys(per);cols=pn.length?pn:['All tunnels'];val=(i,n)=>{const x=byH[t0+i*3600]||{d:0,u:0};if(!pn.length)return[x.d,x.u];const w=sum(pn,m=>sum((per[m]||{})[i]||[0,0])),p=(per[n]||{})[i]||[0,0];return w?[p[0]/w*(x.d+x.u),p[1]/w*(x.d+x.u)]:n===pn[0]?[x.d,x.u]:[0,0]};D=Array.from({length:24},(_,i)=>cols.map(n=>sum(val(i,n))));lab=i=>String(i).padStart(2,'0')+':00'}
-  else{const L=Array.from({length:days},(_,i)=>{const d=new Date();d.setDate(d.getDate()-(days-1-i));return d}),m={};TR.days.forEach(d=>m[d.day]=d.tunnels);cols=use.filter(n=>L.some(d=>(m[isoDay(d)]||{})[n]));if(!cols.length)cols=use.slice(0,1);val=(i,n)=>(m[isoDay(L[i])]||{})[n]||[0,0];D=L.map((_,i)=>cols.map(n=>sum(val(i,n))));lab=i=>i===days-1?'today':dayName(L[i])}
+  else{const L=Array.from({length:days},(_,i)=>{const d=nowD();d.setDate(d.getDate()-(days-1-i));return d}),m={};TR.days.forEach(d=>m[d.day]=d.tunnels);cols=use.filter(n=>L.some(d=>(m[isoDay(d)]||{})[n]));if(!cols.length)cols=use.slice(0,1);val=(i,n)=>(m[isoDay(L[i])]||{})[n]||[0,0];D=L.map((_,i)=>cols.map(n=>sum(val(i,n))));lab=i=>i===days-1?'today':dayName(L[i])}
   const color=n=>n==='All tunnels'?'var(--fg)':colOf(n),tot=cols.map((_,k)=>sum(D,d=>d[k])),all=sum(tot),down=sum(D.map((_,i)=>sum(cols,n=>val(i,n)[0]))),order=cols.map((n,k)=>({n,k,v:tot[k]})).sort((a,b)=>b.v-a.v);
   const P=tunnels().flatMap(t=>portsOf(t).filter(p=>p.u).map(p=>({p,t,b:p.u.down+p.u.up}))).filter(x=>x.b>0).sort((a,b)=>b.b-a.b);
   const hours=Array.from({length:24},(_,i)=>{const t=t0+i*3600,old=i>now.getHours(),x=byH[old?t-86400:t]||{d:0,u:0};return{b:x.d+x.u,d:x.d,u:x.u,old,y:(byH[t-86400]||{d:0,u:0})}});
-  const out=(S.uptime||[]).filter(o=>keep(o.tunnel)),W=(S.ov.watchdog||[]).map(w=>({...w,off:!(tun(w.name)||{}).active})),first=TR.days.length?new Date(TR.days[0].day+'T00:00:00')/1000:Math.min(...W.map(w=>w.seen||Infinity),Date.now()/1000),span=Math.max(1,Math.min(30*86400,Date.now()/1000-first)),lost=sum(out,o=>(o.end||Date.now()/1000)-o.start),up=Math.max(0,100-lost/(span*Math.max(1,W.length))*100);
+  const out=(S.uptime||[]).filter(o=>keep(o.tunnel)),W=(S.ov.watchdog||[]).map(w=>({...w,off:!(tun(w.name)||{}).active})),first=TR.days.length?new Date(TR.days[0].day+'T00:00:00')/1000:Math.min(...W.map(w=>w.seen||Infinity),nowS()),span=Math.max(1,Math.min(30*86400,nowS()-first)),lost=sum(out,o=>(o.end||nowS())-o.start),up=Math.max(0,100-lost/(span*Math.max(1,W.length))*100);
   const ir=tunnels().filter(t=>t.role==='Iran'),tn=[...new Set(testsOf().map(r=>r.name))].filter(keep);if(who&&!tn.includes(who))who='';const TS=(S.tests||[]).filter(r=>(!who||r.name===who)&&keep(r.name)).slice(0,36).reverse(),good=TS.filter(r=>r.down>0),lastR=good[good.length-1];
   const legend=order.filter(x=>x.v>0),n1=(id,key,f)=>part('x-'+id,key,f),slow=Math.floor(Date.now()/300000),sm=v=>({c:color(v.n),n:nm(v.n)});
   const upc=n1('up',[W.map(w=>[w.name,w.outages,w.ongoing_since,w.off]),slow],()=>h('section.card.c12',{id:'uptime'},h('div.ch',null,h('h2',null,'Uptime',small('last 24 hours')),h('span.key',null,h('i',{css:{background:'var(--green)'}}),'up',h('i',{css:{background:'var(--red)'}}),'no link')),W.length?ribbons(W,{big:true,col:colOf}):h('p.mut.pe',null,'Watching starts with the first tunnel.')));

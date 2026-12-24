@@ -134,7 +134,7 @@ func (s *Server) apiAudit(c *call) {
 	rows := []auditRow{}
 	readJSONL(filepath.Join(s.dataDir, "audit.jsonl"), func(b []byte) {
 		var r auditRow
-		if json.Unmarshal(b, &r) == nil {
+		if json.Unmarshal(b, &r) == nil && r.Action != "" { // versions before 5.0.0 wrote a failed read as a row without an action
 			rows = append(rows, r)
 		}
 	})

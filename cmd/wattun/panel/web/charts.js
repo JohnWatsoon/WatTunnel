@@ -1,5 +1,5 @@
 // The panel's other pictures of data: the uptime ribbon, the speed dial, the run history, the clock and the month.
-import {RM,h,sv,$$,tip,tipAt,tipOff,tb,hm,hms,dur,when,dayName,spl,sum} from './ui.js';
+import {RM,h,sv,$$,tip,tipAt,tipOff,tb,hm,hms,dur,when,dayName,spl,sum,nowD} from './ui.js';
 /* ---- the uptime ribbon: one continuous band per tunnel, cut exactly where the link was lost ----
    w is the panel's watchdog row: from, seen, spans [[start,end]], hours, ongoing_since. One time line runs through every
    ribbon of a card, so an outage that hit all tunnels at once reads as one event. */
@@ -49,7 +49,7 @@ export function clock(v,o){const m=Math.max(...v.map(x=>x.b),1),g=sv('svg',{view
   for(let i=0;i<24;i+=6){const a=i/24*2*Math.PI-Math.PI/2;g.append(sv('text',{x:120+44*Math.cos(a),y:124+43*Math.sin(a),'text-anchor':'middle',class:'ck3'},document.createTextNode(i)))}
   v.forEach((x,i)=>{const a=i/24*2*Math.PI-Math.PI/2,r1=54+x.b/m*56,c=Math.cos(a),q=Math.sin(a),l=sv('line',{x1:120+54*c,y1:120+54*q,x2:120+r1*c,y2:120+r1*q,class:i===o.now?'cn':x.old?'co':'cd','stroke-width':8,'stroke-linecap':'round'});l.style.setProperty('--w',i);tip(l,()=>o.tip(x,i));l.addEventListener('pointerenter',()=>mid(o.val(x),String(i).padStart(2,'0')+':00'));l.addEventListener('pointerleave',rest);g.append(l)});g.append(c1,c2);rest();return h('div.clk',null,g)}
 /* ---- a month of days, one square each: outages is the uptime answer, first the first day the panel has data for ---- */
-export function month(outages,first,n=30){const box=h('div.m30');const d0=new Date();d0.setHours(0,0,0,0);
+export function month(outages,first,n=30){const box=h('div.m30');const d0=nowD();d0.setHours(0,0,0,0);
   for(let i=n-1;i>=0;i--){const a=new Date(d0);a.setDate(a.getDate()-i);const s=a/1000,e=s+86400,o=outages.filter(x=>x.end>s&&x.start<e),lost=sum(o,x=>Math.min(e,x.end)-Math.max(s,x.start)),none=e<=first;
     const by={};o.forEach(x=>{by[x.tunnel]=(by[x.tunnel]||0)+Math.min(e,x.end)-Math.max(s,x.start)});
     box.append(tip(h('i'+(none?'.o':!o.length?'':lost>1800?'.x':'.s'),{css:{'--w':n-1-i}}),()=>tb(dayName(a,{weekday:'short',month:'short',day:'numeric'}),none?'no data':o.length?o.length+(o.length>1?' outages':' outage'):'no outage',Object.entries(by).slice(0,5).map(([k,v])=>({l:k,v:'down '+dur(v)})),i===0?'today so far':'')))}

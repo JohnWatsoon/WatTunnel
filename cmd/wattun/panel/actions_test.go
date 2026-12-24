@@ -266,9 +266,9 @@ func TestRestoreArchiveChecks(t *testing.T) {
 func TestTrafficRollup(t *testing.T) {
 	tr := newTraffic(t.TempDir())
 	h := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
-	tr.add("a", 100, 10, h.Add(time.Minute))
-	tr.add("a", 50, 5, h.Add(2*time.Minute))
-	tr.add("a", 7, 1, h.Add(time.Hour+time.Second)) // closes 10:00
+	tr.add("a", 100, 10, 1, h.Add(time.Minute))
+	tr.add("a", 50, 5, 1, h.Add(2*time.Minute))
+	tr.add("a", 7, 1, 1, h.Add(time.Hour+time.Second)) // closes 10:00
 	rows := tr.rows(0)
 	var d float64
 	for _, r := range rows {

@@ -194,9 +194,9 @@ func TestThroughputHistory(t *testing.T) {
 	s, _ := newTestServer(t, "")
 	ck := signIn(t, s, "")
 	now := time.Now()
-	s.tr.mark(now.Add(-10 * time.Minute))
-	s.tr.add("a", 6000, 600, now.Add(-5*time.Minute))
-	s.tr.add("b", 6000, 0, now.Add(-5*time.Minute))
+	s.tr.mark(now.Add(-10*time.Minute), 0, 0)
+	s.tr.add("a", 6000, 600, 60, now.Add(-5*time.Minute))
+	s.tr.add("b", 6000, 0, 60, now.Add(-5*time.Minute))
 	w := do(s, "GET", api+"throughput?h=1", "", xr, ck)
 	var j struct {
 		Points    [][3]float64 `json:"points"`
@@ -212,6 +212,110 @@ func TestThroughputHistory(t *testing.T) {
 	}
 	if j.Points[0][1] != 0 || j.Points[1][1] != 200 || j.PeakDown != 200 { // 12000 bytes over one minute
 		t.Fatalf("rates %v peak %v", j.Points, j.PeakDown)
+	}
+}
+
+// meterBE counts the bytes a test puts in; a tunnel in "dead" does not answer.
+type meterBE struct {
+	fakeBE
+	in   map[string]float64
+	dead map[string]bool
+}
+
+func (b meterBE) Tunnels() []Tunnel {
+	return []Tunnel{{Name: "a", Role: "Iran", Active: true}, {Name: "b", Role: "Iran", Active: true}}
+}
+func (b meterBE) Stats(n string) (Counters, bool) {
+	return Counters{Alive: true, BytesIn: b.in[n]}, !b.dead[n]
+}
+
+// TestThroughputPeak: a day is drawn as averages of many minutes, so the fastest moment is kept next to them. The owner
+// saw 7.5 MB/s in the 5 minute view and "Peak 2.3" for the whole day (2026-12-24).
+func TestThroughputPeak(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	ck := signIn(t, s, "")
+	be := meterBE{in: map[string]float64{}, dead: map[string]bool{}}
+	s.be = be
+	at := time.Now().Truncate(quarter).Add(-30 * time.Minute)
+	tick := func(secs, a, b float64) {
+		at = at.Add(time.Duration(secs * float64(time.Second)))
+		be.in["a"] += a
+		be.in["b"] += b
+		s.sample(at)
+	}
+	tick(1, 0, 0)
+	tick(1, 1000, 1000)
+	tick(1, 9000, 500) // the fastest second: 9000 on a, 9500 on both
+	tick(1, 1000, 3000)
+	be.dead["a"] = true // no answer for 9 s, then 20000 bytes at once: 2000 a second, not 20000
+	for range 9 {
+		tick(1, 2000, 0)
+	}
+	be.dead["a"] = false
+	tick(1, 2000, 0)
+
+	near := func(got, want float64) bool { return got > want*.99 && got < want*1.01 }
+	check := func(when string) {
+		for _, h := range []string{"1", "24"} {
+			w := do(s, "GET", api+"throughput?h="+h, "", xr, ck)
+			var j struct {
+				Points  [][]float64
+				Tunnels map[string][][]float64
+				Peak    float64 `json:"peak_down"`
+			}
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &j) != nil {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			top := func(rows [][]float64) (m float64) {
+				for _, r := range rows {
+					if len(r) != 5 {
+						t.Fatalf("%s, %s h: a point is [time, down, up, fastest down, fastest up]: %v", when, h, r)
+					}
+					m = max(m, r[3])
+				}
+				return m
+			}
+			if a, b, all := top(j.Tunnels["a"]), top(j.Tunnels["b"]), top(j.Points); !near(a, 9000) || !near(b, 3000) || !near(all, 9500) || !near(j.Peak, 9500) {
+				t.Errorf("%s, %s h: fastest a %v, b %v, both %v, peak_down %v; want 9000, 3000, 9500, 9500", when, h, a, b, all, j.Peak)
+			}
+		}
+	}
+	check("live")
+	s.tr.saved = time.Time{}
+	s.tr.mark(at, 0, 0)
+	s.tr = newTraffic(s.dataDir)
+	check("after a restart")
+}
+
+// A history file of an older version has no fastest moments: its averages stand in for them.
+func TestThroughputOldFile(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	m := now.Add(-5 * time.Minute).Truncate(time.Minute).Unix()
+	old := fmt.Sprintf(`{"Hour":%d,"Cur":{},"Min":{"%d":[6000,600]},"Fine":{"a":{"%d":[6000,600]}},"Coarse":{"a":{}}}`, now.Truncate(time.Hour).Unix(), m, m)
+	if err := os.WriteFile(filepath.Join(dir, "traffic.jsonl.cur"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := newTraffic(dir).perTunnel(now.Add(-time.Hour), now)["a"]
+	if len(r) != 1 || r[0][1] != 100 || r[0][2] != 10 || r[0][3] != 100 || r[0][4] != 10 {
+		t.Fatalf("%v", r)
+	}
+}
+
+// An older version wrote a row without an action when a read from an exit server failed; one such row kept the Activity
+// page on its grey placeholder for good (2026-12-24).
+func TestAuditLeavesOutReads(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	ck := signIn(t, s, "")
+	rows := `{"t":1,"user":"owner","ip":"::1","action":"start","target":"a","result":"ok"}
+{"t":2,"user":"owner","ip":"::1","action":"","target":"203.0.113.9","result":"no answer"}
+`
+	if err := os.WriteFile(filepath.Join(s.dataDir, "audit.jsonl"), []byte(rows), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := do(s, "GET", api+"audit", "", xr, ck)
+	if w.Code != 200 || strings.Contains(w.Body.String(), `"action":""`) || !strings.Contains(w.Body.String(), `"action":"start"`) {
+		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }
 
@@ -372,10 +476,10 @@ func TestTrafficPerTunnel(t *testing.T) {
 	dir := t.TempDir()
 	tr := newTraffic(dir)
 	now := time.Now().Truncate(quarter).Add(5 * time.Minute)
-	tr.add("a", 6e6, 6e5, now.Add(-20*time.Hour))
-	tr.add("a", 6e7, 6e6, now.Add(-10*time.Minute))
+	tr.add("a", 6e6, 6e5, 60, now.Add(-20*time.Hour))
+	tr.add("a", 6e7, 6e6, 60, now.Add(-10*time.Minute))
 	tr.saved = time.Time{}
-	tr.add("b", 60, 60, now.Add(-10*time.Minute))
+	tr.add("b", 60, 60, 60, now.Add(-10*time.Minute))
 	tr = newTraffic(dir)
 	h := tr.perTunnel(now.Add(-time.Hour), now)
 	if len(h["a"]) != 1 || h["a"][0][1] != 1e6 || h["b"][0][2] != 1 {

@@ -1,5 +1,5 @@
 // Tunnels: cards that do everything, the page of one tunnel, and every action on a tunnel or its ports.
-import {h,$$,ico,btn,ib,tip,tb,card,small,row,seg,pickOne,toggle,menu,dlg,fx,info,ask,head,live,onLeave,part,odo,pillOf,rate,mb,bytes,dur,when,ago,toast,modal} from './ui.js';
+import {h,$$,ico,btn,ib,tip,tb,card,small,row,seg,pickOne,toggle,menu,dlg,fx,info,ask,head,live,onLeave,part,odo,pillOf,rate,mb,bytes,dur,when,ago,toast,modal,nowS} from './ui.js';
 import {S,act,get,enc,tunnels,tun,placeOf,cityOf,hereName,statusOf,isUp,blockedOf,colOf,portsOf,usedPorts,loadPorts,todayOf,loadOverview,stale,toastErr,askMe} from './store.js';
 import {liveCard,mini,ribbonOf,unit,bootView,wdOf} from './live.js';
 import {runSpeed,runTune,askTest,tool,jobsCard,tokenBox,useCarrier,lastResults} from './jobs.js';
@@ -91,7 +91,7 @@ function tunnelPage(t,tab){const n=t.name,bl=blockedOf(n),K=tkey(t),slow=Math.fl
   return[p('head',[K,S.busy[n]],()=>thead(t,'live')),bl&&h('div.note.warn.c12.mb',null,ico('warn'),h('div',null,h('b',null,'The exit server refuses port '+bl),h('p',null,'Users connect there and are cut at once. Allowing it needs no restart.')),btn('Allow it','pri',()=>allowPorts(t))),
    h('div.grid.tpg',null,p('three',[isUp(t),t.carrier,placeOf(t)],()=>h('div.c12.t4',null,iran(t)&&three(t),tool({icon:'pulse',t:n,kind:'diagnose',label:'Why slow?',sub:'checks both ends',desc:'Checks the link, loss, limits and the load of both servers.',run:()=>diagnose(t)}),!iran(t)&&[tool({icon:'gauge',label:'Limit a port',sub:'speed or quota',desc:'A cap or a quota for one port.',run:()=>limitPort(t)}),tool({icon:'key',label:'Show token',sub:'for the entry server',desc:'Paste it on the entry server to connect.',run:()=>showToken(t)})])),
     h('div.c8.stack',null,p('live',1,()=>h('section.card',null,liveCard([n],''))),p('ports',[t.ports,bl],()=>h('section.card',{id:'ports'},portsTable(t))),p('log',1,()=>logCard(n))),
-    h('div.c4.stack',null,p('link',[t.carrier,t.reverse,t.peer,isUp(t),t.paired,placeOf(t)],()=>linkCard(t)),p('up',[wkey(n),slow,t.active],()=>{const w=wdOf(n);return card('',['Uptime',small('last 24 h')],h('span.mut.n',null,w?w.ongoing_since?'down for '+dur(Date.now()/1000-w.ongoing_since):w.outages?w.outages+(w.outages>1?' outages':' outage'):'no outages':''),ribbonOf(n,{big:true}))}),p('jobs',1,()=>jobsCard('',n))),
+    h('div.c4.stack',null,p('link',[t.carrier,t.reverse,t.peer,isUp(t),t.paired,placeOf(t)],()=>linkCard(t)),p('up',[wkey(n),slow,t.active],()=>{const w=wdOf(n);return card('',['Uptime',small('last 24 h')],h('span.mut.n',null,w?w.ongoing_since?'down for '+dur(nowS()-w.ongoing_since):w.outages?w.outages+(w.outages>1?' outages':' outage'):'no outages':''),ribbonOf(n,{big:true}))}),p('jobs',1,()=>jobsCard('',n))),
     p('tools',[K],()=>card('c12','More tools',null,tiles(t)))),p('boot',1,()=>bootView(n))]}
 /* ---- ports ---- */
 function portsTable(t){const n=t.name,ir=iran(t),box=h('div'),tot=h('span.mut.n'),inp=h('input.in',{placeholder:ir?'443, 8443:443, 51820/udp':'443','aria-label':'New port',onkeydown:e=>{if(e.key==='Enter'){e.preventDefault();add()}}}),err=h('p.err',{role:'alert'});let all=false,key='';

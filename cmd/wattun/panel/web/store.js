@@ -1,5 +1,5 @@
 // Everything the pages read: the API, the live stream, the job list, and what a tunnel's state means.
-import {$,sum,toast,ask,tickLive,store} from './ui.js';
+import {$,sum,toast,ask,tickLive,store,syncClock} from './ui.js';
 export const S={me:null,ov:null,ovSeq:0,live:{},hist:{},t:0,on:false,es:null,busy:{},jobs:[],job:{},jobsAt:0,lastTest:null,hosts:{}};
 export const enc=encodeURIComponent;
 /* what other modules hand in, so that this one needs none of them */
@@ -7,7 +7,9 @@ export const hooks={signedOut(){},overview(){},live(){},jobs(){},openJob(){},hos
 export async function api(path,o={}){
   const q={method:o.method||'GET',headers:{'X-Requested-With':'panel'},credentials:'same-origin',cache:'no-store'};
   if(o.body!==undefined){q.headers['Content-Type']='application/json';q.body=JSON.stringify(o.body)}
-  const r=await fetch('api/'+path,q);let j={};try{j=await r.json()}catch(e){}
+  /* an answer that never comes must not hold up the pages; an exit server may take minutes */
+  if(q.method==='GET'&&!path.startsWith('kharej/'))q.signal=AbortSignal.timeout(30000);
+  const sent=Date.now(),r=await fetch('api/'+path,q);syncClock(r.headers.get('Date'),sent);let j={};try{j=await r.json()}catch(e){}
   if(r.status===401&&!o.auth){hooks.signedOut();throw new Error('signed out')}
   return {ok:r.ok,status:r.status,j}}
 /* get returns the answer's body, or null when the server refused or did not answer */
@@ -78,13 +80,15 @@ const subs=new Set();export const onJobs=f=>{subs.add(f);return()=>subs.delete(f
 const emit=()=>{subs.forEach(f=>f());hooks.jobs()};
 let jt=0,polling=false;
 export const running=()=>S.jobs.filter(j=>j.state==='running');
+/* the list can say that a job is over before its last log was read: it is read once more, or its view would run for ever */
+const unread=()=>S.jobs.filter(j=>j.state==='running'||(S.job[j.id]||{}).state==='running');
 export function jobStarted(id){if(!S.jobs.some(j=>j.id===id))S.fresh=id;pollJobs()}
 export async function pollJobs(){clearTimeout(jt);if(polling){jt=setTimeout(pollJobs,150);return}polling=true;
-  try{const now=Date.now(),run=running();
+  try{const now=Date.now(),run=unread();
     if(!S.jobsAt||now-S.jobsAt>(run.length?3000:15000)||S.fresh){S.fresh=null;const j=await get('jobs');if(j){S.jobs=j.jobs||[];S.jobsAt=now}}
-    await Promise.all(running().map(async j=>{const v=await get('jobs/'+j.id);if(!v){j.miss=(j.miss||0)+1;return}j.miss=0;const was=S.job[j.id];S.job[j.id]=v;Object.assign(j,{state:v.state,ended:v.ended,rc:v.rc});if(v.state!=='running'){S.jobsAt=0;ended(v,was)}}));
+    await Promise.all(unread().map(async j=>{const v=await get('jobs/'+j.id);if(!v){j.miss=(j.miss||0)+1;return}j.miss=0;const was=S.job[j.id];S.job[j.id]=v;Object.assign(j,{state:v.state,ended:v.ended,rc:v.rc});if(v.state!=='running'){S.jobsAt=0;ended(v,was)}}));
     emit()}catch(e){}finally{polling=false}
-  if(!S.me)return;const r=running();clearTimeout(jt);jt=setTimeout(pollJobs,!S.jobsAt?200:r.some(j=>j.kind==='speedtest')?300:r.length?900:4000)}
+  if(!S.me)return;const r=unread();clearTimeout(jt);jt=setTimeout(pollJobs,!S.jobsAt?200:r.some(j=>j.kind==='speedtest')?300:r.length?900:4000)}
 /* the Jobs page opens with its list and its first result in place */
 export async function firstJob(){if(!S.jobs.length){const j=await get('jobs');if(j){S.jobs=j.jobs||[];S.jobsAt=Date.now()}}const j=S.jobs[0];if(j&&!S.job[j.id]){const v=await get('jobs/'+j.id);if(v)S.job[j.id]=v}return false}
 export const jobsKnown=()=>S.jobsAt>0||S.jobs.length>0;

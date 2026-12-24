@@ -28,6 +28,24 @@ type trafficRow struct {
 	U float64 `json:"u"`
 }
 
+// span is what one stretch of time moved: bytes down and up, then the rates of its fastest sample, down and up. A
+// stretch is drawn as its average, and the average of 15 minutes hides a burst of a few seconds. A file of a version
+// before 5.0.0 has only the bytes; JSON leaves the rest 0.
+type span [4]float64
+
+// minSample is the shortest sample that may count as the fastest one: over less time one burst reads as a high rate.
+const minSample = 0.5
+
+func (v *span) fastest(down, up float64) {
+	v[2], v[3] = math.Max(v[2], math.Round(down)), math.Max(v[3], math.Round(up))
+}
+
+// rates is the average over SECS and the fastest sample, down and up: [down, up, fastest down, fastest up].
+func (v span) rates(secs float64) [4]float64 {
+	d, u := v[0]/secs, v[1]/secs
+	return [4]float64{d, u, math.Max(d, v[2]), math.Max(u, v[3])}
+}
+
 type traffic struct {
 	mu    sync.Mutex
 	file  string
@@ -37,10 +55,10 @@ type traffic struct {
 	// min is every tunnel's bytes summed per minute (unix minute start) over the last minWindow, for the
 	// dashboard's throughput chart: a minute the sampler ran in has an entry even when nothing moved, so a gap
 	// means the panel was off. Saved with the open hour.
-	min map[int64][2]float64
+	min map[int64]span
 	// per tunnel, for the chart of one tunnel: minutes of the last hour and quarter hours of the last day, so the
 	// file written every minute stays small.
-	fine, coarse map[string]map[int64][2]float64
+	fine, coarse map[string]map[int64]span
 }
 
 const (
@@ -49,15 +67,21 @@ const (
 	quarter    = 15 * time.Minute
 )
 
-// bump adds one sample to the tunnel's bucket AT and drops the buckets older than KEEP when a new one opens.
-func bump(m map[string]map[int64][2]float64, name string, at int64, down, up float64, oldest int64) {
+// bump adds one sample of SECS seconds to the tunnel's bucket AT and drops the buckets older than OLDEST when a new one
+// opens.
+func bump(m map[string]map[int64]span, name string, at int64, down, up, secs float64, oldest int64) {
 	b := m[name]
 	if b == nil {
-		b = map[int64][2]float64{}
+		b = map[int64]span{}
 		m[name] = b
 	}
 	v, had := b[at]
-	b[at] = [2]float64{v[0] + down, v[1] + up}
+	v[0] += down
+	v[1] += up
+	if secs >= minSample {
+		v.fastest(down/secs, up/secs)
+	}
+	b[at] = v
 	if !had {
 		for k := range b {
 			if k < oldest {
@@ -68,8 +92,8 @@ func bump(m map[string]map[int64][2]float64, name string, at int64, down, up flo
 }
 
 func newTraffic(dir string) *traffic {
-	t := &traffic{cur: map[string][2]float64{}, min: map[int64][2]float64{},
-		fine: map[string]map[int64][2]float64{}, coarse: map[string]map[int64][2]float64{}}
+	t := &traffic{cur: map[string][2]float64{}, min: map[int64]span{},
+		fine: map[string]map[int64]span{}, coarse: map[string]map[int64]span{}}
 	if dir == "" {
 		return t
 	}
@@ -78,8 +102,8 @@ func newTraffic(dir string) *traffic {
 		var c struct {
 			Hour         int64
 			Cur          map[string][2]float64
-			Min          map[int64][2]float64
-			Fine, Coarse map[string]map[int64][2]float64
+			Min          map[int64]span
+			Fine, Coarse map[string]map[int64]span
 		}
 		if json.Unmarshal(b, &c) == nil && c.Cur != nil {
 			t.hour, t.cur = c.Hour, c.Cur
@@ -126,7 +150,8 @@ func (t *traffic) prune(before int64) {
 	}
 }
 
-func (t *traffic) add(name string, down, up float64, now time.Time) {
+// add counts what one tunnel moved in the last SECS seconds.
+func (t *traffic) add(name string, down, up, secs float64, now time.Time) {
 	h := now.Truncate(time.Hour).Unix()
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -143,18 +168,21 @@ func (t *traffic) add(name string, down, up float64, now time.Time) {
 	w[0] += down
 	w[1] += up
 	t.min[m] = w
-	bump(t.fine, name, m, down, up, now.Add(-fineWindow).Unix())
-	bump(t.coarse, name, now.Truncate(quarter).Unix(), down, up, now.Add(-minWindow).Unix())
+	bump(t.fine, name, m, down, up, secs, now.Add(-fineWindow).Unix())
+	bump(t.coarse, name, now.Truncate(quarter).Unix(), down, up, secs, now.Add(-minWindow).Unix())
 	t.saveLocked(now)
 }
 
-// mark records that the sampler ran this minute, so an idle minute reads 0 and not "panel off".
-func (t *traffic) mark(now time.Time) {
+// mark records that the sampler ran this minute, so an idle minute reads 0 and not "panel off", and the rate of all
+// tunnels together.
+func (t *traffic) mark(now time.Time, down, up float64) {
 	m := now.Truncate(time.Minute).Unix()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if _, ok := t.min[m]; !ok {
-		t.min[m] = [2]float64{}
+	v, had := t.min[m]
+	v.fastest(down, up)
+	t.min[m] = v
+	if !had {
 		for k := range t.min {
 			if k < now.Add(-minWindow).Unix() {
 				delete(t.min, k)
@@ -209,38 +237,38 @@ func (t *traffic) rows(from int64) []trafficRow {
 	return out
 }
 
-// minutes is the per-minute byte totals since FROM, oldest first.
-func (t *traffic) minutes(from int64) [][3]float64 {
+// minutes is a copy of the minutes since FROM.
+func (t *traffic) minutes(from int64) map[int64]span {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	out := make([][3]float64, 0, len(t.min))
+	out := make(map[int64]span, len(t.min))
 	for k, v := range t.min {
 		if k >= from {
-			out = append(out, [3]float64{float64(k), v[0], v[1]})
+			out[k] = v
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i][0] < out[j][0] })
 	return out
 }
 
-// perTunnel is every tunnel's speed since FROM as [unix, down, up] in bytes per second, oldest first: per minute for
-// one hour, per quarter hour for longer.
-func (t *traffic) perTunnel(from time.Time, now time.Time) map[string][][3]float64 {
+// perTunnel is every tunnel's speed since FROM as [unix, down, up, fastest down, fastest up] in bytes per second, oldest
+// first: per minute for one hour, per quarter hour for longer.
+func (t *traffic) perTunnel(from time.Time, now time.Time) map[string][][5]float64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	src, step := t.fine, time.Minute
 	if now.Sub(from) > fineWindow {
 		src, step = t.coarse, quarter
 	}
-	out := map[string][][3]float64{}
+	out := map[string][][5]float64{}
 	for n, b := range src {
-		var rows [][3]float64
+		var rows [][5]float64
 		for k, v := range b {
 			if k < from.Truncate(step).Unix() {
 				continue
 			}
 			secs := min(step.Seconds(), max(1, float64(now.Unix()-k)))
-			rows = append(rows, [3]float64{float64(k), v[0] / secs, v[1] / secs})
+			r := v.rates(secs)
+			rows = append(rows, [5]float64{float64(k), r[0], r[1], r[2], r[3]})
 		}
 		if rows != nil {
 			sort.Slice(rows, func(i, j int) bool { return rows[i][0] < rows[j][0] })
@@ -263,36 +291,38 @@ func (s *Server) apiThroughput(c *call) {
 	step := int64(h) * 60
 	from := now.Add(-time.Duration(h) * time.Hour).Truncate(time.Minute).Unix()
 	type bucket struct {
-		down, up float64
-		n        int
+		span
+		n int
 	}
 	bs := map[int64]*bucket{}
-	var md, mu, peak float64 // peak: the fastest single minute's download, so it matches the 1 h chart
+	var md, mu, peak float64 // peak: the fastest sample's download, or the fastest minute's where no sample is known
 	cur := now.Truncate(time.Minute).Unix()
-	for _, r := range s.tr.minutes(from) {
+	for m, v := range s.tr.minutes(from) {
 		secs := 60.0
-		if int64(r[0]) >= cur {
+		if m >= cur {
 			secs = math.Max(1, float64(now.Unix()-cur))
 		}
-		peak = math.Max(peak, r[1]/secs)
-		k := from + (int64(r[0])-from)/step*step
+		r := v.rates(secs)
+		peak = math.Max(peak, r[2])
+		k := from + (m-from)/step*step
 		b := bs[k]
 		if b == nil {
 			b = &bucket{}
 			bs[k] = b
 		}
-		b.down += r[1]
-		b.up += r[2]
+		b.span[0] += v[0]
+		b.span[1] += v[1]
+		b.fastest(r[2], r[3])
 		b.n++
-		md += r[1]
-		mu += r[2]
+		md += v[0]
+		mu += v[1]
 	}
 	keys := make([]int64, 0, len(bs))
 	for k := range bs {
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
-	pts := make([][3]float64, 0, len(keys))
+	pts := make([][5]float64, 0, len(keys))
 	for _, k := range keys {
 		b := bs[k]
 		secs := float64(b.n * 60) // the minutes the panel was on in this bucket
@@ -302,7 +332,8 @@ func (s *Server) apiThroughput(c *call) {
 		if secs < 1 {
 			secs = 1
 		}
-		pts = append(pts, [3]float64{float64(k), b.down / secs, b.up / secs})
+		r := b.rates(secs)
+		pts = append(pts, [5]float64{float64(k), r[0], r[1], r[2], r[3]})
 	}
 	c.ok(map[string]any{"h": h, "step": step, "points": pts, "moved_down": md, "moved_up": mu, "peak_down": peak,
 		"tunnels": s.tr.perTunnel(now.Add(-time.Duration(h)*time.Hour), now)})

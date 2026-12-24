@@ -54,7 +54,7 @@ type Server struct {
 
 	liveMu  sync.Mutex
 	live    map[string]*liveRow
-	last    map[string]Counters
+	last    map[string]lastStats
 	lastAt  time.Time
 	lossW   map[string][]lossMark  // per tunnel, the last lossWindow of packet totals
 	crash   map[string][]crashMark // per tunnel, systemd restart counts over the last crashWindow
@@ -102,7 +102,7 @@ type liveRow struct {
 // New builds a server over cfg and be; dataDir holds the watchdog record.
 func New(cfg *Config, be Backend, dataDir string) *Server {
 	s := &Server{cfg: cfg, be: be, g: newGuard(), base: "/" + cfg.Path + "/", dataDir: dataDir,
-		live: map[string]*liveRow{}, last: map[string]Counters{}, lossW: map[string][]lossMark{}, crash: map[string][]crashMark{}, hub: newHub(),
+		live: map[string]*liveRow{}, last: map[string]lastStats{}, lossW: map[string][]lossMark{}, crash: map[string][]crashMark{}, hub: newHub(),
 		khWake: make(chan struct{}, 1), geoWake: make(chan struct{}, 1)}
 	s.wd = newWatchdog(filepath.Join(dataDir, "outages.jsonl"))
 	s.jobs, s.certs, s.tr, s.al = newJobs(""), &certStore{}, newTraffic(dataDir), newAlerts(dataDir)
@@ -693,41 +693,53 @@ func (s *Server) sample(now time.Time) {
 	s.liveMu.Unlock()
 	// Fetch stats before taking liveMu so a slow loopback metrics call never stalls /api/overview or /api/live.
 	type statRes struct {
-		c  Counters
+		lastStats
 		ok bool
 	}
-	fetched := make([]statRes, len(tun))
+	fetched, began := make([]statRes, len(tun)), time.Now()
 	for i, t := range tun {
-		fetched[i].c, fetched[i].ok = s.be.Stats(t.Name)
+		fetched[i].Counters, fetched[i].ok = s.be.Stats(t.Name)
+		fetched[i].at = now.Add(time.Since(began))
 	}
 	rows := make([]*liveRow, 0, len(tun))
 	s.liveMu.Lock()
-	dt := now.Sub(s.lastAt).Seconds()
 	seen := map[string]bool{}
+	var allDown, allUp float64
 	for i, t := range tun {
 		seen[t.Name] = true
 		row := &liveRow{Name: t.Name}
-		c, ok := fetched[i].c, fetched[i].ok
+		c, ok := fetched[i].lastStats, fetched[i].ok
 		row.Metrics = ok
 		if ok {
 			row.Alive, row.RTT, row.Streams, row.Conns = c.Alive, c.RTTms, c.Streams, c.Conns
 			row.KernFwd, row.KernFwdWhy = c.KernFwd, c.KernFwdWhy
-			row.Loss = s.windowLoss(t.Name, c, now)
+			row.Loss = s.windowLoss(t.Name, c.Counters, now)
 			in, out := c.BytesIn, c.BytesOut
 			if t.Role == "Kharej" {
 				in, out = out, in
 			}
-			if p, had := s.last[t.Name]; had && dt > 0.2 {
+			// the time since this tunnel's own last answer: after one it did not give, or one that was slow, the time since
+			// the last round would turn the bytes of many seconds into one false peak
+			p, had := s.last[t.Name]
+			dt := c.at.Sub(p.at).Seconds()
+			if had && dt > 0.2 {
 				pin, pout := p.BytesIn, p.BytesOut
 				if t.Role == "Kharej" {
 					pin, pout = pout, pin
 				}
 				if in >= pin && out >= pout {
 					row.Down, row.Up = (in-pin)/dt, (out-pout)/dt
-					s.tr.add(t.Name, in-pin, out-pout, now)
+					s.tr.add(t.Name, in-pin, out-pout, dt, now)
+					if dt >= minSample {
+						allDown, allUp = allDown+row.Down, allUp+row.Up
+					}
 				}
 			}
-			s.last[t.Name] = c
+			if prev := s.live[t.Name]; had && dt <= 0.2 && prev != nil {
+				row.Down, row.Up = prev.Down, prev.Up // too soon for a rate: the bytes count with the next answer
+			} else {
+				s.last[t.Name] = c
+			}
 		}
 		up := t.Active && (!ok || c.Alive)
 		s.wd.observe(t.Name, t.Enabled || t.Active, up, now)
@@ -740,7 +752,7 @@ func (s *Server) sample(now time.Time) {
 			delete(s.crash, n)
 		}
 	}
-	s.tr.mark(now)
+	s.tr.mark(now, allDown, allUp)
 	s.lastAt = now
 	s.live = map[string]*liveRow{}
 	for _, r := range rows {
@@ -759,6 +771,12 @@ func (s *Server) publishLive(at time.Time, rows []*liveRow) {
 		b, _ := json.Marshal(map[string]any{"t": at.Unix(), "ov_seq": s.ovSeq.Load(), "tunnels": rows})
 		s.hub.publish(b)
 	}
+}
+
+// lastStats is a tunnel's last answer and when it came.
+type lastStats struct {
+	Counters
+	at time.Time
 }
 
 // lossMark is one sample of a tunnel's packet totals.
