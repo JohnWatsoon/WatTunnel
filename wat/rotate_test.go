@@ -42,7 +42,7 @@ func TestRollRotateJitterBounds(t *testing.T) {
 
 // TestRotateDueSemantics: a connection recycles when EITHER axis of its budget is hit, and not before.
 func TestRotateDueSemantics(t *testing.T) {
-	pc := newPoolConn(nil)
+	pc := newPoolConn(nil, nil)
 	defer func() {
 		if pc.c != nil {
 			pc.c.Close()
@@ -98,7 +98,7 @@ func TestWriteLoopCountsBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cl.Close()
-	pc := newPoolConn(cl)
+	pc := newPoolConn(cl, nil)
 	var wg sync.WaitGroup
 	go pc.serve(&wg, func(_ []byte, slab *rxSlab) bool { slab.put(); return true })
 	defer func() { // LIFO: the conns close before the wait
@@ -126,9 +126,9 @@ func TestWriteLoopCountsBytes(t *testing.T) {
 // TestCloneCarriesDialHook: -sessions clones inherit the fake-SNI dial hook (2.8.1: they did not, so every
 // session beyond the first dialed bare and -fake-sni fired only on session 1's connections).
 func TestCloneCarriesDialHook(t *testing.T) {
-	c, err := newSlotPoolClient(func(ctx context.Context, slot int) (net.Conn, error) {
+	c, err := newSlotPoolClientInit(func(ctx context.Context, slot int) (net.Conn, error) {
 		return nil, errors.New("no dial in this test")
-	}, 1)
+	}, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,9 +152,9 @@ func TestCloneCarriesDialHook(t *testing.T) {
 // TestRotatePickSingleConn: a 1-slot pool never recycles its only connection (audit 2026-10-22):
 // every recycle would be a full-pool outage until the redial completes. Two+ slots keep recycling.
 func TestRotatePickSingleConn(t *testing.T) {
-	c, err := newSlotPoolClient(func(context.Context, int) (net.Conn, error) {
+	c, err := newSlotPoolClientInit(func(context.Context, int) (net.Conn, error) {
 		return nil, errors.New("no dial")
-	}, 1)
+	}, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestRotatePickSingleConn(t *testing.T) {
 	p1, p2 := net.Pipe()
 	defer p1.Close()
 	defer p2.Close()
-	pc := newPoolConn(p1)
+	pc := newPoolConn(p1, nil)
 	c.slots[0].Store(pc)
 	now := time.Now()
 	if c.rotatePick(now) != nil {

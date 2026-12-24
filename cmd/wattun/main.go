@@ -205,7 +205,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	conns := fs.Int("conns", 0, "client, tcp/tls carrier: connections in each session's pool (0 = auto-tuned from host hardware: 8 on lean VPS, 16 on 2-CPU/2GB+, 24-32 on 4+ cores; 64 at most over all sessions)")
 	poolRotate := fs.String("pool-rotate", "0", "client, pool carriers (tcp|tls|ws|wss|h2|grpc): recycle each healthy pool connection after this long, so no flow shows a months-stable lifetime; accepts 30m, 4h or seconds; jittered +/-40% per connection so the redials never line up; 0 = off (2.8.0; a -reverse server dials too, so it honours it since 3.0.2)")
 	poolRotateBytes := fs.String("pool-rotate-bytes", "0", "client, pool carriers, with -pool-rotate or alone: also recycle each healthy pool connection after this many bytes handed to its socket (500MB, 4GB, 300k; 1MB = 1e6); jittered +/-25% like the time axis; whichever limit hits first recycles (2.8.1; a -reverse server honours it since 3.0.2)")
-	tcpCC := fs.String("tcp-cc", wat.PoolTCPCC, "tcp|tls|ws|wss|h2|h2c|grpc: TCP congestion control set on every pool socket, Linux (bbr ignores random loss, the kernel default cubic halves the window on it; 'system' keeps the kernel default; 2.4.18, before: system)")
+	tcpCC := fs.String("tcp-cc", wat.DefaultTCPCC, "tcp|tls|ws|wss|h2|h2c|grpc: TCP congestion control set on every pool socket, Linux (bbr ignores random loss, the kernel default cubic halves the window on it; 'system' keeps the kernel default; 2.4.18, before: system)")
 	nSess := fs.Int("sessions", 0, "client: independent sessions to the server (0 = auto-tuned from host CPU, 1-16), each with its own -conns pool, pacer and session id; new TCP streams go to the least loaded live one, UDP flows stick to one, /speedtest uses all; udp|tcp|tls|ws|wss|h2|h2c|grpc only (not icmp, bonded carriers or -reverse); each counts against the server's -max-sessions limit (client only, 2.3.0; server unchanged)")
 	maxSess := fs.Int("max-sessions", 128, "server: sessions admitted at once, 1-4096; every client -sessions slot counts one, and a handover runs two clients (3.3.5, before: fixed 32)")
 	maxConns := fs.Int("max-conns", maxPublicConns, "public TCP listeners: connections held at once in total, 1-1000000; one source IP holds at most 1024 or this, whichever is lower (3.3.5, before: fixed 4096)")
@@ -332,9 +332,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	default:
 		return fmt.Errorf("-batch must be on or off, got %q", *batch)
 	}
-	if !opts.daemonMode || explicit["tcp-cc"] || cfgKeys["tcp-cc"] {
-		wat.SetPoolTCPCC(*tcpCC)
-	}
+	cc := wat.NewTCPCC(*tcpCC)
 	lossCeilMode := 0
 	if *lossCeil {
 		lossCeilMode = 1
@@ -765,7 +763,8 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	var desyncMu sync.Mutex
 	desyncByPeer := map[string]*wat.Desync{}
 	desyncNone := map[string]bool{} // peers the probe found unfiltered: no fake-SNI at all
-	defer func() {                  // a stopped tunnel must not leave its sniffers in the daemon
+	// a stopped tunnel must not leave its packet sniffers in the daemon
+	defer func() {
 		desyncMu.Lock()
 		defer desyncMu.Unlock()
 		for _, d := range desyncByPeer {
@@ -857,9 +856,9 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		case "gre-tcp", "ipip-tcp":
 			gre := carrier == "gre-tcp"
 			if server {
-				ps, err = wat.NewKernTunServer(gre, src, k, allowClientPrefixes)
+				ps, err = wat.NewKernTunServer(gre, src, k, allowClientPrefixes, cc)
 			} else {
-				pc, err = wat.NewKernTunClient(gre, peer, src, k, *conns)
+				pc, err = wat.NewKernTunClient(gre, peer, src, k, *conns, cc)
 			}
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s carrier: %v", carrier, err)
@@ -1001,9 +1000,9 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			logf("%s carrier: wattun-internal F19 shape between two 3.3.0 wattun peers, not real %s", carrier, carrierRealName[carrier])
 		case "tcp":
 			if lis {
-				ps, err = wat.NewTCPPoolServer(listen)
+				ps, err = wat.NewTCPPoolServer(listen, cc)
 			} else {
-				var opt wat.TCPClientOptions
+				opt := wat.TCPClientOptions{CC: cc}
 				if srcNetIP != nil {
 					opt.LocalAddr = &net.TCPAddr{IP: srcNetIP}
 				}
@@ -1027,7 +1026,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			}
 		case "tls":
 			if lis {
-				ps, err = wat.NewTLSPoolServer(listen, *tlsCert, *tlsKey)
+				ps, err = wat.NewTLSPoolServer(listen, *tlsCert, *tlsKey, cc)
 			} else {
 				var pin []byte
 				if *tlsPin != "" {
@@ -1041,7 +1040,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				}
 				tlsOpts := wat.TLSClientOptions{ServerName: *sni, PinSHA256: pin, NoPQ: smallCH,
 					Fingerprint: *tlsFP, ECH: *echMode, ECHCache: *echCache, Frag: *tlsFrag, Logf: logf,
-					ECHLadder: ladderHook}
+					ECHLadder: ladderHook, CC: cc}
 				if srcNetIP != nil {
 					tlsOpts.LocalAddr = &net.TCPAddr{IP: srcNetIP}
 				}
@@ -1056,7 +1055,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		case "ws", "wss", "h2", "h2c", "grpc":
 			secure := carrier == "wss" || carrier == "h2" || carrier == "grpc" && !*plain
 			if lis {
-				so := wat.HTTPServerOptions{Path: *path, Secure: secure, CertFile: *tlsCert, KeyFile: *tlsKey, Decoy: *decoy, ProbeGuard: pgKey}
+				so := wat.HTTPServerOptions{Path: *path, Secure: secure, CertFile: *tlsCert, KeyFile: *tlsKey, Decoy: *decoy, CC: cc, ProbeGuard: pgKey}
 				switch carrier {
 				case "ws", "wss":
 					ps, err = wat.NewWSPoolServer(listen, so)
@@ -1071,7 +1070,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				co.TLS.NoPQ = smallCH
 				co.TLS.Fingerprint, co.TLS.ECH, co.TLS.Frag, co.TLS.Logf = *tlsFP, *echMode, *tlsFrag, logf
 				co.TLS.ECHCache = *echCache
-				co.TLS.ECHLadder = ladderHook
+				co.TLS.ECHLadder, co.TLS.CC = ladderHook, cc
 				if srcNetIP != nil {
 					co.TLS.LocalAddr = &net.TCPAddr{IP: srcNetIP}
 				}
@@ -1343,7 +1342,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 					logf("scepter latch: latch-port %d set but the tunnel has no peer address; automatic revival off", *latchPort)
 				} else {
 					startLatchReviveCtx(ctx, &latchRevive{
-						alive: tun.alive, pair: cfg.Pairing,
+						alive: tun.alive, pair: cfg.Pairing, cc: cc,
 						claims: func() []*wat.PairingConfig { return clientExtraProofs(claimsPath(*cfgPath), tokBoot) },
 						addr:   net.JoinHostPort(host, strconv.Itoa(*latchPort)),
 						logf:   logf,
@@ -1569,7 +1568,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				)
 				if len(pools) > 0 {
 					pool = wat.PoolStats(pools...)
-					tcpCC = wat.PoolTCPCCInUse()
+					tcpCC = cc.InUse()
 					poolConns = pool.Conns
 				}
 				out := map[string]any{
@@ -1789,7 +1788,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				logf("scepter latch: latch-port %d ignored on a reverse tunnel (the exit server's own re-dial revives it)", *latchPort)
 			} else if *latchPort > 0 {
 				mon = startLatchCtx(ctx, &latchMonitor{pair: cfg.Pairing, scepter: scepter, alive: alive, port: *latchPort,
-					lo: *allowLo, hi: *allowHi, al: al, reg: reg, dnsUp: localDNSUpstream, base: cfg, logf: logf}, localLatchNow)
+					lo: *allowLo, hi: *allowHi, al: al, reg: reg, dnsUp: localDNSUpstream, cc: cc, base: cfg, logf: logf}, localLatchNow)
 				logf("scepter latch: watching port %d (arms %s after every unit of the pairing goes inactive)", *latchPort, latchArmAfter)
 			}
 			// F8-revoke (2026-11-22): watch the stored pairing — file gone/unparsable disarms, a changed file

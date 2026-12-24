@@ -19,7 +19,7 @@ func TestPoolConnFillNoSpinOnSmallSlabTransition(t *testing.T) {
 	defer c1.Close()
 	defer c2.Close()
 
-	pc := newPoolConn(c2)
+	pc := newPoolConn(c2, nil)
 	defer pc.fail()
 
 	// Seed a 64 KB slab with big=false (exactly the state after 4 small reads on a promoted slab)
@@ -85,7 +85,7 @@ func TestPoolConnFillGuardsZeroReadSpin(t *testing.T) {
 	c1, c2 := net.Pipe()
 	defer c1.Close()
 	defer c2.Close()
-	pc := newPoolConn(zeroReadConn{c2})
+	pc := newPoolConn(zeroReadConn{c2}, nil)
 	defer pc.fail()
 
 	slab := getRxSlab(false)
@@ -105,7 +105,7 @@ func TestPoolConnWSFullRoundTripMixedSizes(t *testing.T) {
 	}
 	defer ln.Close()
 
-	srv := newPoolServer(ln)
+	srv := newPoolServer(ln, nil)
 	defer srv.Close()
 
 	cli, err := NewTCPPoolClient(ln.Addr().String(), 1)

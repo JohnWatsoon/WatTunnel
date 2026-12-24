@@ -13,8 +13,8 @@ import (
 // (3.0.0 review: the filler shapes were untested against the servers).
 func TestProbeFillerServersKeepReading(t *testing.T) {
 	servers := map[string]func() (*TCPPoolServer, error){
-		"tcp": func() (*TCPPoolServer, error) { return NewTCPPoolServer("127.0.0.1:0") },
-		"tls": func() (*TCPPoolServer, error) { return NewTLSPoolServer("127.0.0.1:0", "", "") },
+		"tcp": func() (*TCPPoolServer, error) { return NewTCPPoolServer("127.0.0.1:0", nil) },
+		"tls": func() (*TCPPoolServer, error) { return NewTLSPoolServer("127.0.0.1:0", "", "", nil) },
 		"ws":  func() (*TCPPoolServer, error) { return NewWSPoolServer("127.0.0.1:0", HTTPServerOptions{}) },
 		"wss": func() (*TCPPoolServer, error) {
 			return NewWSPoolServer("127.0.0.1:0", HTTPServerOptions{Secure: true})

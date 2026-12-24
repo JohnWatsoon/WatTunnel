@@ -61,6 +61,7 @@ type latchMonitor struct {
 	al      *allow
 	reg     *registry  // the tunnel's own limits, counters and log
 	dnsUp   string     // its -dns-upstream
+	cc      *wat.TCPCC // its tcp-cc
 	base    wat.Config // the server's own config; Key/Pairing are replaced per arm (the latch PSK is key-derived)
 	logf    func(string, ...any)
 
@@ -152,7 +153,7 @@ func (m *latchMonitor) arm() {
 	}
 	pair := m.pair // one snapshot for the path, the PSK and the served key (see above)
 	m.mu.Unlock()
-	ps, err := wat.NewWSPoolServer(fmt.Sprintf(":%d", m.port), wat.HTTPServerOptions{Path: wat.LatchPath(pair), Secure: true})
+	ps, err := wat.NewWSPoolServer(fmt.Sprintf(":%d", m.port), wat.HTTPServerOptions{Path: wat.LatchPath(pair), Secure: true, CC: m.cc})
 	if err != nil {
 		if time.Since(m.lastBind) > 10*time.Minute {
 			m.lastBind = time.Now()
@@ -344,7 +345,7 @@ func scepterServeHTTPFor(sn *atomic.Pointer[wat.ScepterState], ln *atomic.Pointe
 // commands) or just reads state. A denied proof or a dead latch is an error, never a hang: the pool dials
 // carry their own timeouts.
 func contactLatch(addr string, pair *wat.PairingConfig) error {
-	sess, c, err := dialLatchSession(addr, pair, log.Printf)
+	sess, c, err := dialLatchSession(addr, pair, nil, log.Printf)
 	if err != nil {
 		return err
 	}
@@ -361,8 +362,8 @@ func contactLatch(addr string, pair *wat.PairingConfig) error {
 // latch PSK, same derivation as the server's arm in latchMonitor.arm: sessionAEAD mixes cfg.Key, so a
 // Key-less config seals packets the server cannot open). On success the caller owns sess and c; on any
 // error everything is already closed.
-func dialLatchSession(addr string, pair *wat.PairingConfig, logf func(string, ...any)) (*wat.Session, *wat.ScepterClient, error) {
-	pc, err := wat.NewWSPoolClient(addr, 2, wat.HTTPClientOptions{Path: wat.LatchPath(pair), Secure: true})
+func dialLatchSession(addr string, pair *wat.PairingConfig, cc *wat.TCPCC, logf func(string, ...any)) (*wat.Session, *wat.ScepterClient, error) {
+	pc, err := wat.NewWSPoolClient(addr, 2, wat.HTTPClientOptions{Path: wat.LatchPath(pair), Secure: true, TLS: wat.TLSClientOptions{CC: cc}})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -424,6 +425,7 @@ type latchRevive struct {
 	dial   func(string, *wat.PairingConfig) (*wat.Session, *wat.ScepterClient, error) // test seam; nil = dialLatchSession
 	claims func() []*wat.PairingConfig                                                // credentials this box claimed (Handoff 4 R2), tried before the token's; nil = none
 	addr   string                                                                     // peerhost:N
+	cc     *wat.TCPCC                                                                 // the tunnel's tcp-cc
 	inband func()                                                                     // called once per revival when the tunnel is back: re-open the in-band channel
 	logf   func(string, ...any)
 
@@ -502,7 +504,7 @@ func (r *latchRevive) tick() {
 	dial := r.dial
 	if dial == nil {
 		dial = func(addr string, pair *wat.PairingConfig) (*wat.Session, *wat.ScepterClient, error) {
-			return dialLatchSession(addr, pair, r.logf)
+			return dialLatchSession(addr, pair, r.cc, r.logf)
 		}
 	}
 	sess, c, err := dial(r.addr, pair)

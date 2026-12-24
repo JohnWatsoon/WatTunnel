@@ -405,7 +405,7 @@ func TestEmu(t *testing.T) {
 		emuRun(t, cli, srv)
 	case "tcp", "tcpdirect": // tcpdirect: no emulated link, as fast as the loopback allows (CPU profiling)
 		up, down := newEmuWire(1), newEmuWire(2)
-		ps, err := NewTCPPoolServer("127.0.0.1:0")
+		ps, err := NewTCPPoolServer("127.0.0.1:0", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

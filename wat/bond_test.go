@@ -561,7 +561,7 @@ func TestBondLoopbackUDPTCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts, err := NewTCPPoolServer("127.0.0.1:0")
+	ts, err := NewTCPPoolServer("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1320,10 +1320,10 @@ func TestAuditEngineFixes(t *testing.T) {
 	}
 
 	// 3. Reverse-merge pickConnTrusted skips untrusted connections once trusted IPs exist
-	trusted := newPoolConn(&dummyConn{})
+	trusted := newPoolConn(&dummyConn{}, nil)
 	trusted.ip = "198.51.100.1"
 	trusted.qb.Store(4096)
-	stranger := newPoolConn(&dummyConn{})
+	stranger := newPoolConn(&dummyConn{}, nil)
 	stranger.ip = "203.0.113.9"
 	stranger.qb.Store(0)
 	defer trusted.fail()

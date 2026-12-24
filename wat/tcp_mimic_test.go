@@ -160,7 +160,7 @@ func poolPing(t *testing.T, cli *TCPPoolClient, srv *TCPPoolServer, within time.
 
 func TestTCPMimicPool(t *testing.T) {
 	psk := []byte("pool-mimic")
-	srv, err := NewTCPPoolServer("127.0.0.1:0")
+	srv, err := NewTCPPoolServer("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestTCPMimicPool(t *testing.T) {
 // plain pool id too (old clients), so the check is on the clone's own state, which slotLoop reads.
 func TestTCPMimicClone(t *testing.T) {
 	psk := []byte("pool-clone")
-	srv, err := NewTCPPoolServer("127.0.0.1:0")
+	srv, err := NewTCPPoolServer("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestTCPMimicCompat(t *testing.T) {
 	defer func() { mimicFallback, mimicLater = old, oldF }()
 	psk := []byte("pool-compat")
 	t.Run("new client, old listener", func(t *testing.T) {
-		srv, err := NewTCPPoolServer("127.0.0.1:0")
+		srv, err := NewTCPPoolServer("127.0.0.1:0", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -235,7 +235,7 @@ func TestTCPMimicCompat(t *testing.T) {
 		poolPing(t, cli, srv, 10*time.Second)
 	})
 	t.Run("old client, new listener", func(t *testing.T) {
-		srv, err := NewTCPPoolServer("127.0.0.1:0")
+		srv, err := NewTCPPoolServer("127.0.0.1:0", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -249,7 +249,7 @@ func TestTCPMimicCompat(t *testing.T) {
 		poolPing(t, cli, srv, 5*time.Second)
 	})
 	t.Run("wrong key is refused", func(t *testing.T) {
-		srv, err := NewTCPPoolServer("127.0.0.1:0")
+		srv, err := NewTCPPoolServer("127.0.0.1:0", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

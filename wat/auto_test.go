@@ -53,7 +53,7 @@ func TestServerBondedSingleCarrierClients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts, err := NewTCPPoolServer("127.0.0.1:0")
+	ts, err := NewTCPPoolServer("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

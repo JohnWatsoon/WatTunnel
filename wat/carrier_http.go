@@ -47,6 +47,7 @@ type HTTPServerOptions struct {
 	CertFile   string // empty with KeyFile empty = self-signed in memory
 	KeyFile    string
 	Decoy      string // http(s) URL every non-tunnel request is reverse-proxied to (3.3.6); empty = the nginx pages
+	CC         *TCPCC
 	ProbeGuard []byte // 3.3.8, opt-in (both ends): a tunnel request without a valid key-derived X-Request-Id token is answered by the decoy/nginx pages, never by the tunnel (probeguard.go)
 }
 
@@ -106,7 +107,7 @@ func NewWSPoolClient(peer string, conns int, o HTTPClientOptions) (*TCPPoolClien
 			return nil, err
 		}
 	}
-	c, err := newSlotClient(addrs, conns, func(ctx context.Context, addr string) (net.Conn, error) {
+	c, err := newSlotClient(o.TLS.CC, addrs, conns, func(ctx context.Context, addr string) (net.Conn, error) {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		var c net.Conn
@@ -309,7 +310,7 @@ func newHTTPPoolServer(addr string, o HTTPServerOptions, mk func(*httpListener) 
 	}
 	// Tune every accepted TCP socket before http.Server / TLS wraps it: h2/h2c/grpc hide the underlying TCPConn from
 	// rawTCP(c), so without this they ran kernel CUBIC with no TCP_NOTSENT_LOWAT or TCP_USER_TIMEOUT.
-	ln = tunedListener{ln}
+	ln = tunedListener{ln, o.CC}
 	l := &httpListener{ch: make(chan net.Conn, 64), done: make(chan struct{}), addr: ln.Addr(), decoy: decoy}
 	var protos http.Protocols
 	protos.SetHTTP1(true)
@@ -339,18 +340,21 @@ func newHTTPPoolServer(addr string, o HTTPServerOptions, mk func(*httpListener) 
 			l.Close()
 		}
 	}()
-	ps := newPoolServer(l)
+	ps := newPoolServer(l, o.CC)
 	ps.noDirect = true
 	return ps, nil
 }
 
 // tunedListener applies tunePoolSocket to every accepted TCP connection before HTTP/TLS wrapping.
-type tunedListener struct{ net.Listener }
+type tunedListener struct {
+	net.Listener
+	cc *TCPCC
+}
 
 func (l tunedListener) Accept() (net.Conn, error) {
 	c, err := l.Listener.Accept()
 	if err == nil {
-		tunePoolSocket(c)
+		tunePoolSocket(c, l.cc)
 	}
 	return c, err
 }
@@ -471,7 +475,7 @@ func newH2Client(peer string, conns int, o HTTPClientOptions, grpc bool) (*TCPPo
 			return nil, err
 		}
 	}
-	c, err := newSlotClient(addrs, conns, func(ctx context.Context, addr string) (net.Conn, error) {
+	c, err := newSlotClient(o.TLS.CC, addrs, conns, func(ctx context.Context, addr string) (net.Conn, error) {
 		url, host := scheme+"://"+addr+path, o.host(addr)
 		var rt http.RoundTripper
 		var closeTr func()
@@ -484,7 +488,7 @@ func newH2Client(peer string, conns int, o HTTPClientOptions, grpc bool) (*TCPPo
 				DialTLSContext: func(ctx context.Context, _, a string, _ *tls.Config) (net.Conn, error) {
 					c, err := eng.dial(ctx, a)
 					if err == nil {
-						tunePoolSocket(c)
+						tunePoolSocket(c, o.TLS.CC)
 						tcpConn.Store(&c)
 					}
 					return c, err
@@ -508,7 +512,7 @@ func newH2Client(peer string, conns int, o HTTPClientOptions, grpc bool) (*TCPPo
 					if err != nil {
 						return nil, err
 					}
-					tunePoolSocket(c)
+					tunePoolSocket(c, o.TLS.CC)
 					if o.DialHook != nil {
 						c, err = o.DialHook(c)
 					}
@@ -521,7 +525,7 @@ func newH2Client(peer string, conns int, o HTTPClientOptions, grpc bool) (*TCPPo
 				tr.DialTLSContext = func(ctx context.Context, _, a string) (net.Conn, error) {
 					c, err := eng.dial(ctx, a)
 					if err == nil {
-						tunePoolSocket(c)
+						tunePoolSocket(c, o.TLS.CC)
 						tcpConn.Store(&c)
 					}
 					return c, err

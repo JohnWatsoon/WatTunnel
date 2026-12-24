@@ -345,7 +345,7 @@ func benchCarrierLoopback(b *testing.B, flavor string) {
 	so := HTTPServerOptions{Path: "/wat", Secure: flavor == "wss" || flavor == "h2" || flavor == "grpc"}
 	switch flavor {
 	case "tcp":
-		ps, err = NewTCPPoolServer("127.0.0.1:0")
+		ps, err = NewTCPPoolServer("127.0.0.1:0", nil)
 	case "ws", "wss":
 		ps, err = NewWSPoolServer("127.0.0.1:0", so)
 	case "h2", "h2c":
@@ -449,7 +449,7 @@ func BenchmarkIdlePoolRAM(b *testing.B) {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 
-		ps, err := NewTCPPoolServer("127.0.0.1:0")
+		ps, err := NewTCPPoolServer("127.0.0.1:0", nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -516,7 +516,7 @@ func BenchmarkIdlePoolRAM(b *testing.B) {
 // BenchmarkTCPPoolUncapped measures uncapped end-to-end direct TCP pool throughput (no 500 MB/s bench cap).
 func BenchmarkTCPPoolUncapped(b *testing.B) {
 	key := []byte("bench-tcp-uncapped-key-012345678")
-	ps, err := NewTCPPoolServer("127.0.0.1:0")
+	ps, err := NewTCPPoolServer("127.0.0.1:0", nil)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -593,7 +593,7 @@ func BenchmarkTCPPoolUncapped(b *testing.B) {
 // delivery delivers exact payload bytes with zero corruption across concurrent streams (4.6.5).
 func TestIdleBufferTrimAndBatchIntegrity(t *testing.T) {
 	key := []byte("test-idle-trim-batch-key-0123456")
-	ps, err := NewTCPPoolServer("127.0.0.1:0")
+	ps, err := NewTCPPoolServer("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -706,7 +706,7 @@ func BenchmarkDatagramSend(b *testing.B) {
 // for frKex (+ frCipher) so forward secrecy and hardware AES-128-GCM complete promptly instead of starving.
 func TestKexBulkNotStarved(t *testing.T) {
 	key := []byte("test-kex-bulk-headroom-012345678")
-	ps, err := NewTCPPoolServer("127.0.0.1:0")
+	ps, err := NewTCPPoolServer("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

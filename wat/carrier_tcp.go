@@ -161,51 +161,51 @@ type poolConn struct {
 	txm, rxm *chacha20.Cipher // hello v2 (tcp_mimic.go): length masks of what this end writes and reads; nil = plain lengths
 }
 
-// A pool connection whose socket write has been blocked this long is stalled: through a CDN, one edge connection can
-// sit in TCP retransmit backoff for tens of seconds with megabytes queued while the others flow (field 2026-10-12:
-// backoff 8, 5 MB Send-Q). Its own queue looks empty because the kernel holds the data, so leastQueued kept picking
-// it and every packet sent there was lost for 400+ ms. Stalled conns are skipped while a healthy one exists, and
-// closed (the client redials) once stuck for poolStallKill.
-// PoolTCPCC is the TCP congestion control set on every pool socket (2.4.18, `tcp-cc`; "" keeps the kernel default).
-// The kernel default (cubic) halves a connection's window on every loss, and on the Iran path random loss is not
-// congestion. Field 2026-10-16 (reverse tcp, 8 conns, 40 ms): ~20 MB/s per tunnel, far below
-// what one session moves on one core. BBR paces by measured bandwidth and RTT and does not back off on random loss.
-// Local to each end: the sender of a direction decides, so set it on both.
-var PoolTCPCC = "bbr"
+// DefaultTCPCC is `tcp-cc` when nothing is set (2.4.18). The kernel default (cubic) halves a connection's window on every
+// loss, and on the Iran path random loss is not congestion. Field 2026-10-16 (reverse tcp, 8 conns, 40 ms): ~20 MB/s per
+// tunnel, far below what one session moves on one core. BBR paces by measured bandwidth and RTT and does not back off on
+// random loss. Local to each end: the sender of a direction decides, so set it on both.
+const DefaultTCPCC = "bbr"
 
-var (
-	poolTCPCCOverride atomic.Pointer[string]
-	poolTCPCCInUse    atomic.Pointer[string]
-)
-
-// SetPoolTCPCC updates the default pool TCP congestion control atomically (daemon-safe replacement for
-// direct writes to PoolTCPCC; "" or "system" keeps the kernel default).
-func SetPoolTCPCC(cc string) {
-	if cc == "system" {
-		cc = ""
-	}
-	v := cc
-	poolTCPCCOverride.Store(&v)
+// TCPCC is one tunnel's `tcp-cc`: the TCP congestion control its pool sockets get, and what the newest one ended up with.
+// Every pool of the tunnel gets the same one before it opens its first connection. Until 5.0.0 it was one value per process,
+// so in the daemon the tunnel started last decided for all. A nil *TCPCC means DefaultTCPCC.
+type TCPCC struct {
+	name  string // "" keeps the kernel default
+	inUse atomic.Pointer[string]
 }
 
-func currentPoolTCPCC() string {
-	if p := poolTCPCCOverride.Load(); p != nil {
-		return *p
+// NewTCPCC takes the setting's value; "" and "system" keep the kernel default.
+func NewTCPCC(name string) *TCPCC {
+	if name == "system" {
+		name = ""
 	}
-	if PoolTCPCC == "system" {
-		return ""
-	}
-	return PoolTCPCC
+	return &TCPCC{name: name}
 }
 
-// PoolTCPCCInUse is the congestion control the last pool socket ended up with ("" = no pool socket yet / not Linux).
-func PoolTCPCCInUse() string {
-	if p := poolTCPCCInUse.Load(); p != nil {
+// InUse is the congestion control of the newest pool socket ("" = no pool socket yet, or not Linux).
+func (t *TCPCC) InUse() string {
+	if p := t.inUse.Load(); p != nil {
 		return *p
 	}
 	return ""
 }
 
+func (t *TCPCC) set(tc *net.TCPConn) {
+	name := DefaultTCPCC
+	if t != nil {
+		name = t.name
+	}
+	if cc := setCongestion(tc, name); cc != "" && t != nil {
+		t.inUse.Store(&cc)
+	}
+}
+
+// A pool connection whose socket write has been blocked this long is stalled: through a CDN, one edge connection can
+// sit in TCP retransmit backoff for tens of seconds with megabytes queued while the others flow (field 2026-10-12:
+// backoff 8, 5 MB Send-Q). Its own queue looks empty because the kernel holds the data, so leastQueued kept picking
+// it and every packet sent there was lost for 400+ ms. Stalled conns are skipped while a healthy one exists, and
+// closed (the client redials) once stuck for poolStallKill.
 const (
 	poolStall     = 300 * time.Millisecond
 	poolStallKill = 5 * time.Second
@@ -259,38 +259,21 @@ var poolLowat = func() int {
 	return HostProfile().PoolLowat
 }()
 
-// tunePoolSocket applies the pool's TCP options (nodelay, lowat, user timeout, BBR) to the underlying TCP socket.
+// tunePoolSocket applies the pool's TCP options (nodelay, lowat, user timeout, cc) to the underlying TCP socket.
 // Called by newPoolConn and directly by HTTP/2 listeners/dialers (where rawTCP(h2Conn) cannot reach the TCP socket).
-func tunePoolSocket(c net.Conn) {
-	tunePoolSocketCC(c, "")
-}
-
-func tunePoolSocketCC(c net.Conn, ccOverride string) {
+func tunePoolSocket(c net.Conn, cc *TCPCC) {
 	if tc := rawTCP(c); tc != nil {
 		tc.SetNoDelay(true)
 		setNotsentLowat(tc, poolLowat) // a stalled conn must block its writer, not swallow megabytes
 		if poolUserTimeout > 0 {
 			setUserTimeout(tc, poolUserTimeout) // a blackholed conn dies in seconds, not after ~15 min of kernel retries
 		}
-		ccName := ccOverride
-		switch ccName {
-		case "":
-			ccName = currentPoolTCPCC()
-		case "system":
-			ccName = ""
-		}
-		if cc := setCongestion(tc, ccName); cc != "" {
-			poolTCPCCInUse.Store(&cc)
-		}
+		cc.set(tc)
 	}
 }
 
-func newPoolConn(c net.Conn) *poolConn {
-	return newPoolConnCC(c, "")
-}
-
-func newPoolConnCC(c net.Conn, ccOverride string) *poolConn {
-	tunePoolSocketCC(c, ccOverride)
+func newPoolConn(c net.Conn, cc *TCPCC) *poolConn {
+	tunePoolSocket(c, cc)
 	return &poolConn{c: c, tc: rawTCP(c), q: make(chan []byte, poolQueue), done: make(chan struct{}), born: time.Now()}
 }
 
@@ -344,6 +327,7 @@ func sweepBlackholes(conns []*poolConn) {
 // many tunnels (the daemon), and until 5.0.0 these counts were shared by all of them: every tunnel showed the sum, and a
 // connection that died in one made the sessions of the others resend what they had in flight.
 type PoolMeter struct {
+	cc     *TCPCC        // set before the pool's first connection
 	live   sync.Map      // *poolConn: the open ones
 	deaths atomic.Uint64 // connections that went down
 	slow   atomic.Int64  // of those, closed here for delivering far below their share
@@ -352,7 +336,7 @@ type PoolMeter struct {
 
 // newConn is newPoolConn for a connection of this pool.
 func (m *PoolMeter) newConn(c net.Conn) *poolConn {
-	pc := newPoolConn(c)
+	pc := newPoolConn(c, m.cc)
 	pc.m = m
 	m.live.Store(pc, struct{}{})
 	return pc
@@ -1223,6 +1207,7 @@ func (c *TCPPoolClient) dialer() func(ctx context.Context, slot int) (net.Conn, 
 // TCPClientOptions configures client dial parameters (source IP binding, dial hook).
 type TCPClientOptions struct {
 	LocalAddr net.Addr
+	CC        *TCPCC
 	DialHook  func(ctx context.Context, slot int, inner func(context.Context, int) (net.Conn, error)) (net.Conn, error)
 }
 
@@ -1241,20 +1226,16 @@ func NewTCPPoolClientOptions(peer string, conns int, opt TCPClientOptions) (*TCP
 		return nil, err
 	}
 	d := net.Dialer{Timeout: 5 * time.Second, LocalAddr: opt.LocalAddr}
-	return newSlotClient(addrs, conns, func(ctx context.Context, addr string) (net.Conn, error) {
+	return newSlotClient(opt.CC, addrs, conns, func(ctx context.Context, addr string) (net.Conn, error) {
 		return d.DialContext(ctx, "tcp", addr)
 	}, opt.DialHook)
 }
 
 // newSlotClient is a pool client whose slots spread over addrs; dial opens one connection to one address. A slot
 // tries its home address first, then the others at once, and the pool's redial backoff only applies when all failed.
-func newSlotClient(addrs []string, conns int, dial func(ctx context.Context, addr string) (net.Conn, error), hook ...func(ctx context.Context, slot int, inner func(context.Context, int) (net.Conn, error)) (net.Conn, error)) (*TCPPoolClient, error) {
+func newSlotClient(cc *TCPCC, addrs []string, conns int, dial func(ctx context.Context, addr string) (net.Conn, error), hook ...func(ctx context.Context, slot int, inner func(context.Context, int) (net.Conn, error)) (net.Conn, error)) (*TCPPoolClient, error) {
 	ps := newPeerSet(addrs)
-	var h func(ctx context.Context, slot int, inner func(context.Context, int) (net.Conn, error)) (net.Conn, error)
-	if len(hook) > 0 {
-		h = hook[0]
-	}
-	c, err := newSlotPoolClient(func(ctx context.Context, slot int) (net.Conn, error) {
+	c, err := newSlotPoolClientInit(func(ctx context.Context, slot int) (net.Conn, error) {
 		var last error
 		for _, i := range ps.order(slot) {
 			if ctx.Err() != nil {
@@ -1271,10 +1252,12 @@ func newSlotClient(addrs []string, conns int, dial func(ctx context.Context, add
 			last = ctx.Err()
 		}
 		return nil, last
-	}, conns, h)
-	if c != nil {
-		c.ps = ps
-	}
+	}, conns, func(c *TCPPoolClient) {
+		c.ps, c.cc = ps, cc
+		if len(hook) > 0 && hook[0] != nil {
+			c.SetDialHook(hook[0])
+		}
+	})
 	return c, err
 }
 
@@ -1293,14 +1276,6 @@ func (c *TCPPoolClient) Edges() []EdgeStat {
 		return nil
 	}
 	return c.ps.edges()
-}
-
-func newSlotPoolClient(dial func(ctx context.Context, slot int) (net.Conn, error), conns int, hook ...func(ctx context.Context, slot int, inner func(context.Context, int) (net.Conn, error)) (net.Conn, error)) (*TCPPoolClient, error) {
-	return newSlotPoolClientInit(dial, conns, func(c *TCPPoolClient) {
-		if len(hook) > 0 && hook[0] != nil {
-			c.SetDialHook(hook[0])
-		}
-	})
 }
 
 func newSlotPoolClientInit(dial func(ctx context.Context, slot int) (net.Conn, error), conns int, initFn func(*TCPPoolClient)) (*TCPPoolClient, error) {
@@ -1797,7 +1772,7 @@ func (c *TCPPoolClient) Clone(slotOffset int) (*TCPPoolClient, error) {
 	return newSlotPoolClientInit(func(ctx context.Context, slot int) (net.Conn, error) {
 		return c.dial(ctx, slot+slotOffset)
 	}, len(c.slots), func(n *TCPPoolClient) {
-		n.ps, n.tlsFn, n.noDirect, n.outerIP = c.ps, c.tlsFn, c.noDirect, c.outerIP
+		n.ps, n.tlsFn, n.noDirect, n.outerIP, n.cc = c.ps, c.tlsFn, c.noDirect, c.outerIP, c.cc
 		n.hook.Store(c.hook.Load()) // the fake-SNI wrapper rides along, like every other dial-path setting
 		if o := c.obf.Load(); o != nil {
 			n.setObfs(o) // -tcp-mimic: the clone's connections must look like TLS too
@@ -2020,17 +1995,17 @@ func trustedHas(list *trustedIPs, ip string) bool {
 // everything queued on it.
 func (s *TCPPoolServer) SetKeepSlow(v bool) { s.keep.Store(v) }
 
-// NewTCPPoolServer listens on addr (":4443").
-func NewTCPPoolServer(addr string) (*TCPPoolServer, error) {
+// NewTCPPoolServer listens on addr (":4443"). cc may be nil, here and in the other pool constructors.
+func NewTCPPoolServer(addr string, cc *TCPCC) (*TCPPoolServer, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-	return newPoolServer(ln), nil
+	return newPoolServer(ln, cc), nil
 }
 
-func newPoolServer(ln net.Listener) *TCPPoolServer {
-	s := &TCPPoolServer{ln: ln, rx: make(chan rxPkt, poolRxQueue), done: make(chan struct{}),
+func newPoolServer(ln net.Listener, cc *TCPCC) *TCPPoolServer {
+	s := &TCPPoolServer{PoolMeter: PoolMeter{cc: cc}, ln: ln, rx: make(chan rxPkt, poolRxQueue), done: make(chan struct{}),
 		pools: map[string]map[*poolConn]struct{}{}, ordered: map[string][]*poolConn{}, all: map[net.Conn]struct{}{},
 		perIP: map[string]int{}}
 	s.wg.Add(2)

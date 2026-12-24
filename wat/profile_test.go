@@ -138,7 +138,7 @@ func TestReliableLossTimersRelaxed(t *testing.T) {
 func directPool(t *testing.T, proxy func(addr string) string, cfg Config) (cli *Session, pc *TCPPoolClient, ps *TCPPoolServer, srv *Server) {
 	t.Helper()
 	var err error
-	if ps, err = NewTCPPoolServer("127.0.0.1:0"); err != nil {
+	if ps, err = NewTCPPoolServer("127.0.0.1:0", nil); err != nil {
 		t.Fatal(err)
 	}
 	cfg.Key = []byte("profile-key")

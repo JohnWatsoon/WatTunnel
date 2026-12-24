@@ -31,9 +31,9 @@ func newPoolRig(t *testing.T, mtu int, useTLS bool) *poolRig {
 	var ps *TCPPoolServer
 	var err error
 	if useTLS {
-		ps, err = NewTLSPoolServer("127.0.0.1:0", "", "")
+		ps, err = NewTLSPoolServer("127.0.0.1:0", "", "", nil)
 	} else {
-		ps, err = NewTCPPoolServer("127.0.0.1:0")
+		ps, err = NewTCPPoolServer("127.0.0.1:0", nil)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +282,7 @@ func TestLeastQueuedSkipsStalled(t *testing.T) {
 	mk := func() *poolConn {
 		a, b := net.Pipe()
 		t.Cleanup(func() { a.Close(); b.Close() })
-		return newPoolConn(a)
+		return newPoolConn(a, nil)
 	}
 	stalled, stuck, ok := mk(), mk(), mk()
 	now := time.Now().UnixNano()
@@ -523,7 +523,7 @@ func TestLeastQueuedClosesAllStuck(t *testing.T) {
 	mk := func(stuckFor time.Duration) *poolConn {
 		a, b := net.Pipe()
 		t.Cleanup(func() { a.Close(); b.Close() })
-		pc := newPoolConn(a)
+		pc := newPoolConn(a, nil)
 		pc.wbusy.Store(time.Now().UnixNano() - int64(stuckFor))
 		return pc
 	}
@@ -685,7 +685,7 @@ func TestPoolReapsNeverUsedConns(t *testing.T) {
 	poolIdleNever = 100 * time.Millisecond
 	t.Cleanup(func() { poolIdleNever = oldIdle })
 
-	srv, err := NewTCPPoolServer("127.0.0.1:0")
+	srv, err := NewTCPPoolServer("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -711,7 +711,7 @@ func TestPoolPerIPCap(t *testing.T) {
 	poolMaxPerIP = 2
 	t.Cleanup(func() { poolMaxPerIP = old })
 
-	srv, err := NewTCPPoolServer("127.0.0.1:0")
+	srv, err := NewTCPPoolServer("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

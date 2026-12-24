@@ -24,7 +24,7 @@ func TestKernTunPeer(t *testing.T) {
 	if a := os.Getenv("WAT_TEST_ALLOW"); a != "" {
 		allow = []netip.Prefix{netip.MustParsePrefix(a)}
 	}
-	s, err := NewKernTunServer(mode == "gre", "", []byte("k"), allow)
+	s, err := NewKernTunServer(mode == "gre", "", []byte("k"), allow, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func testKernTun(t *testing.T, mode string) {
 	}
 
 	stop := serve("10.99.0.0/16") // the client is not on the list
-	c, err := NewKernTunClient(mode == "gre", "10.78.0.2", "", []byte("k"), 2)
+	c, err := NewKernTunClient(mode == "gre", "10.78.0.2", "", []byte("k"), 2, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func testKernTun(t *testing.T, mode string) {
 	}
 	// a second client with the same key (a carrier test) shares the device, and keeps it when the first one ends
 	first := c
-	if c, err = NewKernTunClient(mode == "gre", "10.78.0.2", "", []byte("k"), 1); err != nil {
+	if c, err = NewKernTunClient(mode == "gre", "10.78.0.2", "", []byte("k"), 1, nil); err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()

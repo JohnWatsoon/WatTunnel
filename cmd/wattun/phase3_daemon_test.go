@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -327,76 +329,185 @@ func TestAutoConnsSharedBySessions(t *testing.T) {
 	}
 }
 
-// The pool numbers in /stats belong to one tunnel. Until 5.0.0 they counted the whole process, so in daemon mode every
-// tunnel showed the connections and the deaths of all of them.
-func TestPoolStatsPerTunnel(t *testing.T) {
-	type tun struct {
-		metrics string
-		mu      sync.Mutex
-		conns   []net.Conn
+// daemonTun is one tunnel of a daemon process: a test starts several and looks at what each of them says about itself.
+type daemonTun struct {
+	metrics string
+	mu      sync.Mutex
+	log     strings.Builder
+}
+
+func startDaemonTun(t *testing.T, cfg string) *daemonTun {
+	t.Helper()
+	u := &daemonTun{metrics: fmt.Sprintf("127.0.0.1:%d", freeTCPPort(t))}
+	f := filepath.Join(t.TempDir(), "t.yml")
+	cfg = "key: daemon-test-key\npairing: false\nmetrics: " + u.metrics + "\n" + cfg
+	if err := os.WriteFile(f, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	start := func(sessions, conns int) *tun {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- runTunnel(ctx, []string{"-config", f}, tunnelRunOpts{daemonMode: true, logf: func(f string, a ...any) {
+			u.mu.Lock()
+			defer u.mu.Unlock()
+			fmt.Fprintf(&u.log, f+"\n", a...)
+		}})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("tunnel: %v", err)
 		}
-		t.Cleanup(func() { ln.Close() })
-		u := &tun{metrics: fmt.Sprintf("127.0.0.1:%d", freeTCPPort(t))}
-		go func() { // a peer that takes connections and never answers
-			for {
-				c, err := ln.Accept()
-				if err != nil {
-					return
-				}
-				u.mu.Lock()
-				u.conns = append(u.conns, c)
-				u.mu.Unlock()
-			}
-		}()
-		f := filepath.Join(t.TempDir(), "c.yml")
-		cfg := fmt.Sprintf("mode: client\nkey: pool-test-key\ncarrier: tcp\npeer: %s\nmetrics: %s\npairing: false\nsessions: %d\nconns: %d\nports:\n  - %d:20001\n",
-			ln.Addr(), u.metrics, sessions, conns, freeTCPPort(t))
-		if err := os.WriteFile(f, []byte(cfg), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-		go func() {
-			done <- runTunnel(ctx, []string{"-config", f}, tunnelRunOpts{daemonMode: true, logf: func(string, ...any) {}})
-		}()
-		t.Cleanup(func() {
-			cancel()
-			if err := <-done; err != nil {
-				t.Errorf("client: %v", err)
-			}
-		})
-		return u
-	}
-	type poolStats struct {
-		Conns  []wat.PoolConnInfo `json:"pool_conns"`
-		Deaths int                `json:"pool_conn_deaths"`
-	}
-	stats := func(u *tun) (st poolStats) {
-		r, err := http.Get("http://" + u.metrics + "/stats")
-		if err != nil {
-			return
-		}
-		defer r.Body.Close()
-		_ = json.NewDecoder(r.Body).Decode(&st)
+	})
+	return u
+}
+
+func (u *daemonTun) logged(s string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return strings.Contains(u.log.String(), s)
+}
+
+type daemonTunStats struct {
+	OK       bool               `json:"-"`
+	Conns    []wat.PoolConnInfo `json:"pool_conns"`
+	Deaths   int                `json:"pool_conn_deaths"`
+	CC       string             `json:"tcp_cc"`
+	Flows    int                `json:"dgram_flows"`
+	Rejected int                `json:"dgram_rejected"`
+	Filter   wat.FilterProfile  `json:"filter_profile"`
+}
+
+func (u *daemonTun) stats() (st daemonTunStats) {
+	r, err := http.Get("http://" + u.metrics + "/stats")
+	if err != nil {
 		return
 	}
-	a, b := start(2, 2), start(1, 3) // a's second session has a pool of its own, which counts too
-	waitDaemon(t, 10*time.Second, "both pools", func() bool { return len(stats(a).Conns) >= 4 && len(stats(b).Conns) >= 3 })
-	b.mu.Lock()
-	for _, c := range b.conns {
-		c.Close()
+	defer r.Body.Close()
+	st.OK = json.NewDecoder(r.Body).Decode(&st) == nil
+	return
+}
+
+// mutePeer takes connections and never answers. cut closes the ones it has.
+func mutePeer(t *testing.T) (addr string, cut func()) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	b.mu.Unlock()
-	waitDaemon(t, 10*time.Second, "b's deaths and new connections", func() bool { st := stats(b); return st.Deaths >= 3 && len(st.Conns) >= 3 })
-	if st := stats(a); len(st.Conns) != 4 || st.Deaths != 0 {
+	t.Cleanup(func() { ln.Close() })
+	var mu sync.Mutex
+	var conns []net.Conn
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+		}
+	}()
+	return ln.Addr().String(), func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			c.Close()
+		}
+	}
+}
+
+// The pool numbers in /stats belong to one tunnel. Until 5.0.0 they counted the whole process, so in daemon mode every
+// tunnel showed the connections and the deaths of all of them. The tunnel started last also set tcp-cc for all.
+func TestPoolStatsPerTunnel(t *testing.T) {
+	start := func(sessions, conns int, cc string) (*daemonTun, func()) {
+		peer, cut := mutePeer(t)
+		return startDaemonTun(t, fmt.Sprintf("mode: client\ncarrier: tcp\npeer: %s\nsessions: %d\nconns: %d\ntcp-cc: %s\nports:\n  - %d:20001\n",
+			peer, sessions, conns, cc, freeTCPPort(t))), cut
+	}
+	a, cutA := start(2, 2, "cubic") // its second session has a pool of its own, which counts too
+	b, cutB := start(1, 3, "reno")
+	waitDaemon(t, 10*time.Second, "both pools", func() bool { return len(a.stats().Conns) >= 4 && len(b.stats().Conns) >= 3 })
+	cutB()
+	waitDaemon(t, 10*time.Second, "b's deaths and new connections", func() bool { st := b.stats(); return st.Deaths >= 3 && len(st.Conns) >= 3 })
+	if st := a.stats(); len(st.Conns) != 4 || st.Deaths != 0 {
 		t.Errorf("a: %d connections and %d deaths, want 4 and 0", len(st.Conns), st.Deaths)
 	}
-	if st := stats(b); len(st.Conns) != 3 || st.Deaths != 3 {
+	if st := b.stats(); len(st.Conns) != 3 || st.Deaths != 3 {
 		t.Errorf("b: %d connections and %d deaths, want 3 and 3", len(st.Conns), st.Deaths)
+	}
+	if runtime.GOOS != "linux" { // no tcp-cc elsewhere
+		return
+	}
+	cutA() // b's sockets are the newest here; now a gets new ones
+	waitDaemon(t, 10*time.Second, "a's new connections", func() bool { st := a.stats(); return st.Deaths >= 4 && len(st.Conns) >= 4 })
+	if ca, cb := a.stats().CC, b.stats().CC; ca != "cubic" || cb != "reno" {
+		t.Errorf("tcp-cc in use: a %q and b %q, want cubic and reno", ca, cb)
+	}
+}
+
+// Two tunnels and a third idle one in one process: the udp counters in /stats, the debug lines and every other log line
+// belong to the tunnel they happened in. Until 5.0.0 the counters were sums over the process, `debug: true` did nothing
+// in the daemon, and many lines were missing from the tunnel's own log.
+func TestUDPStatsAndLogPerTunnel(t *testing.T) {
+	wire, okPort, badPort := freeUDPPort(t), echoUDP(t), echoUDP(t)
+	l1, l2 := freeUDPPort(t), freeUDPPort(t)
+	srv := startDaemonTun(t, fmt.Sprintf("mode: server\ncarrier: udp\nlisten: 127.0.0.1:%d\ndebug: true\nports:\n  - %d/udp\n", wire, okPort))
+	cli := startDaemonTun(t, fmt.Sprintf("mode: client\ncarrier: udp\npeer: 127.0.0.1:%d\nbind: 127.0.0.1\nports:\n  - %d:%d/udp\n  - %d:%d/udp\n", wire, l1, okPort, l2, badPort))
+	idle := startDaemonTun(t, fmt.Sprintf("mode: server\ncarrier: udp\nlisten: 127.0.0.1:%d\nports:\n  - %d/udp\n", freeUDPPort(t), okPort))
+
+	dial := func(port int) net.Conn {
+		c, err := net.Dial("udp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	good, bad := dial(l1), dial(l2)
+	waitDaemon(t, 10*time.Second, "one flow answered and one refused", func() bool {
+		good.Write([]byte("hi"))
+		bad.Write([]byte("hi"))
+		good.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+		n, _ := good.Read(make([]byte, 16))
+		return n == 2 && srv.stats().Rejected > 0 && idle.stats().OK
+	})
+	if st := cli.stats(); st.Flows != 2 || st.Rejected != 0 {
+		t.Errorf("client: %d flows, %d refused, want its own 2 flows and nothing refused", st.Flows, st.Rejected)
+	}
+	if st := srv.stats(); st.Flows != 1 {
+		t.Errorf("server: %d flows, want its own one", st.Flows)
+	}
+	if st := idle.stats(); st.Flows != 0 || st.Rejected != 0 {
+		t.Errorf("idle tunnel shows the others' udp: %d flows, %d refused", st.Flows, st.Rejected)
+	}
+	if !srv.logged("server udp flow") || cli.logged("udp flow") {
+		t.Errorf("debug lines: server %v, client %v, want them only where debug is on", srv.logged("server udp flow"), cli.logged("udp flow"))
+	}
+	refused := fmt.Sprintf("udp port %d is not allowed", badPort)
+	if !srv.logged(refused) || idle.logged(refused) || !cli.logged("forwarding udp") {
+		t.Errorf("log lines did not reach the log of their own tunnel")
+	}
+}
+
+// fake-mode auto's verdict is the probe's of this tunnel, not of whichever tunnel probed last.
+func TestFilterProfilePerTunnel(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the probe needs TCP_INFO")
+	}
+	start := func(extra string) *daemonTun {
+		peer, _ := mutePeer(t)
+		return startDaemonTun(t, fmt.Sprintf("mode: client\ncarrier: tcp\npeer: %s\n%sports:\n  - %d:20001\n", peer, extra, freeTCPPort(t)))
+	}
+	plain, probed := start(""), start("fake-sni: www.example.com\nfake-mode: auto\n")
+	waitDaemon(t, 15*time.Second, "both tunnels", func() bool { return plain.stats().OK && probed.stats().OK })
+	if fp := probed.stats().Filter; fp.Mode != "none" || !fp.Probed {
+		t.Errorf("probed tunnel: %+v, want none on an open path", fp)
+	}
+	if fp := plain.stats().Filter; fp != (wat.FilterProfile{}) {
+		t.Errorf("tunnel without fake-sni shows %+v", fp)
+	}
+	if !probed.logged("fake-mode auto: verdict none") {
+		t.Error("the verdict is missing from the tunnel's log")
 	}
 }

@@ -46,8 +46,8 @@ func TestSweepBlackholesSkipAndKill(t *testing.T) {
 	defer c2a.Close()
 	defer c2b.Close()
 
-	p1 := newPoolConn(c1a)
-	p2 := newPoolConn(c2a)
+	p1 := newPoolConn(c1a, nil)
+	p2 := newPoolConn(c2a, nil)
 	defer p1.fail()
 	defer p2.fail()
 	// Give each conn a distinct dummy *net.TCPConn pointer so the probe seam can tell them apart.

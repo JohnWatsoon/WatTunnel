@@ -29,7 +29,7 @@ func revListen(t *testing.T, flavor, addr string, key []byte) *revIran {
 		case "ws":
 			ps, err = NewWSPoolServer(addr, HTTPServerOptions{Path: "/wat"})
 		default:
-			ps, err = NewTCPPoolServer(addr)
+			ps, err = NewTCPPoolServer(addr, nil)
 		}
 		if err == nil || time.Now().After(deadline) {
 			break
@@ -259,7 +259,7 @@ func newTrustedTestPool() *TCPPoolServer {
 
 func testPoolConn(t *testing.T, ip string) *poolConn {
 	t.Helper()
-	pc := newPoolConn(&stubConn{})
+	pc := newPoolConn(&stubConn{}, nil)
 	pc.ip = ip
 	t.Cleanup(pc.fail)
 	return pc

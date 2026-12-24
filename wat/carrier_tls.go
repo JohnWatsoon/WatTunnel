@@ -30,6 +30,7 @@ type TLSClientOptions struct {
 	ECHLadder   func([]byte) ([]byte, error)     // ech ladder (2.9.0): raw DNS query in, answer out, through the tunnel
 	DialHook    func(net.Conn) (net.Conn, error) // dial hook on the raw TCP socket before TLS handshake (fake-SNI)
 	LocalAddr   net.Addr                         // client local address for multi-homing / dual-WAN bonding
+	CC          *TCPCC                           // congestion control of the TCP sockets (ws, h2 and grpc read it here too, TLS or not)
 	Frag        int                              // split the ClientHello into this many bytes per TCP segment (0 = off)
 	NoPQ        bool                             // skip the post-quantum hybrid key share, keeping the ClientHello small (2.10.4; also under -fp chrome|edge, 2.10.8)
 	Logf        func(string, ...any)             // optional: one-time notes (ECH lookups, fallbacks)
@@ -61,7 +62,7 @@ func NewTLSPoolClient(peer string, conns int, o TLSClientOptions) (*TCPPoolClien
 	if err != nil {
 		return nil, err
 	}
-	c, err := newSlotClient(addrs, conns, func(ctx context.Context, addr string) (net.Conn, error) {
+	c, err := newSlotClient(o.CC, addrs, conns, func(ctx context.Context, addr string) (net.Conn, error) {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		return eng.dial(ctx, addr)
@@ -74,7 +75,7 @@ func NewTLSPoolClient(peer string, conns int, o TLSClientOptions) (*TCPPoolClien
 
 // NewTLSPoolServer listens on addr with the given certificate and key files; empty files mean a fresh in-memory
 // self-signed ECDSA certificate.
-func NewTLSPoolServer(addr, certFile, keyFile string) (*TCPPoolServer, error) {
+func NewTLSPoolServer(addr, certFile, keyFile string, cc *TCPCC) (*TCPPoolServer, error) {
 	var cert tls.Certificate
 	var err error
 	if certFile != "" || keyFile != "" {
@@ -89,7 +90,7 @@ func NewTLSPoolServer(addr, certFile, keyFile string) (*TCPPoolServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newPoolServer(tls.NewListener(ln, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}})), nil
+	return newPoolServer(tls.NewListener(ln, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}), cc), nil
 }
 
 // SelfSignedCert makes an ECDSA P-256 certificate with realistic 90-day validity.

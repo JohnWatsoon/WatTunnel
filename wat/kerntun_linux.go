@@ -199,7 +199,7 @@ func (k *kernTun) close() {
 
 // NewKernTunClient is the client of gre-tcp (gre=true) or ipip-tcp: a tcp pool that dials through the device. peer is the
 // server's IPv4 address.
-func NewKernTunClient(gre bool, peer, srcIP string, psk []byte, conns int) (*TCPPoolClient, error) {
+func NewKernTunClient(gre bool, peer, srcIP string, psk []byte, conns int, cc *TCPCC) (*TCPPoolClient, error) {
 	pip := net.ParseIP(peer).To4()
 	if pip == nil {
 		return nil, errors.New("wat: gre-tcp and ipip-tcp want the server's bare IPv4 address as peer")
@@ -244,7 +244,7 @@ func NewKernTunClient(gre bool, peer, srcIP string, psk []byte, conns int) (*TCP
 		}
 		return conn, err
 	}, conns, func(c *TCPPoolClient) {
-		c.outerIP = peer
+		c.outerIP, c.cc = peer, cc
 		c.onClose = func() {
 			k.close()
 			<-finished // it may be making the device right now
@@ -364,7 +364,7 @@ func (k *kernTun) introduceOnce(in <-chan []byte) bool {
 // NewKernTunServer is the server of gre-tcp or ipip-tcp: a tcp pool that listens inside the device. The device points at one
 // client, the first that proves it holds the key; a second one is refused until the first has been silent for
 // kernTunStale. allow limits the client addresses (empty: any), which the pool cannot do, as it sees the inner address.
-func NewKernTunServer(gre bool, srcIP string, psk []byte, allow []netip.Prefix) (*TCPPoolServer, error) {
+func NewKernTunServer(gre bool, srcIP string, psk []byte, allow []netip.Prefix, cc *TCPCC) (*TCPPoolServer, error) {
 	k, err := newKernTun(gre, true, "", srcIP, psk)
 	if err != nil {
 		return nil, err
@@ -385,7 +385,7 @@ func NewKernTunServer(gre bool, srcIP string, psk []byte, allow []netip.Prefix) 
 		k.shutdown()
 		return nil, err
 	}
-	s := newPoolServer(ln)
+	s := newPoolServer(ln, cc)
 	k.outer = &s.outerIP
 	// A firewall that drops what it does not know (ufw) would drop the introduction; the client's address is not known yet.
 	(&fwRules{bin: "iptables", tag: k.fw.tag}).add("INPUT", "-p", k.proto(), "-j", "ACCEPT")
