@@ -6,7 +6,7 @@
 
 **تونل رمزنگاری‌شده‌ی سریع و فوق‌سبک (ایران ⇄ خارج) که در سخت‌ترین شرایط فیلترینگ هم وصل می‌ماند — حتی وقتی فقط پینگ رد می‌شود.**
 
-[![Release](https://img.shields.io/badge/release-v5.0.1-blue?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel/releases)
+[![Release](https://img.shields.io/badge/release-v5.0.2-blue?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go)](go.mod)
 ![Platform](https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-lightgrey?style=flat-square)
