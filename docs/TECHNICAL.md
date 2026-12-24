@@ -1940,7 +1940,7 @@ What happens when you switch it on:
 - **A carrier that works on IPv4 only:** the other carriers are tested over IPv6 and the best one is used. IPv4 only are
   `icmp`, `ptcp`, `spray`, `gre`, `ipip`, `gre-tcp`, `ipip-tcp`, `sit`, `6to4`, `xfrm-ipsec`, `etherip` and `l2tpv3`.
 - **A tunnel through Cloudflare** cannot be switched: it does not use the exit server's own address.
-- **If IPv6 stops working later,** auto-heal moves the tunnel back to IPv4 and the switch pages say when.
+- **If IPv6 stops working later,** auto-heal moves the tunnel back to IPv4 after about 6 minutes and the switch pages say so.
 
 Both servers need 5.0.2. With an older exit server a direct tunnel can still be switched when you give the address by hand;
 a reverse tunnel cannot. [Linux forwarding](#linux-forwarding-kernel-forward-500) needs IPv4 between the servers: on IPv6 the

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -202,6 +203,42 @@ func TestIPv6Reverse(t *testing.T) {
 	}
 	if err := ipv6Off("t", ""); err != nil || at != h4 || ymlOf("t") != yml || *restarts != 0 {
 		t.Fatalf("off: %v, the exit dials %s, %d restarts here", err, at, *restarts)
+	}
+	// auto-heal follows an exit server that went back to IPv4 by itself, and only then
+	_ = ipv6On("t", "")
+	if followReverse("t"); !IPv6Of("t").Link {
+		t.Fatal("heal switched off a link that is on IPv6")
+	}
+	at = h4
+	if followReverse("t"); IPv6Of("t").Link || IPv6Of("t").Note == "" || ymlOf("t") != yml {
+		t.Fatalf("heal did not follow the exit server:\n%s", ymlOf("t"))
+	}
+}
+
+// A switch killed during its carrier test leaves NAME.ip6 behind while the link never moved. Heal removes it, but not
+// while a switch is running, and not from a tunnel that is on IPv6.
+func TestHealForgetsAKilledSwitch(t *testing.T) {
+	yml := "mode: client\ncarrier: icmp\npeer: " + x4 + "\n"
+	ip6Env(t, yml, nil)
+	ip6Test = func(n string) error {
+		if healIPv6(true); runtime.GOOS == "linux" && !IPv6Of(n).Link { // the lock is a Linux one
+			t.Error("heal ended a switch that is running")
+		}
+		if err := ipv6Cmd(n, "fallback", ""); runtime.GOOS == "linux" && err == nil {
+			t.Error("two switches of one tunnel at once")
+		}
+		return nil
+	}
+	_ = ipv6On("t", "")
+	setIP6Pair("t", x4, x6, "")
+	if healIPv6(true); IPv6Of("t").Link || ymlOf("t") != yml {
+		t.Fatalf("the switch still says IPv6:\n%s", ymlOf("t"))
+	}
+	_ = SetValue("t", "carrier", "tls")
+	_ = SetValue("t", "peer", JoinHP(x6, "443"))
+	setIP6Pair("t", x4, x6, "")
+	if healIPv6(true); !IPv6Of("t").Link {
+		t.Fatal("heal switched off a tunnel that is on IPv6")
 	}
 }
 

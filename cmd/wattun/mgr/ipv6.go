@@ -73,6 +73,16 @@ func mainHost(h string) string {
 	return h
 }
 
+// lockIPv6 allows one switch of N at a time and tells heal that one is running. The kernel drops the lock when the
+// switch's process dies, so what a killed one left behind is seen as that.
+func lockIPv6(n string) (func(), error) {
+	unlock, ok := lockTest(n + ".ip6")
+	if !ok {
+		return nil, fmt.Errorf("IPv6 of %s is being switched already", n)
+	}
+	return unlock, nil
+}
+
 // swapHost replaces host FROM by TO in a peer value ("host:port", a bare host, or a comma list).
 func swapHost(val, from, to string) string {
 	parts := strings.Split(val, ",")
@@ -223,6 +233,11 @@ var (
 // ipv6On moves N's link to IPv6. ADDR is the exit server's IPv6 address, "" = ask the exit server. On any failure the
 // tunnel is back where it was.
 func ipv6On(n, addr string) error {
+	unlock, err := lockIPv6(n)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	st := IPv6Of(n)
 	switch {
 	case st == nil:
@@ -235,7 +250,6 @@ func ipv6On(n, addr string) error {
 	}
 	addr = strings.Trim(addr, "[]")
 	if addr == "" {
-		var err error
 		if addr, err = exitIPv6(n); err != nil {
 			return err
 		}
@@ -269,7 +283,10 @@ func ipv6On(n, addr string) error {
 		return nil
 	}
 	if moved, err := ip6Swap(n, old, addr); err != nil || moved == 0 {
-		return back(fmt.Errorf("could not find the exit server's address %s in %s.yml (%v), nothing changed", old, n, err))
+		if err == nil {
+			err = fmt.Errorf("%s.yml has no line with the exit server's address %s that only carriers with IPv6 use", n, old)
+		}
+		return back(fmt.Errorf("nothing changed: %v", err))
 	}
 	Hint("Connecting to " + addr + " ...")
 	if err := ip6Restart(n); err != nil || !ip6Link(n, 25) {
@@ -308,6 +325,11 @@ func ipv6ByTest(n, old, addr string, back func(error) error) error {
 // ipv6Off moves N's link back to IPv4. NOTE is auto-heal's reason: then a tunnel that does not come up on IPv4 either
 // goes back to IPv6, since IPv6 was not what broke it.
 func ipv6Off(n, note string) error {
+	unlock, err := lockIPv6(n)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	old, addr := ip6Pair(n)
 	if addr == "" {
 		if st := IPv6Of(n); st != nil && st.Link {
@@ -550,11 +572,11 @@ func noteReverseMove(n, old, ip string) {
 // healIPv6 runs with every heal pass. On the exit server: a reverse tunnel whose IPv6 link stays down for 6 checks tries
 // the IPv4 address again. On the entry server (SLOW pass): it follows an exit server that did so.
 func healIPv6(slow bool) {
+	up := func(x string) bool { m := linkStats(x); return m != nil && get(m, "alive") == "true" }
 	fs, _ := filepath.Glob(filepath.Join(P.Conf, "*.raddr"))
 	for _, f := range fs {
 		n := strings.TrimSuffix(filepath.Base(f), ".raddr")
 		u, down := reverseUnit(n), filepath.Join(P.Run, n+".raddr.down")
-		up := func(x string) bool { m := linkStats(x); return m != nil && get(m, "alive") == "true" }
 		if !IsActive(Unit(u)) || up(u) || up(n) { // up(n): the entry server uses the direct half
 			_ = os.Remove(down)
 			continue
@@ -577,16 +599,39 @@ func healIPv6(slow bool) {
 			_ = os.Remove(f)
 			continue
 		}
-		if !IsReverse(n) {
-			continue
+		unlock, err := lockIPv6(n)
+		if err != nil {
+			continue // a switch is running: its file is right only at the end
 		}
+		if !IsReverse(n) {
+			ip6Tidy(n) // a switch that was killed during its carrier test left the file behind
+		} else if up(n) {
+			followReverse(n)
+		}
+		unlock()
+	}
+}
+
+// followReverse switches entry tunnel N off IPv6 when its exit server dials this server's IPv4 address.
+func followReverse(n string) {
+	at := make(chan string, 1)
+	go func() {
 		p, code, err := kharejCall(n, "reverse.address", map[string]any{"name": KharejTwin(n, nil)}, true)
-		pending, _ := p["pending"].(bool)
-		if at, _ := p["ip"].(string); err == nil && code == scepterCodeOK && !pending && isIPv4(at) {
+		if pending, _ := p["pending"].(bool); err != nil || code != scepterCodeOK || pending {
+			at <- ""
+			return
+		}
+		ip, _ := p["ip"].(string)
+		at <- ip
+	}()
+	select {
+	case ip := <-at:
+		if isIPv4(ip) {
 			v4, v6 := ip6Pair(n)
 			_, _ = ip6Swap(n, v6, v4)
-			setIP6Pair(n, "", "", "The exit server went back to IPv4: the link over IPv6 stopped working.")
+			setIP6Pair(n, "", "", "The link is back on IPv4: the exit server could not reach this server over IPv6.")
 			envLogger("wattun-heal", n+" is back on IPv4: the exit server could not reach this server over IPv6")
 		}
+	case <-time.After(10 * time.Second): // a link that just died answers after minutes, and heal holds the manager's lock
 	}
 }

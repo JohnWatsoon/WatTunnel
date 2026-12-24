@@ -836,6 +836,9 @@ func (s *Server) apiNew(c *call) {
 		if in.Name != "" {
 			a = append(a, "--name", in.Name)
 		}
+		if in.IPv6 {
+			a = append(a, "--ipv6")
+		}
 		if len(in.Use) > 0 {
 			return append(a, "--use", strings.Join(in.Use, ","), "--yes")
 		}
@@ -849,9 +852,6 @@ func (s *Server) apiNew(c *call) {
 		}
 		if in.Carrier == "udp-hop" {
 			a = append(a, "--udp-hop", "12")
-		}
-		if in.IPv6 {
-			a = append(a, "--ipv6")
 		}
 		return append(a, "--yes")
 	}

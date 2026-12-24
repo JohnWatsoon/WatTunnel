@@ -412,8 +412,18 @@ func TestApiNewUDPHop(t *testing.T) {
 	if !slices.Contains(fakeCalls, "create udp 443") {
 		t.Fatalf("udp-hop must create udp on exit server: calls=%v", fakeCalls)
 	}
-	if !slices.ContainsFunc(fakeCalls, func(c string) bool { return strings.Contains(c, "--udp-hop 12 --ipv6") }) {
+	if !slices.ContainsFunc(fakeCalls, func(c string) bool { return strings.Contains(c, "--ipv6 --udp-hop 12") }) {
 		t.Fatalf("udp-hop must pass --udp-hop 12 (and the IPv6 switch) to iran manager: calls=%v", fakeCalls)
+	}
+	// "Tested just now" takes another way through the arguments and must keep the switch too
+	if w := do(s, "POST", api+"new", `{"where":"both","via":"1.2.3.4","carrier":"auto","use":["tls/d"],"map":"443","ipv6":true}`, xr, ck); w.Code != 200 {
+		t.Fatalf("new from a test: %d %s", w.Code, w.Body)
+	}
+	for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !slices.ContainsFunc(fakeCalls, func(c string) bool { return strings.Contains(c, "--ipv6 --use tls/d --yes") }) {
+		t.Fatalf("the IPv6 switch got lost with tested carriers: calls=%v", fakeCalls)
 	}
 	if w := do(s, "POST", api+"tunnels/none/ipv6", `{"on":true}`, xr, ck); w.Code != 400 {
 		t.Fatalf("ipv6 on an unknown tunnel: %d %s", w.Code, w.Body)
