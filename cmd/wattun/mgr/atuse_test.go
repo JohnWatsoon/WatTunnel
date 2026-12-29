@@ -1,7 +1,10 @@
 package mgr
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -34,5 +37,36 @@ func TestAtUseTested(t *testing.T) {
 	}
 	if _, err := atUseTested(tok, "no such carrier"); err == nil {
 		t.Fatal("an unknown label must be refused")
+	}
+}
+
+func TestAutoSavedRowsDeduplicatesRefined(t *testing.T) {
+	scepterCarrierTestConf(t)
+	if at, preset, byLabel, rows := autoSavedRows("missing"); at != 0 || preset != "" || len(byLabel) != 0 || len(rows) != 0 {
+		t.Fatalf("expected empty result for missing .atres, got at=%d preset=%q len=%d", at, preset, len(byLabel))
+	}
+	content := strings.Join([]string{
+		"t=1798549011 preset=custom",
+		"ok|tcp|15.8|15.5|97",
+		"ok|udp|16.3|14.5|101",
+		"fail|grpc|timeout",
+		"ok|tcp|27.0|27.1|92",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(P.Conf, "test.atres"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at, preset, byLabel, rows := autoSavedRows("test")
+	if at != 1798549011 || preset != "custom" {
+		t.Fatalf("got header at=%d preset=%q", at, preset)
+	}
+	if len(rows) != 4 || len(byLabel) != 3 {
+		t.Fatalf("got rows=%d dedup=%d, want 4/3", len(rows), len(byLabel))
+	}
+	if v := byLabel["tcp"]; !v.OK || v.Down != 27.0 || v.Up != 27.1 || v.RTT != 92 {
+		t.Fatalf("expected refined tcp row 27.0/27.1/92, got %+v", v)
+	}
+	if f := byLabel["grpc"]; f.OK || f.Why != "timeout" {
+		t.Fatalf("expected failed grpc row with why=timeout, got %+v", f)
 	}
 }
