@@ -3269,14 +3269,11 @@ func autoIranFront(tok Token) (atChoice, error) {
 	return ch, nil
 }
 
-// atPickFromSaved maps the saved ATROW lines of FROM (the pairing link just tested) onto the new tunnel's TOK
-// variants, ranks them, and lets atChoose pick — interactive table for a terminal, or best / bond unattended
-// (4.5.5). Later rows for the same label (autoRefine re-measures) overwrite earlier screening rows.
-func atPickFromSaved(tok Token, from string, nonInteractive bool, niPick string) (atChoice, error) {
-	var c atChoice
-	_, savedPreset, rows := AutoResults(from)
+// autoSavedRows reads NAME.atres and deduplicates rows by label so refined rows overwrite earlier screening rows.
+func autoSavedRows(name string) (int64, string, map[string]result, []string) {
+	at, preset, rows := AutoResults(name)
 	if len(rows) == 0 {
-		return c, fmt.Errorf("no saved test results for %s", from)
+		return at, preset, nil, nil
 	}
 	byLabel := map[string]result{}
 	for _, row := range rows {
@@ -3296,6 +3293,18 @@ func atPickFromSaved(tok Token, from string, nonInteractive bool, niPick string)
 		case "fail":
 			byLabel[f[1]] = result{Why: strings.Join(f[2:], "|")}
 		}
+	}
+	return at, preset, byLabel, rows
+}
+
+// atPickFromSaved maps the saved ATROW lines of FROM (the pairing link just tested) onto the new tunnel's TOK
+// variants, ranks them, and lets atChoose pick — interactive table for a terminal, or best / bond unattended
+// (4.5.5). Later rows for the same label (autoRefine re-measures) overwrite earlier screening rows.
+func atPickFromSaved(tok Token, from string, nonInteractive bool, niPick string) (atChoice, error) {
+	var c atChoice
+	_, savedPreset, byLabel, rows := autoSavedRows(from)
+	if len(rows) == 0 {
+		return c, fmt.Errorf("no saved test results for %s", from)
 	}
 	if atPreset = orStr(savedPreset, "normal"); atPreset == "custom" || !atTestOK(atPreset) {
 		atPreset = "all" // the ticked rows are not saved; every row it can have is among these. Same for a test that is gone
@@ -3827,6 +3836,79 @@ func atTuneExtra(ch *atChoice, tune string) {
 	}
 }
 
+// autoSwitchFromSaved offers the tunnel's saved .atres table before running a fresh carrier test.
+func autoSwitchFromSaved(name string, tok Token) (bool, error) {
+	at, savedPreset, byLabel, _ := autoSavedRows(name)
+	if len(byLabel) == 0 {
+		return false, nil
+	}
+	okN := 0
+	for _, r := range byLabel {
+		if r.OK {
+			okN++
+		}
+	}
+	if okN == 0 {
+		return false, nil
+	}
+	age := "previously"
+	if at > 0 {
+		d := time.Since(time.Unix(at, 0)).Round(time.Minute)
+		if d < time.Minute {
+			age = "just now"
+		} else {
+			age = d.String() + " ago"
+		}
+	}
+	Say(fmt.Sprintf("  Saved carrier test from %s (%d working, preset: %s)", age, okN, atPresetLabel(savedPreset)))
+	Say("    1) Open saved results (switch or bond without re-testing)")
+	Say("    2) Run a fresh carrier test")
+	choice := strings.TrimSpace(strings.ToLower(Ask("Choice", "1")))
+	switch choice {
+	case "", "1", "s", "saved":
+	case "2", "n", "new", "retest":
+		return false, nil
+	default:
+		Warn("Cancelled.")
+		return true, nil
+	}
+	if atPreset = orStr(savedPreset, "normal"); atPreset == "custom" || !atTestOK(atPreset) {
+		atPreset = "all"
+	}
+	autoVariants(tok)
+	ar = make([]result, len(av))
+	for i := range av {
+		if r, ok := byLabel[av[i].Label]; ok {
+			ar[i] = r
+		}
+	}
+	rank := atRank(av, ar, "")
+	if len(rank) == 0 {
+		atResetRunState()
+		atTunnel = name
+		atSkip = atSkipReverseKeys(name)
+		atQuiet = false
+		atMB = 8
+		Hint("Saved results do not match this tunnel's current plan; running a fresh test instead.")
+		return false, nil
+	}
+	atTable(Stdout, av, ar, rank, 8, 0)
+	sel, cerr := atChoose(rank, false, "")
+	if cerr != nil {
+		Warn("No change.")
+		return true, nil
+	}
+	labels := make([]string, 0, len(sel))
+	for _, i := range sel {
+		labels = append(labels, av[i].Label)
+	}
+	if !Confirm(fmt.Sprintf("Switch '%s' to %s? (open connections drop)", name, strings.Join(labels, " + ")), true) {
+		Warn("No change.")
+		return true, nil
+	}
+	return true, autoUse(name, strings.Join(labels, ","))
+}
+
 // auto_test_cmd — re-run the test for an existing auto Iran tunnel, offer to switch.
 func autoTestCmd(name string) error {
 	if Role(name) != "Iran" {
@@ -3864,6 +3946,11 @@ func autoTestCmd(name string) error {
 	atQuiet = false
 	atMB = 8
 	Hint("Current: " + autoCurrentKey(name) + " · live tunnel untouched")
+	if !NonInteractive && ft == nil {
+		if handled, err := autoSwitchFromSaved(name, tok); handled || err != nil {
+			return err
+		}
+	}
 	if machineOut() { // the panel and scripts: which tunnel the result rows belong to
 		fmt.Fprintf(Stdout, "TUNNEL=%s\n", name)
 	}
