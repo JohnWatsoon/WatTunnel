@@ -1,6 +1,7 @@
 package mgr
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
@@ -228,7 +229,41 @@ var (
 	ip6Link    = waitLink
 	ip6Test    = autoTestCmd
 	ip6Here    = sysutil.PublicIPv6
+	ip6Probe   = sysutil.ProbeLocalIPv6
 )
+
+func setOrUnsetSrcIP(n, v string) {
+	if v == "" {
+		UnsetValue(n, "src-ip")
+	} else {
+		SetValue(n, "src-ip", v)
+	}
+}
+
+// pickWorkingIPv6 chooses an explicit IPv6 src-ip if given, or probes all local
+// IPv6 addresses in parallel against target so broken DHCPv6/SLAAC addresses
+// are skipped automatically.
+func pickWorkingIPv6(prev, target string) string {
+	if raw := strings.Trim(strings.TrimSpace(NI.SrcIP), "[]"); raw != "" {
+		if ip := net.ParseIP(raw); ip != nil && ip.To4() == nil {
+			return ip.String()
+		}
+	}
+	if isIPv6(prev) {
+		return prev
+	}
+	if ip6Probe == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, r := range ip6Probe(ctx, target) {
+		if r.OK && isIPv6(r.IP) {
+			return r.IP
+		}
+	}
+	return ""
+}
 
 // ipv6On moves N's link to IPv6. ADDR is the exit server's IPv6 address, "" = ask the exit server. On any failure the
 // tunnel is back where it was.
@@ -265,9 +300,21 @@ func ipv6On(n, addr string) error {
 	if old == "" {
 		return fmt.Errorf("the exit server's IPv4 address is not known, so there would be no way back: wait until %s is up and try again", n)
 	}
+	prevSrc := Cfg(n, "src-ip")
+	if !IsReverse(n) {
+		useSrc := pickWorkingIPv6(prevSrc, addr)
+		if useSrc != "" && useSrc != prevSrc {
+			Hint("Using working local IPv6 " + useSrc + " ...")
+			setOrUnsetSrcIP(n, useSrc)
+		} else if useSrc == "" && prevSrc != "" && !isIPv6(prevSrc) {
+			// Clear an IPv4 src-ip so dialing the IPv6 peer can bind IPv6.
+			setOrUnsetSrcIP(n, "")
+		}
+	}
 	setIP6Pair(n, old, addr, "")
 	back := func(err error) error {
 		_, _ = ip6Swap(n, addr, old)
+		setOrUnsetSrcIP(n, prevSrc)
 		setIP6Pair(n, "", "", "")
 		return err
 	}
@@ -351,7 +398,12 @@ func ipv6Off(n, note string) error {
 		Ok(n + " is on IPv4.")
 		return nil
 	}
+	prevSrc := Cfg(n, "src-ip")
+	if isIPv6(prevSrc) {
+		setOrUnsetSrcIP(n, "")
+	}
 	if _, err := ip6Swap(n, addr, old); err != nil {
+		setOrUnsetSrcIP(n, prevSrc)
 		return err
 	}
 	if err := ip6Restart(n); err != nil {
@@ -360,6 +412,7 @@ func ipv6Off(n, note string) error {
 	up := ip6Link(n, 25)
 	if !up && note != "" {
 		_, _ = ip6Swap(n, old, addr)
+		setOrUnsetSrcIP(n, prevSrc)
 		_ = ip6Restart(n)
 		return fmt.Errorf("%s does not connect over IPv4 either, so it stays on IPv6", n)
 	}
