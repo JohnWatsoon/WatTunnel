@@ -70,7 +70,7 @@ const autoTuneBondPool = "conns:4,8,32,64"
 const autoTuneReverse = "conns:4,8,32" // -sessions is refused in reverse mode
 const autoTunePool = "sessions:1,2,4,8,16 conns:4,8,32,64"
 
-const autoVarDirect = "icmp udp tcp tls wss h2 grpc ws h2c gre ipip" // bash AUTO_VAR_DIRECT (3.3.9-4.0.2 lost wss h2 grpc)
+const autoVarDirect = "icmp udp tcp tls wss h2 grpc ws h2c gre gre-plain ipip" // bash AUTO_VAR_DIRECT (3.3.9-4.0.2 lost wss h2 grpc)
 const autoVarCDN = "wss grpc"
 const autoVarReverse = "icmp udp tcp tls ws wss h2 h2c grpc" // 4.5.7: includes udp reverse
 const autoVarAnti = "tcp tls wss"                            // 4.5.7: 3 distinct wire shapes (raw TCP mimic, plain TLS, HTTPS/WS); drops cleartext ws/h2c and TLS-hello duplicates h2/grpc
@@ -130,7 +130,7 @@ func carrierMinVer(c string) string {
 		return "5.0.0"
 	case c == "ptcp" || c == "spray":
 		return "3.4.3"
-	case c == "gre" || c == "ipip":
+	case c == "gre" || c == "gre-plain" || c == "ipip":
 		return "3.2.0"
 	case isShapedRaw(c) || isShapedUDP(c):
 		return "3.3.0"
@@ -545,7 +545,7 @@ func autoExtPlanEntries(excl []string) (entries, note string) {
 			note += "  spray: no free range of 1000 UDP ports, skipped.\n"
 		}
 	}
-	for _, c := range []string{"gre-tcp", "ipip-tcp"} {
+	for _, c := range []string{"gre-tcp", "gre-tcp-plain", "ipip-tcp"} {
 		if carrierOkHere(c) {
 			out = append(out, c)
 		}
@@ -2361,7 +2361,7 @@ func atTuneKnobs(kind, carrier string) string {
 		return autoTuneBondPool
 	case "reverse":
 		return autoTuneReverse
-	case "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre-tcp", "ipip-tcp":
+	case "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre-tcp", "gre-tcp-plain", "ipip-tcp":
 		return autoTunePool
 	}
 	return ""

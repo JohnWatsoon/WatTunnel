@@ -177,8 +177,10 @@ func pickCarrier(auto bool, head func(io.Writer)) string {
 	add("", "h2", "HTTP/2")
 	add("0", "h2c", "HTTP/2 without TLS (a CDN or proxy that ends TLS)")
 	add("", "gre", "GRE (IP protocol 47); raw IP like icmp, root and Linux only")
+	add("", "gre-plain", "GRE without key (4-byte header); for routes that drop keyed GRE")
 	add("", "ipip", "IP-in-IP (protocol 4); raw IP like icmp, root and Linux only")
 	add("", "gre-tcp", "tcp inside a GRE tunnel that Linux builds; faster than gre with less CPU (5.0.0 both ends)")
+	add("", "gre-tcp-plain", "tcp inside an unkeyed GRE tunnel that Linux builds; for routes that drop keyed GRE")
 	add("", "ipip-tcp", "tcp inside an IP-in-IP tunnel that Linux builds (5.0.0 both ends)")
 	add("m", "more…", "13 shaped carriers · both ends 3.3.0 · single carrier only")
 	h := func(w io.Writer) {
@@ -1440,7 +1442,7 @@ func sessionsCarrierOK(c string) bool {
 		return false
 	}
 	switch c {
-	case "udp", "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre-tcp", "ipip-tcp":
+	case "udp", "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre-tcp", "gre-tcp-plain", "ipip-tcp":
 		return true
 	}
 	return false

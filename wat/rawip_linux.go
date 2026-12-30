@@ -23,8 +23,9 @@ import (
 type RawIPIO struct {
 	c        *net.IPConn
 	gre      bool
+	noKey    bool
 	server   bool
-	key      uint32    // GRE key
+	key      uint32    // GRE key (unused when noKey is true)
 	in       [2]uint32 // inner IPv4 addresses: [0] the client's, [1] the server's
 	sport    [2]uint16 // inner UDP source port per side
 	dst      net.Addr
@@ -37,15 +38,18 @@ type RawIPIO struct {
 }
 
 // rawIPProfile: 1400 on the wire like udp, minus the GRE/inner headers this carrier adds (outer IP and the inner
-// IPv4+UDP are 28 bytes, GRE with a key 8 more).
-func rawIPProfile(gre bool) Profile {
+// IPv4+UDP are 28 bytes, GRE with a key 8 more, unkeyed GRE 4 more).
+func rawIPProfile(gre, noKey bool) Profile {
 	if gre {
+		if noKey {
+			return Profile{MTU: 1400 - 32, InitBps: 8e6}
+		}
 		return Profile{MTU: 1400 - 36, InitBps: 8e6}
 	}
 	return Profile{MTU: 1400 - 28, InitBps: 8e6}
 }
 
-func (r *RawIPIO) Profile() Profile { return rawIPProfile(r.gre) }
+func (r *RawIPIO) Profile() Profile { return rawIPProfile(r.gre, r.noKey) }
 
 var rawIPBufs = sync.Pool{New: func() any { b := make([]byte, 0, 2048); return &b }}
 
@@ -67,6 +71,16 @@ func rawIPIdent(key []byte) (gk uint32, in [2]uint32, sport [2]uint16) {
 // NewRawIPIO opens the gre (gre=true) or ipip carrier. peerIP is the fixed peer of a client; a server answers
 // whatever address a session authenticates from.
 func NewRawIPIO(gre, server bool, peerIP, srcIP string, key []byte) (*RawIPIO, error) {
+	return newRawIPIO(gre, false, server, peerIP, srcIP, key)
+}
+
+// NewRawIPIOUnkeyed opens an unkeyed GRE (4-byte header 0x0000 0800, no K bit or key field) carrier for routes
+// whose intermediate firewalls/NATs drop keyed GRE while passing standard unkeyed GRE.
+func NewRawIPIOUnkeyed(server bool, peerIP, srcIP string, key []byte) (*RawIPIO, error) {
+	return newRawIPIO(true, true, server, peerIP, srcIP, key)
+}
+
+func newRawIPIO(gre, noKey, server bool, peerIP, srcIP string, key []byte) (*RawIPIO, error) {
 	proto := "ip4:4"
 	if gre {
 		proto = "ip4:47"
@@ -91,9 +105,13 @@ func NewRawIPIO(gre, server bool, peerIP, srcIP string, key []byte) (*RawIPIO, e
 	if err != nil {
 		return nil, err
 	}
-	r := &RawIPIO{c: c, gre: gre, server: server, rbuf: make([]byte, 2048), hdrBytes: 28}
+	r := &RawIPIO{c: c, gre: gre, noKey: noKey, server: server, rbuf: make([]byte, 2048), hdrBytes: 28}
 	if gre {
-		r.hdrBytes = 36
+		if noKey {
+			r.hdrBytes = 32
+		} else {
+			r.hdrBytes = 36
+		}
 	}
 	r.key, r.in, r.sport = rawIPIdent(key)
 	if !server {
@@ -101,7 +119,7 @@ func NewRawIPIO(gre, server bool, peerIP, srcIP string, key []byte) (*RawIPIO, e
 	}
 	c.SetReadBuffer(8 << 20)
 	c.SetWriteBuffer(8 << 20)
-	if err := attachFilter(c, rawIPFilter(gre, r.key, r.in[r.me()])); err != nil {
+	if err := attachFilter(c, rawIPFilter(gre, noKey, r.key, r.in[r.me()])); err != nil {
 		c.Close()
 		return nil, err
 	}
@@ -140,8 +158,20 @@ func attachFilter(c syscall.Conn, ins []bpf.Instruction) error {
 	return serr
 }
 
-// rawIPFilter accepts gre packets with our key and flags, or ipip packets, whose inner destination is this end.
-func rawIPFilter(gre bool, key, myInner uint32) []bpf.Instruction {
+// rawIPFilter accepts gre packets with our key and flags (or unkeyed 0x00000800 when noKey), or ipip packets,
+// whose inner destination is this end.
+func rawIPFilter(gre, noKey bool, key, myInner uint32) []bpf.Instruction {
+	if gre && noKey {
+		return []bpf.Instruction{
+			bpf.LoadMemShift{Off: 0},
+			bpf.LoadIndirect{Off: 0, Size: 4}, // flags (0x0000) + protocol (0x0800)
+			bpf.JumpIf{Cond: bpf.JumpEqual, Val: 0x00000800, SkipFalse: 2},
+			bpf.LoadIndirect{Off: 4 + 16, Size: 4}, // inner IPv4 destination
+			bpf.JumpIf{Cond: bpf.JumpEqual, Val: myInner, SkipTrue: 1},
+			bpf.RetConstant{Val: 0},
+			bpf.RetConstant{Val: 0xffff},
+		}
+	}
 	if gre {
 		return []bpf.Instruction{
 			bpf.LoadMemShift{Off: 0},
@@ -168,8 +198,12 @@ func rawIPFilter(gre bool, key, myInner uint32) []bpf.Instruction {
 func (r *RawIPIO) frame(b, p []byte) []byte {
 	me, peer := r.me(), 1-r.me()
 	if r.gre {
-		b = binary.BigEndian.AppendUint32(b, 0x20000800)
-		b = binary.BigEndian.AppendUint32(b, r.key)
+		if r.noKey {
+			b = binary.BigEndian.AppendUint32(b, 0x00000800)
+		} else {
+			b = binary.BigEndian.AppendUint32(b, 0x20000800)
+			b = binary.BigEndian.AppendUint32(b, r.key)
+		}
 	}
 	ih := len(b)
 	tot := 28 + len(p)

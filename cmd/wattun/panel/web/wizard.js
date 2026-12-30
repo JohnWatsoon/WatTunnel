@@ -5,7 +5,7 @@ import {SOLO} from './jobs.js';
 import {carLabel,testPick,carrierPick} from './carriers.js';
 const CDN=new Set(['wss','grpc','ws']);
 /* carriers that cannot cross IPv6 */
-const V4=new Set(['icmp','ptcp','spray','gre','ipip','sit','6to4','xfrm-ipsec','etherip','l2tpv3','gre-tcp','ipip-tcp']);
+const V4=new Set(['icmp','ptcp','spray','gre','gre-plain','ipip','sit','6to4','xfrm-ipsec','etherip','l2tpv3','gre-tcp','gre-tcp-plain','ipip-tcp']);
 /* a wat1: token's fields (carrier|peer|key|path|sni|icmp-type|allowed-ports|reverse|auto-plan|pair): only what the dialog
    shows; the key never leaves this function */
 export function decodeTok(t){t=(t||'').trim();if(!/^wat1:\S+$/.test(t))return null;try{const f=atob(t.slice(5).replace(/-/g,'+').replace(/_/g,'/')).split('|');if(f.length<6)return null;const plan=f[8]||'',d=(/(?:^|;)d=([^;]*)/.exec(plan)||[])[1]||'';

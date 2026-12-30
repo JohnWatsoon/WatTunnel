@@ -601,7 +601,7 @@ var revLegs = map[string]bool{"tcp": true, "tls": true, "ws": true, "wss": true,
 // carriers, ptcp and spray).
 var bondableCarriers = map[string]bool{
 	"icmp": true, "udp": true, "tcp": true, "tls": true, "ws": true, "wss": true,
-	"h2": true, "h2c": true, "grpc": true, "gre": true, "ipip": true,
+	"h2": true, "h2c": true, "grpc": true, "gre": true, "gre-plain": true, "ipip": true,
 }
 
 func (s *Server) apiTunnelTool(c *call) {
@@ -782,8 +782,8 @@ func (s *Server) apiDelete(c *call) {
 // ---- new tunnel ----
 
 var kharejCarriers = map[string]bool{"auto": true, "wss": true, "grpc": true, "tcp": true, "tls": true, "ws": true,
-	"h2": true, "h2c": true, "udp": true, "udp-hop": true, "icmp": true, "ptcp": true, "spray": true, "gre": true, "ipip": true,
-	"gre-tcp": true, "ipip-tcp": true,
+	"h2": true, "h2c": true, "udp": true, "udp-hop": true, "icmp": true, "ptcp": true, "spray": true, "gre": true, "gre-plain": true, "ipip": true,
+	"gre-tcp": true, "gre-tcp-plain": true, "ipip-tcp": true,
 	"reverse-tcp": true, "reverse-tls": true, "reverse-wss": true, "reverse-ws": true, "reverse-grpc": true,
 	"reverse-h2": true, "reverse-h2c": true, "reverse-udp": true}
 

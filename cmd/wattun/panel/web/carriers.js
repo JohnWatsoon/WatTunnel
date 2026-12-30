@@ -5,8 +5,8 @@ import {h,ico,btn,seg,RM} from './ui.js';
 export const CAR=[
   ['tcp','TCP','fastest if it passes','Everyday','dr'],['tls','TLS','like a secure site','Everyday','dr'],['udp','UDP','quick, no handshake','Everyday','dr'],['icmp','Ping','if only ping passes','Everyday','dr'],
   ['wss','WebSocket TLS','like a web app','Web','dcr'],['h2','HTTP/2','like a modern site','Web','dr'],['grpc','gRPC','like a mobile app','Web','dcr'],['ws','WebSocket','plain, without TLS','Web','dr'],['h2c','HTTP/2 plain','without TLS','Web','dr'],
-  ['udp-hop','UDP hop','changes its port','Raw','d'],['ptcp','Raw TCP','TCP, no connection','Raw','d'],['spray','Spray','over many ports','Raw','d'],['gre','GRE','what routers use','Raw','d'],['ipip','IPIP','IP inside IP','Raw','d'],
-  ['gre-tcp','GRE + TCP','built by Linux, less CPU','Raw','d'],['ipip-tcp','IPIP + TCP','built by Linux, less CPU','Raw','d']];
+  ['udp-hop','UDP hop','changes its port','Raw','d'],['ptcp','Raw TCP','TCP, no connection','Raw','d'],['spray','Spray','over many ports','Raw','d'],['gre','GRE','what routers use','Raw','d'],['gre-plain','GRE plain','unkeyed 4-byte GRE','Raw','d'],['ipip','IPIP','IP inside IP','Raw','d'],
+  ['gre-tcp','GRE + TCP','built by Linux, less CPU','Raw','d'],['gre-tcp-plain','GRE + TCP plain','unkeyed kernel GRE + TCP','Raw','d'],['ipip-tcp','IPIP + TCP','built by Linux, less CPU','Raw','d']];
 const SHAPES=['sit','6to4','xfrm-ipsec','etherip','l2tpv3','fou-gre','gue-ipip','vxlan','geneve','dnscrypt-udp','ntp-direct','openvpn-dco','srtp-direct'];
 const GROUPS=[['Everyday','the first ones to try'],['Web','looks like browsing'],['Raw','for routes that block ordinary traffic']];
 export const carLabel=k=>(CAR.find(c=>c[0]===k)||[k,k])[1];
@@ -29,7 +29,7 @@ export function testPick(o={}){const ext=o.ext!==false;let cur=o.cur||'normal';c
     const paint=()=>{cells.forEach(([k,c])=>c.setAttribute('aria-checked',sel.has(k)));every.textContent=sel.size===cells.length?'Clear all':'Select all';cnt()};
     const col=(kind,l)=>h('button.lk',{type:'button','aria-label':'Tick or clear the column '+l,onclick:()=>{const ks=cells.map(c=>c[0]).filter(k=>k.split('/')[1]===kind),all=ks.every(k=>sel.has(k));ks.forEach(k=>all?sel.delete(k):sel.add(k));paint()}},l);
     const line=([k,n,d,,kinds])=>{const id=k==='udp-hop'?'udp/d/hop':k+'/d';return h('div.cpr',null,h('span',null,h('b',null,n),h('span.dim',null,d)),mk(id,n+' direct'),kinds.includes('r')&&o.rev!==false?mk(k+'/r',n+' reverse'):h('i'),kinds.includes('c')?mk(k+'/c',n+' through Cloudflare'):h('i'))};
-    const rows=CAR.filter(c=>ext||!['ptcp','spray','gre-tcp','ipip-tcp'].includes(c[0])).map(line);if(ext)rows.push(h('div.cpr.cph',null,h('span.mut',null,'Disguises'),h('i'),h('i'),h('i')),...SHAPES.map(k=>line([k,k,'','','d'])));
+    const rows=CAR.filter(c=>ext||!['ptcp','spray','gre-tcp','gre-tcp-plain','ipip-tcp'].includes(c[0])).map(line);if(ext)rows.push(h('div.cpr.cph',null,h('span.mut',null,'Disguises'),h('i'),h('i'),h('i')),...SHAPES.map(k=>line([k,k,'','','d'])));
     paint();return h('div.cpl',null,h('div.cpr.cph.top',null,every,col('d','Direct'),o.rev===false?h('i'):col('r','Reverse'),col('c','Cloudflare')),h('div.cps',null,rows))}
   cnt();box.value=()=>cur==='custom'?{carriers:[...sel]}:{test:cur};box.name=()=>cur;
   box.wrong=()=>cur==='custom'&&!sel.size?'Tick at least one carrier to test':'';box.needsDomain=()=>cur==='custom'&&[...sel].every(k=>k.endsWith('/c'));return box}

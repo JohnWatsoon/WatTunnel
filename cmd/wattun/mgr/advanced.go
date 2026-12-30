@@ -87,10 +87,10 @@ func vSessions(s, car string, rev bool) bool {
 		return false
 	}
 	switch car {
-	case "udp", "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre-tcp", "ipip-tcp":
+	case "udp", "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre-tcp", "gre-tcp-plain", "ipip-tcp":
 		return true
 	}
-	Err("sessions > 1 needs one udp/tcp/tls/ws/wss/h2/h2c/grpc/gre-tcp/ipip-tcp carrier, not '" + car + "' (bonds, icmp/gre/ipip and the F19 shapes run one session).")
+	Err("sessions > 1 needs one udp/tcp/tls/ws/wss/h2/h2c/grpc/gre-tcp/gre-tcp-plain/ipip-tcp carrier, not '" + car + "' (bonds, icmp/gre/gre-plain/ipip and the F19 shapes run one session).")
 	return false
 }
 

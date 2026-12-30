@@ -414,7 +414,7 @@ func batchOption(cr string) (show bool, def string) {
 		return true, "on"
 	case cr == "udp":
 		return true, "off"
-	case cr == "gre" || cr == "ipip" || cr == "ptcp" || cr == "spray" || IsShapedCarrier(cr):
+	case cr == "gre" || cr == "gre-plain" || cr == "ipip" || cr == "ptcp" || cr == "spray" || IsShapedCarrier(cr):
 		return now, "on"
 	}
 	return false, ""

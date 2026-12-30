@@ -52,7 +52,7 @@ func nameSet(names []string) map[string]bool {
 // carrierNames is every -carrier name in a stable order (base carriers first, then the F19 shaped tables). The shaped
 // names come from wat, not a copy, so a shape the engine ships cannot stay rejected here (audit L6/F15).
 var carrierNames = append(append([]string{
-	"icmp", "udp", "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre", "ipip", "gre-tcp", "ipip-tcp", "ptcp", "spray",
+	"icmp", "udp", "tcp", "tls", "ws", "wss", "h2", "h2c", "grpc", "gre", "gre-plain", "ipip", "gre-tcp", "gre-tcp-plain", "ipip-tcp", "ptcp", "spray",
 	"tcp-rev", "tls-rev", "ws-rev", "wss-rev", "h2-rev", "h2c-rev", "grpc-rev",
 }, wat.RawShapedCarrierNames()...), wat.UDPShapedCarrierNames()...)
 
@@ -73,11 +73,11 @@ func revLeg(n string) (base string, rev bool) {
 var hopCarrier = nameSet([]string{"ptcp", "spray"})
 
 // rawIPCarrier: the carriers on a raw IP socket, which take a bare IP and run one session.
-var rawIPCarrier = nameSet(append([]string{"icmp", "gre", "ipip"}, wat.RawShapedCarrierNames()...))
+var rawIPCarrier = nameSet(append([]string{"icmp", "gre", "gre-plain", "ipip"}, wat.RawShapedCarrierNames()...))
 
 // kernTunCarrier (5.0.0): the tcp pool inside a GRE or IPIP device built by Linux (wat/kerntun.go). They take a bare IP like
 // the raw IP carriers and pool connections like tcp; single carrier only, not reverse.
-var kernTunCarrier = nameSet([]string{"gre-tcp", "ipip-tcp"})
+var kernTunCarrier = nameSet([]string{"gre-tcp", "gre-tcp-plain", "ipip-tcp"})
 
 // shapedUDPCarrier: F19 phase-2 (3.3.0) wattun-internal UDP shapes: the udp carrier with a fixed per-protocol header
 // and conventional port. Both ends must run 3.3.0 and pick the same name; they do not talk to the real protocol.
@@ -101,7 +101,7 @@ var httpCarrier = nameSet([]string{"ws", "wss", "h2", "h2c", "grpc"})
 
 // carrierNoListen: carriers with no -listen / -listen-NAME (raw sockets bind the whole protocol; icmp is a raw socket
 // that only answers; gre-tcp and ipip-tcp listen inside their own device).
-var carrierNoListen = nameSet(append([]string{"icmp", "gre", "ipip", "gre-tcp", "ipip-tcp"}, wat.RawShapedCarrierNames()...))
+var carrierNoListen = nameSet(append([]string{"icmp", "gre", "gre-plain", "ipip", "gre-tcp", "gre-tcp-plain", "ipip-tcp"}, wat.RawShapedCarrierNames()...))
 
 type tunnelExitError struct {
 	code int
@@ -844,21 +844,37 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				return nil, nil, fmt.Errorf("icmp socket: %v", err)
 			}
 			pio, raw = ic, ic
-		case "gre", "ipip":
+		case "gre", "gre-plain", "ipip":
 			if rev {
 				return nil, nil, fmt.Errorf("%s carrier: -reverse is not supported (use icmp, udp or a pool carrier)", carrier)
 			}
-			r, err := wat.NewRawIPIO(carrier == "gre", server, peer, src, k)
+			var (
+				r   *wat.RawIPIO
+				err error
+			)
+			if carrier == "gre-plain" {
+				r, err = wat.NewRawIPIOUnkeyed(server, peer, src, k)
+			} else {
+				r, err = wat.NewRawIPIO(carrier == "gre", server, peer, src, k)
+			}
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s socket: %v", carrier, err)
 			}
 			pio, raw = r, r
-		case "gre-tcp", "ipip-tcp":
-			gre := carrier == "gre-tcp"
-			if server {
-				ps, err = wat.NewKernTunServer(gre, src, k, allowClientPrefixes, cc)
+		case "gre-tcp", "gre-tcp-plain", "ipip-tcp":
+			if carrier == "gre-tcp-plain" {
+				if server {
+					ps, err = wat.NewKernTunServerUnkeyed(src, k, allowClientPrefixes, cc)
+				} else {
+					pc, err = wat.NewKernTunClientUnkeyed(peer, src, k, *conns, cc)
+				}
 			} else {
-				pc, err = wat.NewKernTunClient(gre, peer, src, k, *conns, cc)
+				gre := carrier == "gre-tcp"
+				if server {
+					ps, err = wat.NewKernTunServer(gre, src, k, allowClientPrefixes, cc)
+				} else {
+					pc, err = wat.NewKernTunClient(gre, peer, src, k, *conns, cc)
+				}
 			}
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s carrier: %v", carrier, err)

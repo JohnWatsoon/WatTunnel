@@ -31,8 +31,9 @@ const (
 
 // kernTun is one end of the device: its name, addresses and firewall rules, and the raw socket of the introduction.
 type kernTun struct {
-	gre  bool
-	dev  string
+	gre   bool
+	noKey bool
+	dev   string
 	key  []byte       // of the introduction
 	gkey uint32       // GRE key of the device
 	in   [2]net.IP    // addresses inside the device: the client's, the server's
@@ -51,21 +52,36 @@ type kernTun struct {
 	once  sync.Once
 }
 
-func newKernTun(gre, server bool, peerIP, srcIP string, psk []byte) (*kernTun, error) {
+func newKernTun(gre, noKey, server bool, peerIP, srcIP string, psk []byte) (*kernTun, error) {
 	name := "ipip"
+	devPrefix := "wti"
 	if gre {
-		name = "gre"
+		if noKey {
+			name = "gre-plain"
+			devPrefix = "wtp"
+		} else {
+			name = "gre"
+			devPrefix = "wtg"
+		}
 	}
 	if _, err := exec.LookPath("ip"); err != nil {
 		return nil, fmt.Errorf("the %s-tcp carrier needs the ip command (package iproute2)", name)
 	}
 	h := kernTunHash(name, psk)
-	k := &kernTun{gre: gre, key: h[:], up: make(chan struct{}), kick: make(chan struct{}, 1), done: make(chan struct{})}
+	k := &kernTun{gre: gre, noKey: noKey, key: h[:], up: make(chan struct{}), kick: make(chan struct{}, 1), done: make(chan struct{})}
 	// The two ends have their own device names, so a pair on one machine does not fight over one.
-	k.dev = "wt" + name[:1] + map[bool]string{true: "s", false: "c"}[server] + hex.EncodeToString(h[:4])
+	k.dev = devPrefix + map[bool]string{true: "s", false: "c"}[server] + hex.EncodeToString(h[:4])
 	k.gkey = binary.BigEndian.Uint32(h[4:])
 	k.in = kernTunAddrs(h)
-	raw, err := NewRawIPIO(gre, server, peerIP, srcIP, k.key)
+	var (
+		raw *RawIPIO
+		err error
+	)
+	if gre && noKey {
+		raw, err = NewRawIPIOUnkeyed(server, peerIP, srcIP, k.key)
+	} else {
+		raw, err = NewRawIPIO(gre, server, peerIP, srcIP, k.key)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -73,12 +89,12 @@ func newKernTun(gre, server bool, peerIP, srcIP string, psk []byte) (*kernTun, e
 		raw.rx = newMmsgRx(raw.c, true, nil)
 	}
 	k.raw = raw
-	if gre {
+	if gre && !noKey {
 		// The introduction uses the device's own GRE key: the kernel answers a key it does not know with an ICMP error.
 		// The inner address still tells the two apart, here and for the device (its rules drop the introduction).
 		raw.key = k.gkey
 		me := raw.me()
-		if err := attachFilter(raw.c, rawIPFilter(true, k.gkey, raw.in[me])); err != nil {
+		if err := attachFilter(raw.c, rawIPFilter(true, false, k.gkey, raw.in[me])); err != nil {
 			raw.Close()
 			return nil, err
 		}
@@ -136,7 +152,11 @@ func kernIP(args ...string) error {
 func (k *kernTun) link(verb string, local, remote net.IP) error {
 	typ, mtu := "ipip", 1400 // 1420 bytes on the wire either way, like the gre and ipip carriers
 	if k.gre {
-		typ, mtu = "gre", 1392
+		if k.noKey {
+			typ, mtu = "gre", 1396
+		} else {
+			typ, mtu = "gre", 1392
+		}
 	}
 	a := []string{"link", verb, "dev", k.dev}
 	if verb == "add" {
@@ -146,13 +166,17 @@ func (k *kernTun) link(verb string, local, remote net.IP) error {
 	if local != nil {
 		a = append(a, "local", local.String())
 	}
-	if k.gre {
+	if k.gre && !k.noKey {
 		a = append(a, "key", strconv.FormatUint(uint64(k.gkey), 10))
 	}
 	err := kernIP(a...)
-	// shortcut: Linux allows one ipip device per pair of addresses (gre has a key), share it if two tunnels ever need it
-	if err != nil && !k.gre && strings.Contains(err.Error(), "File exists") {
-		err = fmt.Errorf("this server already has an ipip device to %s, and Linux allows one: use gre-tcp (%v)", remote, err)
+	// shortcut: Linux allows one ipip (or unkeyed gre) device per pair of addresses
+	if err != nil && (!k.gre || k.noKey) && strings.Contains(err.Error(), "File exists") {
+		if k.gre {
+			err = fmt.Errorf("this server already has an unkeyed gre device to %s, and Linux allows one: use gre-plain or gre-tcp (%v)", remote, err)
+		} else {
+			err = fmt.Errorf("this server already has an ipip device to %s, and Linux allows one: use gre-tcp (%v)", remote, err)
+		}
 	}
 	return err
 }
@@ -201,11 +225,20 @@ func (k *kernTun) close() {
 // NewKernTunClient is the client of gre-tcp (gre=true) or ipip-tcp: a tcp pool that dials through the device. peer is the
 // server's IPv4 address.
 func NewKernTunClient(gre bool, peer, srcIP string, psk []byte, conns int, cc *TCPCC) (*TCPPoolClient, error) {
+	return newKernTunClient(gre, false, peer, srcIP, psk, conns, cc)
+}
+
+// NewKernTunClientUnkeyed is the client of gre-tcp-plain: a tcp pool inside an unkeyed Linux GRE device.
+func NewKernTunClientUnkeyed(peer, srcIP string, psk []byte, conns int, cc *TCPCC) (*TCPPoolClient, error) {
+	return newKernTunClient(true, true, peer, srcIP, psk, conns, cc)
+}
+
+func newKernTunClient(gre, noKey bool, peer, srcIP string, psk []byte, conns int, cc *TCPCC) (*TCPPoolClient, error) {
 	pip := net.ParseIP(peer).To4()
 	if pip == nil {
 		return nil, errors.New("wat: gre-tcp and ipip-tcp want the server's bare IPv4 address as peer")
 	}
-	k, err := newKernTun(gre, false, peer, srcIP, psk)
+	k, err := newKernTun(gre, noKey, false, peer, srcIP, psk)
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +399,16 @@ func (k *kernTun) introduceOnce(in <-chan []byte) bool {
 // client, the first that proves it holds the key; a second one is refused until the first has been silent for
 // kernTunStale. allow limits the client addresses (empty: any), which the pool cannot do, as it sees the inner address.
 func NewKernTunServer(gre bool, srcIP string, psk []byte, allow []netip.Prefix, cc *TCPCC) (*TCPPoolServer, error) {
-	k, err := newKernTun(gre, true, "", srcIP, psk)
+	return newKernTunServer(gre, false, srcIP, psk, allow, cc)
+}
+
+// NewKernTunServerUnkeyed is the server of gre-tcp-plain: a tcp pool inside an unkeyed Linux GRE device.
+func NewKernTunServerUnkeyed(srcIP string, psk []byte, allow []netip.Prefix, cc *TCPCC) (*TCPPoolServer, error) {
+	return newKernTunServer(true, true, srcIP, psk, allow, cc)
+}
+
+func newKernTunServer(gre, noKey bool, srcIP string, psk []byte, allow []netip.Prefix, cc *TCPCC) (*TCPPoolServer, error) {
+	k, err := newKernTun(gre, noKey, true, "", srcIP, psk)
 	if err != nil {
 		return nil, err
 	}

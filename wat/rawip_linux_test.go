@@ -11,20 +11,36 @@ import (
 )
 
 func TestRawIPFrame(t *testing.T) {
-	for _, gre := range []bool{true, false} {
-		r := &RawIPIO{gre: gre, hdrBytes: 28}
-		if gre {
-			r.hdrBytes = 36
+	cases := []struct {
+		gre, noKey bool
+		hdrBytes   int
+		mtu        int
+	}{
+		{gre: true, noKey: false, hdrBytes: 36, mtu: 1400 - 36},
+		{gre: true, noKey: true, hdrBytes: 32, mtu: 1400 - 32},
+		{gre: false, noKey: false, hdrBytes: 28, mtu: 1400 - 28},
+	}
+	for _, tc := range cases {
+		r := &RawIPIO{gre: tc.gre, noKey: tc.noKey, hdrBytes: tc.hdrBytes}
+		if got := r.Profile().MTU; got != tc.mtu {
+			t.Fatalf("gre=%v noKey=%v mtu=%d want %d", tc.gre, tc.noKey, got, tc.mtu)
 		}
 		r.key, r.in, r.sport = rawIPIdent([]byte("k"))
 		p := []byte("sealed datagram")
 		b := r.frame(nil, p)
 		ih := 0
-		if gre {
-			if binary.BigEndian.Uint32(b) != 0x20000800 || binary.BigEndian.Uint32(b[4:]) != r.key {
-				t.Fatal("gre header")
+		if tc.gre {
+			if tc.noKey {
+				if binary.BigEndian.Uint32(b) != 0x00000800 {
+					t.Fatal("unkeyed gre header")
+				}
+				ih = 4
+			} else {
+				if binary.BigEndian.Uint32(b) != 0x20000800 || binary.BigEndian.Uint32(b[4:]) != r.key {
+					t.Fatal("gre header")
+				}
+				ih = 8
 			}
-			ih = 8
 		}
 		if b[ih] != 0x45 || b[ih+9] != 17 || csum(b[ih:ih+20]) != 0 {
 			t.Fatalf("inner ipv4 header %x", b[ih:ih+20])
