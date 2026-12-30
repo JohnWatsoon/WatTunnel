@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 )
 
 // OptChoice is one preset of an option; Value "" is the engine's default (the key is removed).
@@ -51,6 +53,22 @@ func optNums(unit string, def string, vals ...string) []OptChoice {
 }
 
 var optOnOff = []OptChoice{{Value: "", Label: "off"}, {Value: "true", Label: "on"}}
+
+func srcIPChoices() []OptChoice {
+	out := []OptChoice{{Value: "", Label: "Auto (route picks)"}}
+	for _, x := range sysutil.LocalNICIPs() {
+		fam := "IPv4"
+		if x.Family == "ipv6" {
+			fam = "IPv6"
+		}
+		lbl := x.IP + " (" + fam + ")"
+		if x.Iface != "" {
+			lbl = x.IP + " · " + x.Iface + " (" + fam + ")"
+		}
+		out = append(out, OptChoice{Value: x.IP, Label: lbl})
+	}
+	return out
+}
 
 // TunnelOptions lists tunnel N's settings in the Advanced page's groups and order.
 func TunnelOptions(n string) []Option {
@@ -120,6 +138,11 @@ func TunnelOptions(n string) []Option {
 	add(r == "Iran", Option{Key: "bind", Label: "Listen on", Group: g, Help: "Which of this server's addresses the forwarded ports accept users on.",
 		Choices: []OptChoice{{Value: "", Label: "every address", Hint: "IPv4 and IPv6"}, {Value: "127.0.0.1", Label: "this server only"}},
 		Custom:  &OptRange{IP: true}})
+	dialer := (r == "Iran" && !rev) || (r == "Kharej" && rev) || Cfg(n, "src-ip") != ""
+	add(dialer, Option{Key: "src-ip", Label: "Source IP", Group: g,
+		Help:    "Which of this server's local IP addresses the outbound carrier leaves from.",
+		Choices: srcIPChoices(),
+		Custom:  &OptRange{IP: true}})
 	adaptive := strings.Contains(cr, "+") && Cfg(n, "bond-mode") == "adaptive" && binVerOK("4.1.2")
 	add(adaptive, Option{Key: "bond-switch-after", Label: "Switch after", Group: "Bonding",
 		Help:    "How long another leg must stay clearly better before this side moves its traffic there. A dead leg fails over at once.",
@@ -135,6 +158,12 @@ func TunnelOptions(n string) []Option {
 // CheckOption says why VALUE is not a valid value of option O ("" = fine): one of its presets, or a custom value
 // inside its range.
 func CheckOption(o Option, value string) error {
+	if o.Key == "src-ip" {
+		if _, ok := sysutil.NormalizeSrcIP(value); !ok {
+			return fmt.Errorf("%s: enter an IPv4 or IPv6 address (or leave on Auto)", o.Label)
+		}
+		return nil
+	}
 	for _, c := range o.Choices {
 		if c.Value == value {
 			return nil
@@ -188,7 +217,11 @@ func SetTunnelOptions(n string, set map[string]string) error {
 	}
 	helperSync := false
 	for _, k := range keys {
-		if v := set[k]; v == "" {
+		v := set[k]
+		if k == "src-ip" {
+			v, _ = sysutil.NormalizeSrcIP(v)
+		}
+		if v == "" {
 			UnsetValue(n, k)
 		} else {
 			SetValue(n, k, v)

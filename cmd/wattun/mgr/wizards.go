@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 )
 
 func init() {
@@ -733,8 +735,8 @@ func iranYML(p iranParams) string {
 	if p.DNSListen != "" && p.DNSListen != "off" {
 		b.WriteString("dns-listen: " + p.DNSListen + "\n")
 	}
-	if p.SrcIP != "" && p.SrcIP != "off" {
-		b.WriteString("src-ip: " + p.SrcIP + "\n")
+	if norm, ok := sysutil.NormalizeSrcIP(p.SrcIP); ok && norm != "" {
+		b.WriteString("src-ip: " + norm + "\n")
 	}
 	if p.IcmpType != "" && p.IcmpType != "echo" {
 		b.WriteString("icmp-type: " + p.IcmpType + "\n")
@@ -1212,6 +1214,11 @@ func wizardIranBuild(tok string, t Token, name string) bool {
 		if poolbytes != "" && poolbytes != "0" && poolbytes != "off" && !binVerOK("2.8.1") {
 			Err("pool-rotate-bytes needs wattun 2.8.1 or newer on this server (run: " + P.Self + " update).")
 			return false
+		}
+	}
+	if t.Rev != "1" && NI.SrcIP != "" {
+		if norm, ok := sysutil.NormalizeSrcIP(NI.SrcIP); ok {
+			srcip = norm
 		}
 	}
 	if !vName(name) {

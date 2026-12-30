@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
@@ -465,6 +466,14 @@ func (s *Server) apiTunnelSettingsSet(c *call) {
 		c.fail(http.StatusBadRequest, "nothing to change")
 		return
 	}
+	if raw, ok := in.Set["src-ip"]; ok {
+		norm, valid := sysutil.NormalizeSrcIP(raw)
+		if !valid {
+			c.fail(http.StatusBadRequest, "Source IP: enter a valid IPv4 or IPv6 address (or leave on Auto).")
+			return
+		}
+		in.Set["src-ip"] = norm
+	}
 	keys := make([]string, 0, len(in.Set))
 	for k, v := range in.Set {
 		keys = append(keys, k+"="+v)
@@ -790,6 +799,7 @@ var kharejCarriers = map[string]bool{"auto": true, "wss": true, "grpc": true, "t
 func (s *Server) apiNew(c *call) {
 	var in struct {
 		Where, Token, Map, Name, Via, Carrier, Test, Pick, Domain string
+		SrcIP                                                     string   `json:"src_ip"`
 		Use                                                       []string // tested rows of the pairing test: no new test (4.5.1)
 		Carriers                                                  []string // the ticked rows of a test (5.0.0)
 		IPv6                                                      bool     // link the two servers over IPv6 (5.0.2)
@@ -831,6 +841,12 @@ func (s *Server) apiNew(c *call) {
 		c.fail(http.StatusBadRequest, "Cloudflare domain: a name like cdn.example.com, for an auto or direct CDN tunnel (wss, grpc, ws).")
 		return
 	}
+	srcIP, srcOK := sysutil.NormalizeSrcIP(in.SrcIP)
+	if !srcOK {
+		c.fail(http.StatusBadRequest, "Source IP: enter a valid IPv4 or IPv6 address (or leave on Auto).")
+		return
+	}
+	in.SrcIP = srcIP
 	iranArgs := func(tok string) []string {
 		a := []string{"iran", "--token", tok, "--map", in.Map}
 		if in.Name != "" {
@@ -838,6 +854,9 @@ func (s *Server) apiNew(c *call) {
 		}
 		if in.IPv6 {
 			a = append(a, "--ipv6")
+		}
+		if in.SrcIP != "" {
+			a = append(a, "--src-ip", in.SrcIP)
 		}
 		if len(in.Use) > 0 {
 			return append(a, "--use", strings.Join(in.Use, ","), "--yes")

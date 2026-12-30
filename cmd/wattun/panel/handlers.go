@@ -35,6 +35,14 @@ func (s *Server) apiMe(c *call) {
 func (s *Server) apiOverviewR(c *call) { s.apiOverview(c.w) }
 func (s *Server) apiLiveR(c *call)     { s.apiLive(c.w, c.r) }
 
+func (s *Server) apiLocalIPs(c *call) {
+	ips := s.be.LocalIPs()
+	if ips == nil {
+		ips = []LocalIP{}
+	}
+	c.ok(map[string]any{"ips": ips})
+}
+
 func (s *Server) apiLogout(c *call) {
 	s.g.drop(c.r)
 	setCookie(c.w, s.cookiePath(), "", -1)

@@ -5,6 +5,7 @@ package panel
 // shows and never parses a config file of its own. Tests use a fake.
 type Backend interface {
 	Host() Host
+	LocalIPs() []LocalIP // unicast IPv4/IPv6 addresses of this server's NICs (for src-ip selection)
 	Procs() map[string]any // {procs: the busiest processes of this server, total}
 	Tunnels() []Tunnel
 	Stats(name string) (Counters, bool) // false: no metrics server or not answering
@@ -50,6 +51,13 @@ type Backend interface {
 	// labels it runs on (4.0.2).
 	Carriers(name string) (at int64, preset string, rows, inUse []string)
 	ACPreset(name, preset string) (argv []string, err error) // argv: run here as a job; nil: done on Kharej
+}
+
+// LocalIP is one unicast address configured on a local network interface of this server.
+type LocalIP struct {
+	IP     string `json:"ip"`
+	Iface  string `json:"iface,omitempty"`
+	Family string `json:"family"` // "ipv4" | "ipv6"
 }
 
 // PortUse is one public port of a tunnel, from its /ports.

@@ -193,6 +193,15 @@ func hostProcs() map[string]any {
 
 func (mgrBackend) Procs() map[string]any { return hostProcs() }
 
+func (mgrBackend) LocalIPs() []panel.LocalIP {
+	raw := sysutil.LocalNICIPs()
+	out := make([]panel.LocalIP, len(raw))
+	for i, x := range raw {
+		out[i] = panel.LocalIP{IP: x.IP, Iface: x.Iface, Family: x.Family}
+	}
+	return out
+}
+
 // engineTunnel is the tunnel this engine process runs in standalone mode (a companion -e-SHAPE or -r half is
 // reported as its parent), sent in scepter.hello so Iran learns its twin's name on Kharej (4.0.11).
 // Stored atomically; in single-daemon mode each tunnel installs its own ScepterState.SetHostInfo closure (4.7.0).
