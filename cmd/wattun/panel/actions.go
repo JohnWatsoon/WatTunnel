@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -510,16 +511,26 @@ func (s *Server) apiBoot(c *call) {
 
 // apiIPv6 moves a tunnel's link to IPv6 or back to IPv4 (5.0.2).
 func (s *Server) apiIPv6(c *call) {
-	var in struct{ On bool }
+	var in struct {
+		On    bool   `json:"on"`
+		SrcIP string `json:"src_ip"`
+	}
 	if _, ok := s.tunnel(c.arg[0]); !ok || c.json(&in) != nil {
 		c.fail(http.StatusBadRequest, "bad request")
 		return
 	}
 	to, title := "off", "Move "+c.arg[0]+" back to IPv4"
+	args := []string{"ipv6", c.arg[0], to, "--yes"}
 	if in.On {
 		to, title = "on", "Move "+c.arg[0]+" to IPv6"
+		args = []string{"ipv6", c.arg[0], to, "--yes"}
+		if raw := strings.Trim(strings.TrimSpace(in.SrcIP), "[]"); raw != "" {
+			if ip := net.ParseIP(raw); ip != nil && ip.To4() == nil {
+				args = append(args, "--src-ip", ip.String())
+			}
+		}
 	}
-	id, err := s.jobs.run("ipv6", title, c.sess.User, s.be.ManagerArgv("ipv6", c.arg[0], to, "--yes"))
+	id, err := s.jobs.run("ipv6", title, c.sess.User, s.be.ManagerArgv(args...))
 	s.jobReply(c, "ipv6 "+to, c.arg[0], id, err)
 }
 
