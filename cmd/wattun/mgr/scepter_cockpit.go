@@ -33,6 +33,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 )
 
 func init() {
@@ -1732,11 +1734,14 @@ func scepterKeyRows(car string, rev bool) []scepterKeyRow {
 			if !AskOK("Source IPv4/IPv6 (off = the route picks)", "", vSrcIP) {
 				return scepterKeyPatch{}, false
 			}
-			switch strings.ToLower(ReplyV) {
-			case "", "0", "off":
+			norm, ok := sysutil.NormalizeSrcIP(ReplyV)
+			if !ok {
+				return scepterKeyPatch{}, false
+			}
+			if norm == "" {
 				return scepterKeyPatch{drop: []string{"src-ip"}}, true
 			}
-			return scepterKeyPatch{set: map[string]string{"src-ip": ReplyV}}, true
+			return scepterKeyPatch{set: map[string]string{"src-ip": norm}}, true
 		}},
 		{"a", "allow-clients", "Allow clients", "source IPs/CIDRs that may open a session (empty = any)", func(string) (scepterKeyPatch, bool) {
 			if allowClientsCDNRisk(car, "") {

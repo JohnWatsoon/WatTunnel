@@ -208,7 +208,16 @@ func NormalizeSrcIP(s string) (string, bool) {
 	case "", "0", "off", "auto":
 		return "", true
 	}
-	h := strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
+	h := s
+	if strings.HasPrefix(s, "[") || strings.HasSuffix(s, "]") {
+		if !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "]") {
+			return "", false
+		}
+		h = s[1 : len(s)-1]
+		if !strings.Contains(h, ":") {
+			return "", false
+		}
+	}
 	ip := net.ParseIP(h)
 	if ip == nil {
 		return "", false

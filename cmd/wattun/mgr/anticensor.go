@@ -704,7 +704,13 @@ func anticensorMenu(n string) {
 			}
 		case "sip":
 			if v := pickSrcIP(orStr(sip, "off")); v != "" {
-				set("src-ip", v, "Carrier source IP: "+v+".")
+				if norm, ok := sysutil.NormalizeSrcIP(v); ok {
+					label := norm
+					if label == "" {
+						label = "off"
+					}
+					set("src-ip", norm, "Carrier source IP: "+label+".")
+				}
 			}
 		case "test":
 			anticensorTest(n)

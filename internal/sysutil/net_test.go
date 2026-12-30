@@ -48,6 +48,9 @@ func TestNormalizeSrcIP(t *testing.T) {
 		{"999.1.2.3", "", false},
 		{"example.com", "", false},
 		{"203.0.113.10:443", "", false},
+		{"[2001:db8::1", "", false},
+		{"2001:db8::1]", "", false},
+		{"[10.0.0.1]", "", false},
 	}
 	for _, tc := range cases {
 		got, ok := NormalizeSrcIP(tc.in)
