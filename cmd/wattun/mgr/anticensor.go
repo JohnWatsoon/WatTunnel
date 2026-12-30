@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 )
 
 // The anti-censor screens: the per-tunnel anti-censor page, its pickers, the
@@ -138,11 +140,7 @@ func vDNSListen(s string) bool {
 }
 
 func vSrcIP(s string) bool {
-	switch strings.ToLower(s) {
-	case "", "0", "off":
-		return true
-	}
-	if ipOK(s) {
+	if _, ok := sysutil.NormalizeSrcIP(s); ok {
 		return true
 	}
 	Err("--src-ip: enter a valid IPv4/IPv6 address (or off).")
@@ -251,15 +249,16 @@ func pickDNSListen(def string) string {
 
 func pickSrcIP(def string) string {
 	opts := []acOpt{{"off", "the route picks"}}
-	if out, err := exec.Command("ip", "-4", "-o", "addr", "show", "scope", "global").Output(); err == nil {
-		for _, l := range strings.Split(string(out), "\n") {
-			if f := strings.Fields(l); len(f) >= 4 {
-				ip := strings.SplitN(f[3], "/", 2)[0]
-				if ip != "127.0.0.1" {
-					opts = append(opts, acOpt{ip, f[1]})
-				}
+	for _, x := range sysutil.LocalNICIPs() {
+		desc := x.Iface
+		if x.Family == "ipv6" {
+			if desc != "" {
+				desc += " (IPv6)"
+			} else {
+				desc = "IPv6"
 			}
 		}
+		opts = append(opts, acOpt{x.IP, desc})
 	}
 	return pickValue("Source IP", "which local address the tunnel leaves from", opts, def, "NI_SRCIP", "Source IPv4/IPv6 address", vSrcIP)
 }
@@ -705,7 +704,13 @@ func anticensorMenu(n string) {
 			}
 		case "sip":
 			if v := pickSrcIP(orStr(sip, "off")); v != "" {
-				set("src-ip", v, "Carrier source IP: "+v+".")
+				if norm, ok := sysutil.NormalizeSrcIP(v); ok {
+					label := norm
+					if label == "" {
+						label = "off"
+					}
+					set("src-ip", norm, "Carrier source IP: "+label+".")
+				}
 			}
 		case "test":
 			anticensorTest(n)

@@ -505,3 +505,116 @@ func TestApiNewCleansUpOnlyItsOwn(t *testing.T) {
 		t.Fatalf("a failed create without a name deleted %v on the exit server, want auto-7", gone)
 	}
 }
+
+func TestApiLocalIPs(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	ck := signIn(t, s, "")
+
+	fakeLocalIPs = nil
+	w := do(s, "GET", api+"local-ips", "", nil, ck)
+	if w.Code != 200 {
+		t.Fatalf("empty local-ips: %d %s", w.Code, w.Body)
+	}
+	var res struct {
+		IPs []LocalIP `json:"ips"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.IPs == nil || len(res.IPs) != 0 {
+		t.Fatalf("want non-nil empty slice, got %+v (err=%v, body=%s)", res.IPs, err, w.Body)
+	}
+
+	fakeLocalIPs = []LocalIP{
+		{IP: "203.0.113.10", Iface: "eth0", Family: "ipv4"},
+		{IP: "2001:db8::1", Iface: "eth0", Family: "ipv6"},
+	}
+	defer func() { fakeLocalIPs = nil }()
+	w = do(s, "GET", api+"local-ips", "", nil, ck)
+	if w.Code != 200 {
+		t.Fatalf("local-ips: %d %s", w.Code, w.Body)
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || len(res.IPs) != 2 || res.IPs[0].IP != "203.0.113.10" || res.IPs[1].Family != "ipv6" {
+		t.Fatalf("unexpected local-ips response: %+v (err=%v)", res.IPs, err)
+	}
+}
+
+func TestApiNewSrcIP(t *testing.T) {
+	fakeCalls = nil
+	setFakeKharej([]Kharej{{Host: "1.2.3.4", Via: []string{"t1"}, Online: true}})
+	defer setFakeKharej(nil)
+	s, _ := newTestServer(t, "")
+	s.kh = fakeBE{}.Kharej()
+	ck := signIn(t, s, "")
+
+	waitJobs := func() {
+		for i := 0; i < 100 && slices.ContainsFunc(s.jobs.list(), func(j JobView) bool { return j.State == "running" }); i++ {
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+
+	// Invalid src_ip is rejected with 400 before running anything.
+	if w := do(s, "POST", api+"new", `{"where":"both","via":"1.2.3.4","carrier":"tls","map":"443","src_ip":"not-an-ip"}`, xr, ck); w.Code != 400 || len(fakeCalls) != 0 {
+		t.Fatalf("invalid src_ip: %d %s calls=%v", w.Code, w.Body, fakeCalls)
+	}
+
+	// Valid IPv4 src_ip passes --src-ip to wattun iran.
+	w := do(s, "POST", api+"new", `{"where":"both","via":"1.2.3.4","carrier":"tls","map":"443","src_ip":"203.0.113.10"}`, xr, ck)
+	if w.Code != 200 {
+		t.Fatalf("new with ipv4 src_ip: %d %s", w.Code, w.Body)
+	}
+	waitJobs()
+	if !slices.ContainsFunc(fakeCalls, func(c string) bool { return strings.Contains(c, "--src-ip 203.0.113.10") }) {
+		t.Fatalf("expected --src-ip 203.0.113.10 in calls=%v", fakeCalls)
+	}
+
+	// Valid bracketed IPv6 src_ip is normalized and passed to wattun iran (token flow too).
+	fakeCalls = nil
+	w = do(s, "POST", api+"new", `{"where":"here","token":"wat1:abc","map":"443","src_ip":"[2001:db8::1]"}`, xr, ck)
+	if w.Code != 200 {
+		t.Fatalf("new with ipv6 src_ip: %d %s", w.Code, w.Body)
+	}
+	waitJobs()
+	if !slices.ContainsFunc(fakeCalls, func(c string) bool { return strings.Contains(c, "--src-ip 2001:db8::1") }) {
+		t.Fatalf("expected --src-ip 2001:db8::1 in calls=%v", fakeCalls)
+	}
+
+	// Empty / "off" / "auto" src_ip omits --src-ip (backward compatible default).
+	for _, v := range []string{"", "off", "auto", "0"} {
+		fakeCalls = nil
+		body := fmt.Sprintf(`{"where":"here","token":"wat1:abc","map":"443","src_ip":%q}`, v)
+		if w := do(s, "POST", api+"new", body, xr, ck); w.Code != 200 {
+			t.Fatalf("new with src_ip=%q: %d %s", v, w.Code, w.Body)
+		}
+		waitJobs()
+		if slices.ContainsFunc(fakeCalls, func(c string) bool { return strings.Contains(c, "--src-ip") }) {
+			t.Fatalf("src_ip=%q must omit --src-ip, got calls=%v", v, fakeCalls)
+		}
+	}
+}
+
+func TestApiTunnelSettingsSrcIP(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	ck := signIn(t, s, "")
+
+	// Invalid src-ip rejected with 400.
+	fakeLastSettings = nil
+	if w := do(s, "PUT", api+"tunnels/t1/settings", `{"set":{"src-ip":"999.0.0.1"}}`, xr, ck); w.Code != 400 || fakeLastSettings != nil {
+		t.Fatalf("invalid src-ip: %d %s applied=%v", w.Code, w.Body, fakeLastSettings)
+	}
+
+	// Valid IPv4 accepted.
+	if w := do(s, "PUT", api+"tunnels/t1/settings", `{"set":{"src-ip":"203.0.113.10"}}`, xr, ck); w.Code != 200 || fakeLastSettings["src-ip"] != "203.0.113.10" {
+		t.Fatalf("valid ipv4 src-ip: %d %s applied=%v", w.Code, w.Body, fakeLastSettings)
+	}
+
+	// Bracketed IPv6 normalized before applying.
+	if w := do(s, "PUT", api+"tunnels/t1/settings", `{"set":{"src-ip":"[2001:db8::5]"}}`, xr, ck); w.Code != 200 || fakeLastSettings["src-ip"] != "2001:db8::5" {
+		t.Fatalf("valid ipv6 src-ip: %d %s applied=%v", w.Code, w.Body, fakeLastSettings)
+	}
+
+	// Clearing via "", "off", "auto" normalizes to "".
+	for _, clear := range []string{"", "off", "auto", "0"} {
+		body := fmt.Sprintf(`{"set":{"src-ip":%q}}`, clear)
+		if w := do(s, "PUT", api+"tunnels/t1/settings", body, xr, ck); w.Code != 200 || fakeLastSettings["src-ip"] != "" {
+			t.Fatalf("clear src-ip=%q: %d %s applied=%v", clear, w.Code, w.Body, fakeLastSettings)
+		}
+	}
+}

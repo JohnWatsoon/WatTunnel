@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,4 +116,111 @@ func OwnPublicIP() string {
 		}()
 	}
 	return val
+}
+
+// LocalIP is one unicast address configured on a local network interface.
+type LocalIP struct {
+	IP     string `json:"ip"`
+	Iface  string `json:"iface,omitempty"`
+	Family string `json:"family"` // "ipv4" | "ipv6"
+}
+
+// LocalNICIPs lists every global-unicast IPv4 and IPv6 address on up, non-loopback local network interfaces.
+// Private unicast addresses (RFC1918 / ULA) are included because cloud VPSes often bind floating public IPs
+// through a local private NIC address. Loopback, link-local, multicast, and unspecified addresses are skipped.
+func LocalNICIPs() []LocalIP {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	return collectNICIPs(ifaces, func(iface net.Interface) ([]net.Addr, error) {
+		return iface.Addrs()
+	})
+}
+
+func collectNICIPs(ifaces []net.Interface, addrsOf func(net.Interface) ([]net.Addr, error)) []LocalIP {
+	type entry struct {
+		LocalIP
+		priv bool
+	}
+	seen := map[string]bool{}
+	var items []entry
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := addrsOf(iface)
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			var ip net.IP
+			switch v := a.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if ip == nil || !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
+				continue
+			}
+			fam := "ipv6"
+			if v4 := ip.To4(); v4 != nil {
+				ip = v4
+				fam = "ipv4"
+			}
+			s := ip.String()
+			if seen[s] {
+				continue
+			}
+			seen[s] = true
+			items = append(items, entry{
+				LocalIP: LocalIP{IP: s, Iface: iface.Name, Family: fam},
+				priv:    ipPrivate(ip),
+			})
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Family != items[j].Family {
+			return items[i].Family < items[j].Family // ipv4 before ipv6
+		}
+		if items[i].priv != items[j].priv {
+			return !items[i].priv // public before private
+		}
+		if items[i].Iface != items[j].Iface {
+			return items[i].Iface < items[j].Iface
+		}
+		return items[i].IP < items[j].IP
+	})
+	out := make([]LocalIP, len(items))
+	for i, it := range items {
+		out[i] = it.LocalIP
+	}
+	return out
+}
+
+// NormalizeSrcIP validates and normalizes a src-ip value. Empty, "0", "off", and "auto" (case-insensitive)
+// normalize to "" (meaning: let the OS routing table pick). Bracketed IPv6 like "[2001:db8::1]" is unwrapped
+// to canonical bare IPv6 ("2001:db8::1") as expected by net.ParseIP and the tunnel engine.
+func NormalizeSrcIP(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	switch strings.ToLower(s) {
+	case "", "0", "off", "auto":
+		return "", true
+	}
+	h := s
+	if strings.HasPrefix(s, "[") || strings.HasSuffix(s, "]") {
+		if !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "]") {
+			return "", false
+		}
+		h = s[1 : len(s)-1]
+		if !strings.Contains(h, ":") {
+			return "", false
+		}
+	}
+	ip := net.ParseIP(h)
+	if ip == nil {
+		return "", false
+	}
+	return ip.String(), true
 }

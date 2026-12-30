@@ -22,6 +22,7 @@ import (
 type fakeBE struct{}
 
 func (fakeBE) Host() Host            { return Host{Name: "box", Version: "x", IP: "203.0.113.9"} }
+func (fakeBE) LocalIPs() []LocalIP   { return fakeLocalIPs }
 func (fakeBE) Procs() map[string]any { return map[string]any{"procs": []any{}, "total": 0} }
 func (fakeBE) Paths(n string) (string, []Path) {
 	return "balanced", []Path{{Name: "tcp", Alive: true}, {Name: "udp", Alive: true, Muted: true}}
@@ -57,6 +58,11 @@ func (fakeBE) ApplySettings(n string, set map[string]string) error {
 	if set["mtu"] == "1" {
 		return fmt.Errorf("Packet size (MTU): enter a whole number from 256 to 1500 B")
 	}
+	fakeLastSettings = map[string]string{}
+	for k, v := range set {
+		fakeLastSettings[k] = v
+	}
+	fakeCalls = append(fakeCalls, "settings "+n)
 	return nil
 }
 func (fakeBE) SetBoot(string, bool) error               { return nil }
@@ -70,10 +76,12 @@ func (fakeBE) ACPreset(n, p string) ([]string, error) {
 
 // fake action state: what the actions called (the panel must only ever call these)
 var (
-	fakeKharej []Kharej
-	fakeKhMu   sync.Mutex
-	fakePaired bool
-	fakeCalls  []string
+	fakeKharej       []Kharej
+	fakeKhMu         sync.Mutex
+	fakePaired       bool
+	fakeCalls        []string
+	fakeLocalIPs     []LocalIP
+	fakeLastSettings map[string]string
 
 	fakeCreateName string // the name the exit server picks for a create without one
 	fakeArgvFail   bool   // the manager command fails
